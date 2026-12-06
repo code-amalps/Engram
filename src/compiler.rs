@@ -222,6 +222,374 @@ pub fn canonicalize_language(raw: &str) -> Result<&'static str> {
     }
 }
 
+#[derive(Debug, Clone)]
+struct QuerySignals {
+    query_lower: String,
+    path_tokens: Vec<String>,
+    word_tokens: HashSet<String>,
+    hyphen_tokens: HashSet<String>,
+    has_test_intent: bool,
+    has_support_doc_intent: bool,
+}
+
+fn is_test_path(clean_path: &str) -> bool {
+    let lower = clean_path.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+    lower.starts_with("tests/")
+        || lower.contains("/tests/")
+        || lower.starts_with("test/")
+        || lower.contains("/test/")
+        || lower.ends_with("_test.rs")
+        || lower.ends_with("_test.py")
+        || lower.ends_with("_test.go")
+        || lower.ends_with(".test.ts")
+        || lower.ends_with(".spec.ts")
+        || lower.ends_with("-spec.ts")
+        || lower.ends_with("_spec.ts")
+        || lower.ends_with(".test.js")
+        || lower.ends_with(".spec.js")
+        || lower.ends_with("-spec.js")
+        || lower.ends_with(".test.tsx")
+        || lower.ends_with(".spec.tsx")
+        || (file_name.starts_with("test_") && lower.ends_with(".py"))
+}
+
+fn is_non_prod_support_path(clean_path: &str) -> bool {
+    let lower = clean_path.to_ascii_lowercase();
+    let wrapped = format!("/{lower}");
+    wrapped.starts_with("/docs/")
+        || wrapped.starts_with("/doc/")
+        || wrapped.contains("/docs/")
+        || wrapped.starts_with("/examples/")
+        || wrapped.starts_with("/example/")
+        || wrapped.contains("/examples/")
+        || wrapped.starts_with("/fixtures/")
+        || wrapped.contains("/fixtures/")
+}
+
+fn is_generic_container_filename(file_name_lower: &str) -> bool {
+    matches!(
+        file_name_lower,
+        "__init__.py" | "__main__.py" | "mod.rs" | "lib.rs" | "index.ts" | "index.js"
+    )
+}
+
+fn is_ambiguous_short_stem(stem_lower: &str) -> bool {
+    if stem_lower.len() <= 4 && !stem_lower.contains('_') && !stem_lower.contains('-') {
+        return true;
+    }
+    matches!(
+        stem_lower,
+        "utils"
+            | "types"
+            | "helper"
+            | "helpers"
+            | "common"
+            | "index"
+            | "config"
+            | "models"
+            | "views"
+            | "tests"
+            | "conftest"
+            | "setup"
+            | "compat"
+    )
+}
+
+fn has_bounded_phrase(haystack_lower: &str, phrase_lower: &str) -> bool {
+    if phrase_lower.is_empty() {
+        return false;
+    }
+    let is_word_char = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let h_bytes = haystack_lower.as_bytes();
+    let p_len = phrase_lower.len();
+    let mut start = 0;
+    while let Some(rel) = haystack_lower[start..].find(phrase_lower) {
+        let abs = start + rel;
+        let left_ok = abs == 0 || !is_word_char(h_bytes[abs - 1]);
+        let right_idx = abs + p_len;
+        let right_ok = right_idx == h_bytes.len() || !is_word_char(h_bytes[right_idx]);
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
+}
+
+fn classify_query_signals(task: &str) -> QuerySignals {
+    let query_lower = task.to_ascii_lowercase();
+    let query_path_lower = query_lower.replace('\\', "/");
+
+    let mut path_tokens: Vec<String> = Vec::new();
+    for raw in query_path_lower.split(|c: char| {
+        !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == '/')
+    }) {
+        let trimmed = raw.trim_matches(|c| c == '.' || c == '-' || c == '/');
+        if !trimmed.is_empty() && !path_tokens.iter().any(|p| p == trimmed) {
+            path_tokens.push(trimmed.to_string());
+        }
+    }
+
+    let word_tokens: HashSet<String> = query_lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let hyphen_tokens: HashSet<String> = query_lower
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let test_keywords = [
+        "test",
+        "tests",
+        "pytest",
+        "unittest",
+        "testsuite",
+        "spec",
+        "specs",
+        "fixture",
+        "fixtures",
+        "tdd",
+        "assert",
+        "assertions",
+    ];
+    let test_hyphen_keywords = [
+        "unit-test",
+        "unit-tests",
+        "integration-test",
+        "integration-tests",
+        "regression-test",
+        "regression-tests",
+        "test-suite",
+        "test-case",
+        "test-cases",
+        "test-file",
+        "test-fixture",
+    ];
+    let test_phrases = [
+        "unit test",
+        "integration test",
+        "regression test",
+        "regression failure",
+        "failing test",
+        "test failure",
+        "test suite",
+        "test case",
+        "test file",
+        "test coverage",
+    ];
+
+    let explicit_test_path_ref = path_tokens.iter().any(|tok| {
+        tok.starts_with("tests/")
+            || tok.contains("/tests/")
+            || tok.starts_with("test/")
+            || tok.ends_with("_test.rs")
+            || tok.ends_with("_test.py")
+            || tok.ends_with("_test.go")
+            || tok.ends_with(".test.ts")
+            || tok.ends_with(".spec.ts")
+            || tok.ends_with(".test.js")
+            || tok.ends_with(".spec.js")
+            || (tok.rsplit('/').next().unwrap_or(tok).starts_with("test_") && tok.contains('.'))
+    });
+
+    let has_test_intent = explicit_test_path_ref
+        || test_keywords.iter().any(|k| word_tokens.contains(*k))
+        || test_hyphen_keywords
+            .iter()
+            .any(|k| hyphen_tokens.contains(*k))
+        || test_phrases
+            .iter()
+            .any(|ph| has_bounded_phrase(&query_lower, ph));
+
+    let doc_keywords = [
+        "docs",
+        "documentation",
+        "sphinx",
+        "example",
+        "examples",
+        "fixture",
+        "fixtures",
+    ];
+    let has_support_doc_intent = doc_keywords.iter().any(|k| word_tokens.contains(*k))
+        || path_tokens.iter().any(|t| {
+            t.starts_with("docs/") || t.starts_with("examples/") || t.starts_with("fixtures/")
+        });
+
+    QuerySignals {
+        query_lower,
+        path_tokens,
+        word_tokens,
+        hyphen_tokens,
+        has_test_intent,
+        has_support_doc_intent,
+    }
+}
+
+impl QuerySignals {
+    fn has_word(&self, word: &str) -> bool {
+        self.word_tokens.contains(word) || self.hyphen_tokens.contains(word)
+    }
+
+    fn matches_explicit_path_or_filename(&self, clean_path: &str) -> bool {
+        let p_lower = clean_path.replace('\\', "/").to_ascii_lowercase();
+        let file_name = p_lower.rsplit('/').next().unwrap_or(&p_lower);
+        let generic_container = is_generic_container_filename(file_name);
+
+        for tok in &self.path_tokens {
+            if tok.contains('/') {
+                if tok == &p_lower || p_lower.ends_with(&format!("/{tok}")) {
+                    return true;
+                }
+            } else if !generic_container && file_name.contains('.') && tok == file_name {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_exact_symbol_name_match(entity_name: &str, query_sym: &str) -> bool {
+    if entity_name.eq_ignore_ascii_case(query_sym) {
+        return true;
+    }
+    for sep in ["::", "."] {
+        if let Some(suffix) = entity_name.rsplit(sep).next()
+            && entity_name.contains(sep)
+            && suffix.eq_ignore_ascii_case(query_sym)
+        {
+            return true;
+        }
+        if let Some(suffix) = query_sym.rsplit(sep).next()
+            && query_sym.contains(sep)
+            && suffix.eq_ignore_ascii_case(entity_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_compound_identifier(sym: &str) -> bool {
+    sym.contains('_') || sym.chars().skip(1).any(|c| c.is_ascii_uppercase())
+}
+
+struct FileBudgetContext<'a> {
+    tier: PackingTier,
+    score: f64,
+    remaining_tokens: usize,
+    limit: usize,
+    overhead_tokens: usize,
+    total_tier0: usize,
+    rem_tier0: usize,
+    rem_tier1_scores: &'a [f64],
+    rem_tier2_scores: &'a [f64],
+}
+
+fn compute_file_token_cap(ctx: &FileBudgetContext<'_>) -> usize {
+    let remaining_tokens = ctx.remaining_tokens;
+    if remaining_tokens == 0 {
+        return 0;
+    }
+
+    let usable_total = ctx.limit.saturating_sub(ctx.overhead_tokens);
+    let per_mandatory_floor = (usable_total / ctx.total_tier0.max(1))
+        .clamp(45, 240)
+        .min(remaining_tokens);
+
+    match ctx.tier {
+        PackingTier::Tier0Mandatory => {
+            if ctx.rem_tier0 > 0 {
+                let reserve = ctx
+                    .rem_tier0
+                    .saturating_mul(per_mandatory_floor)
+                    .min(remaining_tokens.saturating_sub(per_mandatory_floor));
+                remaining_tokens
+                    .saturating_sub(reserve)
+                    .max(per_mandatory_floor)
+            } else if !ctx.rem_tier1_scores.is_empty() {
+                let reserve_floor = (remaining_tokens * 60 / 100).max(240.min(remaining_tokens));
+                remaining_tokens.min(reserve_floor)
+            } else {
+                remaining_tokens
+            }
+        }
+        PackingTier::Tier1Direct => {
+            let rem_t1 = ctx.rem_tier1_scores.len();
+            let has_waiting_t2 = ctx.rem_tier2_scores.iter().any(|&s| s >= 5.0);
+            let t2_high_value_reserve =
+                if ctx.limit >= 3000 && ctx.rem_tier2_scores.iter().any(|&s| s >= 100.0) {
+                    450.min(remaining_tokens / 5)
+                } else {
+                    0
+                };
+            let pool = remaining_tokens.saturating_sub(t2_high_value_reserve);
+
+            if rem_t1 == 0 {
+                if has_waiting_t2 {
+                    let cap = (pool * 70 / 100).max(240.min(pool));
+                    return pool.min(cap).max(1);
+                }
+                return remaining_tokens;
+            }
+
+            let eff = |s: f64| -> f64 { (1.0 + s.max(0.0)).ln().max(1.0) };
+            let my_w = eff(ctx.score);
+            let peers_w: f64 = ctx.rem_tier1_scores.iter().take(4).map(|&s| eff(s)).sum();
+            let raw_share = ((my_w / (my_w + peers_w)) * pool as f64).round() as usize;
+
+            let min_floor = (pool / (rem_t1.min(4) + 1)).clamp(140, 260).min(pool);
+            let max_ceiling = if rem_t1 >= 2 {
+                (pool * 48 / 100).min(700).max(min_floor)
+            } else {
+                (pool * 62 / 100).min(850).max(min_floor)
+            };
+            raw_share.clamp(min_floor, max_ceiling).min(pool)
+        }
+        PackingTier::Tier2Supporting | PackingTier::Tier3Optional => {
+            let has_peers = ctx.rem_tier2_scores.iter().any(|&s| s > 0.0);
+            if !has_peers {
+                remaining_tokens
+            } else {
+                (remaining_tokens * 45 / 100)
+                    .max(160.min(remaining_tokens))
+                    .min(remaining_tokens)
+            }
+        }
+    }
+}
+
+fn trim_text_to_char_budget(text: &str, max_chars: usize, suffix: &str) -> (String, bool) {
+    if text.chars().count() <= max_chars {
+        return (text.to_string(), false);
+    }
+    let suffix_chars = suffix.chars().count();
+    let keep_budget = max_chars.saturating_sub(suffix_chars);
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut used_chars = 0usize;
+
+    for line in text.lines() {
+        let line_chars = line.chars().count() + 1;
+        if used_chars + line_chars > keep_budget {
+            break;
+        }
+        kept_lines.push(line);
+        used_chars += line_chars;
+    }
+
+    if kept_lines.is_empty() {
+        let truncated: String = text.chars().take(keep_budget).collect();
+        return (format!("{truncated}{suffix}"), true);
+    }
+
+    let joined = kept_lines.join("\n");
+    (format!("{joined}{suffix}"), true)
+}
+
 pub fn context(root: &Path, task: &str, budget: usize) -> Result<ContextResult> {
     context_scoped_with_detail(
         root,
@@ -391,6 +759,7 @@ pub fn context_scoped_optimized(
     }
 
     // 4.2 Exact Symbol Discovery from Task Query
+    let query_signals = classify_query_signals(task);
     let mut potential_symbols: Vec<String> = Vec::new();
     for word in task.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.') {
         let w = word.trim_matches('.');
@@ -401,7 +770,7 @@ pub fn context_scoped_optimized(
         }
     }
 
-    let mut symbol_seeds: Vec<(String, String, usize, usize)> = Vec::new();
+    let mut symbol_seeds: Vec<(String, String, usize, usize, bool)> = Vec::new();
     for sym in &potential_symbols {
         if let Ok(mut s) = conn.prepare(
             "SELECT DISTINCT path, name, start_line, end_line
@@ -419,21 +788,80 @@ pub fn context_scoped_optimized(
             }) {
                 for r in rows.flatten() {
                     let clean_p = r.0.replace('\\', "/");
-                    if !symbol_seeds.iter().any(|s| s.0 == clean_p && s.1 == r.1) {
-                        symbol_seeds.push((clean_p, r.1, r.2, r.3));
+                    let is_exact = is_exact_symbol_name_match(&r.1, sym);
+                    if let Some(existing) = symbol_seeds
+                        .iter_mut()
+                        .find(|s| s.0 == clean_p && s.1 == r.1)
+                    {
+                        existing.4 |= is_exact;
+                    } else {
+                        symbol_seeds.push((clean_p, r.1, r.2, r.3, is_exact));
                     }
                 }
             }
         }
     }
 
-    for (p, sym_name, start_line, end_line) in &symbol_seeds {
+    let mut exact_prod_symbol_file_counts: HashMap<String, usize> = HashMap::new();
+    for sym in &potential_symbols {
+        if !is_compound_identifier(sym) {
+            continue;
+        }
+        let mut files_for_sym: HashSet<String> = HashSet::new();
+        for (p, sym_name, _, _, is_exact) in &symbol_seeds {
+            if *is_exact
+                && !is_test_path(p)
+                && !is_non_prod_support_path(p)
+                && is_exact_symbol_name_match(sym_name, sym)
+                && doc_map.contains_key(p)
+            {
+                files_for_sym.insert(p.clone());
+            }
+        }
+        if !files_for_sym.is_empty() {
+            exact_prod_symbol_file_counts.insert(sym.clone(), files_for_sym.len());
+        }
+    }
+
+    let mut mandatory_symbol_files: HashSet<String> = HashSet::new();
+    for sym in &potential_symbols {
+        if exact_prod_symbol_file_counts.get(sym).copied().unwrap_or(0) <= 2
+            && is_compound_identifier(sym)
+        {
+            for (p, sym_name, _, _, is_exact) in &symbol_seeds {
+                if *is_exact
+                    && !is_test_path(p)
+                    && !is_non_prod_support_path(p)
+                    && is_exact_symbol_name_match(sym_name, sym)
+                    && doc_map.contains_key(p)
+                {
+                    mandatory_symbol_files.insert(p.clone());
+                }
+            }
+        }
+    }
+
+    let mut exact_symbol_files: HashSet<String> = HashSet::new();
+    for (p, sym_name, start_line, end_line, is_exact) in &symbol_seeds {
         if doc_map.contains_key(p) {
-            *composite_scores.entry(p.clone()).or_insert(0.0) += 1000.0;
-            let prov = format!(
-                "Exact symbol match: {} (Lines {}..{})",
-                sym_name, start_line, end_line
-            );
+            let boost = if *is_exact {
+                exact_symbol_files.insert(p.clone());
+                1000.0
+            } else {
+                150.0
+            };
+            *composite_scores.entry(p.clone()).or_insert(0.0) += boost;
+            let prov = if *is_exact {
+                format!(
+                    "Exact symbol match: {} (Lines {}..{})",
+                    sym_name, start_line, end_line
+                )
+            } else {
+                format!(
+                    "Partial symbol match: {} (Lines {}..{})",
+                    sym_name, start_line, end_line
+                )
+            };
             let list = provenance_map.entry(p.clone()).or_default();
             if !list.contains(&prov) {
                 list.push(prov);
@@ -852,7 +1280,7 @@ pub fn context_scoped_optimized(
                         .to_ascii_lowercase()
                         .contains(&task.to_ascii_lowercase()))
         });
-    let query_lower = task.to_ascii_lowercase();
+    let query_lower = &query_signals.query_lower;
 
     let is_task_query_target = |path: &str| -> bool {
         let p_clean = path.replace('\\', "/");
@@ -863,130 +1291,139 @@ pub fn context_scoped_optimized(
             .unwrap_or(file_name)
             .to_ascii_lowercase();
 
-        let is_test = p_clean.starts_with("tests/")
-            || p_clean.contains("/tests/")
-            || p_clean.ends_with("_test.rs")
-            || p_clean.ends_with(".test.ts");
+        // 1. Explicit normalized path or explicit filename reference (with extension)
+        if query_signals.matches_explicit_path_or_filename(&p_clean) {
+            return true;
+        }
 
+        let is_test = is_test_path(&p_clean);
+        let is_support = is_non_prod_support_path(&p_clean);
+
+        // 2. Test files: require test intent plus explicit bounded identifier stem match
         if is_test {
-            if query_lower.contains(&stem) && query_lower.contains("test") {
+            if query_signals.has_test_intent
+                && stem.len() >= 5
+                && !is_ambiguous_short_stem(&stem)
+                && (query_signals.has_word(&stem)
+                    || (stem.contains('_')
+                        && (has_bounded_phrase(query_lower, &stem.replace('_', " "))
+                            || query_signals.has_word(&stem.replace('_', "-")))))
+            {
                 return true;
             }
             return false;
         }
 
-        if stem.len() >= 3 {
-            if query_lower.contains(&stem) {
-                return true;
-            }
-            let space_variant = stem.replace('_', " ");
-            if query_lower.contains(&space_variant) {
-                return true;
-            }
-            let dash_variant = stem.replace('_', "-");
-            if query_lower.contains(&dash_variant) {
-                return true;
-            }
-        }
-        if query_lower.contains(&p_clean.to_ascii_lowercase()) {
-            return true;
+        // 3. Documentation, examples, and fixture directories require explicit path/filename (rule 1)
+        if is_support {
+            return false;
         }
 
-        // Semantic domain mapping for core Engram architectural modules
+        // 4. Token-boundary stem matching for production files (no substring false positives)
+        if !is_ambiguous_short_stem(&stem) {
+            if query_signals.has_word(&stem) {
+                return true;
+            }
+            if stem.contains('_') {
+                let space_variant = stem.replace('_', " ");
+                if has_bounded_phrase(query_lower, &space_variant) {
+                    return true;
+                }
+                let dash_variant = stem.replace('_', "-");
+                if query_signals.has_word(&dash_variant) {
+                    return true;
+                }
+            }
+        }
+
+        // 5. Token-boundary architectural semantic domain mapping for Engram modules
         if stem == "ci_guard"
-            && (query_lower.contains("bypass")
-                || query_lower.contains("guard")
-                || query_lower.contains("postflight")
-                || query_lower.contains("verification"))
+            && (query_signals.has_word("bypass")
+                || query_signals.has_word("guard")
+                || query_signals.has_word("postflight")
+                || query_signals.has_word("verification"))
         {
             return true;
         }
         if stem == "hook"
-            && (query_lower.contains("pre-commit")
-                || query_lower.contains("postflight")
-                || query_lower.contains("hook")
-                || query_lower.contains("installation"))
+            && (query_signals.has_word("pre-commit")
+                || query_signals.has_word("postflight")
+                || query_signals.has_word("hook")
+                || query_signals.has_word("installation"))
         {
             return true;
         }
         if stem == "storage"
-            && (query_lower.contains("storage")
-                || query_lower.contains("sqlite")
-                || query_lower.contains("transaction")
-                || query_lower.contains("token")
-                || query_lower.contains("atomic")
-                || query_lower.contains("state is corrupt")
-                || query_lower.contains("recovery session")
-                || query_lower.contains("session management")
-                || query_lower.contains("roll back")
-                || query_lower.contains("rollback"))
+            && (query_signals.has_word("storage")
+                || query_signals.has_word("sqlite")
+                || query_signals.has_word("transaction")
+                || query_signals.has_word("token")
+                || query_signals.has_word("atomic")
+                || has_bounded_phrase(query_lower, "state is corrupt")
+                || has_bounded_phrase(query_lower, "recovery session")
+                || has_bounded_phrase(query_lower, "session management")
+                || has_bounded_phrase(query_lower, "roll back")
+                || query_signals.has_word("rollback"))
         {
             return true;
         }
         if stem == "constitution"
-            && (query_lower.contains("constitution")
-                || query_lower.contains("constraint")
-                || query_lower.contains("authorization")
-                || query_lower.contains("policy"))
+            && (query_signals.has_word("constitution")
+                || query_signals.has_word("constraint")
+                || query_signals.has_word("authorization")
+                || query_signals.has_word("policy"))
         {
             return true;
         }
         if stem == "git"
-            && (query_lower.contains("worktree")
-                || query_lower.contains("head")
-                || query_lower.contains("git")
-                || query_lower.contains("rev-parse")
-                || query_lower.contains("uncommitted"))
+            && (query_signals.has_word("worktree")
+                || query_signals.has_word("head")
+                || query_signals.has_word("git")
+                || query_signals.has_word("rev-parse")
+                || query_signals.has_word("uncommitted"))
         {
             return true;
         }
         if stem == "recovery"
-            && (query_lower.contains("recovery") || query_lower.contains("recover"))
+            && (query_signals.has_word("recovery") || query_signals.has_word("recover"))
         {
             return true;
         }
         if stem == "engage"
-            && (query_lower.contains("engage")
-                || query_lower.contains("engagement")
-                || query_lower.contains("wire")
-                || query_lower.contains("measurement"))
+            && (query_signals.has_word("engage")
+                || query_signals.has_word("engagement")
+                || has_bounded_phrase(query_lower, "single turn"))
         {
             return true;
         }
         if stem == "mcp"
-            && (query_lower.contains("mcp")
-                || query_lower.contains("tool")
-                || query_lower.contains("endpoint")
-                || query_lower.contains("protocol")
-                || query_lower.contains("round-trip"))
+            && (query_signals.has_word("mcp")
+                || query_signals.has_word("endpoint")
+                || query_signals.has_word("protocol")
+                || query_signals.has_word("round-trip"))
         {
             return true;
         }
         if stem == "main"
-            && (query_lower.contains("cli ")
-                || query_lower.contains(" cli")
-                || query_lower.starts_with("cli")
-                || query_lower.contains("command")
-                || query_lower.contains("subcommand")
-                || query_lower.contains("execution")
-                || query_lower.contains("single turn"))
+            && (query_signals.has_word("cli")
+                || query_signals.has_word("subcommand")
+                || has_bounded_phrase(query_lower, "single turn"))
         {
             return true;
         }
         if stem == "contract"
-            && (query_lower.contains("contract")
-                || query_lower.contains("boundary")
-                || query_lower.contains("boundaries")
-                || query_lower.contains("fail-open")
-                || query_lower.contains("fail open"))
+            && (query_signals.has_word("contract")
+                || query_signals.has_word("boundary")
+                || query_signals.has_word("boundaries")
+                || query_signals.has_word("fail-open")
+                || has_bounded_phrase(query_lower, "fail open"))
         {
             return true;
         }
         if stem == "lib"
-            && (query_lower.contains("library")
-                || query_lower.contains("lib.rs")
-                || (query_lower.contains("tool") && query_lower.contains("consolidat"))
-                || (query_lower.contains("mcp") && query_lower.contains("turn")))
+            && (query_signals.has_word("library")
+                || query_signals.matches_explicit_path_or_filename("src/lib.rs")
+                || (query_signals.has_word("mcp") && query_signals.has_word("turn")))
         {
             return true;
         }
@@ -995,10 +1432,9 @@ pub fn context_scoped_optimized(
     };
 
     let determine_tier = |path: &str, score: f64| -> PackingTier {
-        let is_test = path.starts_with("tests/")
-            || path.contains("/tests/")
-            || path.ends_with("_test.rs")
-            || path.ends_with(".test.ts");
+        let clean_path = path.replace('\\', "/");
+        let is_test = is_test_path(&clean_path);
+        let is_support = is_non_prod_support_path(&clean_path);
 
         // 1. Check active contract target or allowed files
         if let Some(ref c) = active_contract {
@@ -1016,8 +1452,8 @@ pub fn context_scoped_optimized(
             }
         }
 
-        // 2. Check explicit task query component target
-        if is_task_query_target(path) {
+        // 2. Check explicit task query component target (boundary-validated)
+        if is_task_query_target(&clean_path) {
             return PackingTier::Tier0Mandatory;
         }
 
@@ -1025,38 +1461,73 @@ pub fn context_scoped_optimized(
         if let Some(targets) = target_symbols {
             let matches_symbol = symbol_seeds
                 .iter()
-                .any(|s| s.0 == path && targets.contains(&s.1));
+                .any(|s| s.0 == clean_path && targets.contains(&s.1));
             if matches_symbol {
                 return PackingTier::Tier0Mandatory;
             }
         }
 
-        // 4. Tier 1: Direct exact symbol match, high BM25, or 1-hop dependency of target
-        if score >= 100.0 {
+        // 4. Unambiguous exact compound/CamelCase symbol match in production code
+        if mandatory_symbol_files.contains(&clean_path) {
+            return PackingTier::Tier0Mandatory;
+        }
+
+        // 5. Enforce test-file classification BEFORE Tier 1 admission so implementation queries
+        //    never allow unrelated tests to monopolize Tier 1 ahead of source implementation files.
+        let explicit_test_target =
+            is_test && query_signals.matches_explicit_path_or_filename(&clean_path);
+        if is_test && !query_signals.has_test_intent && !explicit_test_target {
+            if score >= 5.0
+                || provenance_map.get(path).is_some_and(|ps| {
+                    ps.iter().any(|p| {
+                        p.contains("Impact") || p.contains("Graph") || p.contains("Native KG")
+                    })
+                })
+            {
+                return PackingTier::Tier2Supporting;
+            }
+            return PackingTier::Tier3Optional;
+        }
+
+        // Keep docs/examples/fixtures out of Tier 1 unless explicitly referenced, doc-intended, or exact-symbol matched
+        if is_support
+            && !query_signals.has_support_doc_intent
+            && !exact_symbol_files.contains(&clean_path)
+        {
+            if score >= 5.0
+                || provenance_map.get(path).is_some_and(|ps| {
+                    ps.iter().any(|p| {
+                        p.contains("Impact") || p.contains("Graph") || p.contains("Native KG")
+                    })
+                })
+            {
+                return PackingTier::Tier2Supporting;
+            }
+            return PackingTier::Tier3Optional;
+        }
+
+        // 6. Tier 1: Exact symbol match, high composite score, or 1-hop resolved relationship (excluding passive containers)
+        if exact_symbol_files.contains(&clean_path) || score >= 100.0 {
             return PackingTier::Tier1Direct;
         }
-        if let Some(provs) = provenance_map.get(path) {
-            let matches_direct = provs.iter().any(|p| {
-                p.contains("Exact symbol match")
-                    || p.contains("Framework task companion")
-                    || p.contains("Native KG DIRECT")
-                    || p.contains("IMPORTS")
-                    || p.contains("IMPLEMENTS")
-                    || p.contains("INHERITS")
-                    || p.contains("Impact DIRECT")
-                    || p.contains("Impact IMPLEMENTATION")
-            });
-            if matches_direct {
-                return PackingTier::Tier1Direct;
+        let is_passive_container = is_container_module(&clean_path)
+            || clean_path.eq_ignore_ascii_case("__init__.py")
+            || clean_path.to_ascii_lowercase().ends_with("/__init__.py");
+        if !is_passive_container {
+            if let Some(provs) = provenance_map.get(path) {
+                let matches_direct = provs.iter().any(|p| {
+                    p.contains("Exact symbol match")
+                        || p.contains("Framework task companion")
+                        || p.contains("Impact DIRECT")
+                        || p.contains("Impact IMPLEMENTATION")
+                });
+                if matches_direct {
+                    return PackingTier::Tier1Direct;
+                }
             }
         }
 
-        // Unreferenced or indirect tests are Tier 2 (Supporting)
-        if is_test {
-            return PackingTier::Tier2Supporting;
-        }
-
-        // 5. Tier 2: Supporting graph edge, impact cone, co-change, or moderate score
+        // 7. Tier 2: Supporting graph edge, impact cone, co-change, or moderate score
         if score >= 5.0 {
             return PackingTier::Tier2Supporting;
         }
@@ -1069,7 +1540,7 @@ pub fn context_scoped_optimized(
             }
         }
 
-        // 6. Tier 3: Optional peripheral
+        // 8. Tier 3: Optional peripheral
         PackingTier::Tier3Optional
     };
 
@@ -1104,8 +1575,18 @@ pub fn context_scoped_optimized(
 
     let mut all_selected_symbols = Vec::new();
     let mut seen_signatures = HashSet::<String>::new();
+    let mut budget_pressure_notes: Vec<String> = Vec::new();
 
-    for (path, score, tier) in tiered_candidates {
+    let total_tier0 = tiered_candidates
+        .iter()
+        .filter(|(_, _, t)| *t == PackingTier::Tier0Mandatory)
+        .count();
+
+    for idx in 0..tiered_candidates.len() {
+        let path = tiered_candidates[idx].0.clone();
+        let score = tiered_candidates[idx].1;
+        let tier = tiered_candidates[idx].2;
+
         let (lang, body) = match doc_map.get(&path) {
             Some(d) => d,
             None => continue,
@@ -1146,7 +1627,7 @@ pub fn context_scoped_optimized(
             }
             if potential_symbols
                 .iter()
-                .any(|ps| ps.eq_ignore_ascii_case(sym_name))
+                .any(|ps| is_exact_symbol_name_match(sym_name, ps))
             {
                 sym_score += 2000.0;
             }
@@ -1168,16 +1649,53 @@ pub fn context_scoped_optimized(
             sb.total_cmp(&sa).then_with(|| a.3.cmp(&b.3))
         });
 
-        let has_targeted_symbols = target_symbols.is_some()
-            || syms_meta
-                .iter()
-                .any(|s| compute_symbol_score(&s.1, &s.5) >= 1000.0);
+        let max_sym_score = syms_meta
+            .iter()
+            .map(|s| compute_symbol_score(&s.1, &s.5))
+            .fold(0.0_f64, f64::max);
+        let sym_request_threshold = if target_symbols.is_some() || max_sym_score >= 1000.0 {
+            1000.0
+        } else if max_sym_score >= 100.0 {
+            100.0
+        } else {
+            0.0
+        };
 
         let body_lines: Vec<&str> = body.lines().collect();
         let remaining_tokens = limit.saturating_sub(used);
-        let max_chars = remaining_tokens.saturating_mul(4);
+
+        let rest = &tiered_candidates[idx + 1..];
+        let rem_tier0 = rest
+            .iter()
+            .filter(|(p, _, t)| *t == PackingTier::Tier0Mandatory && doc_map.contains_key(p))
+            .count();
+        let rem_tier1_scores: Vec<f64> = rest
+            .iter()
+            .filter(|(p, _, t)| *t == PackingTier::Tier1Direct && doc_map.contains_key(p))
+            .map(|(_, sc, _)| *sc)
+            .collect();
+        let rem_tier2_scores: Vec<f64> = rest
+            .iter()
+            .filter(|(p, _, t)| *t >= PackingTier::Tier2Supporting && doc_map.contains_key(p))
+            .map(|(_, sc, _)| *sc)
+            .collect();
+
+        let file_token_cap = compute_file_token_cap(&FileBudgetContext {
+            tier,
+            score,
+            remaining_tokens,
+            limit,
+            overhead_tokens,
+            total_tier0,
+            rem_tier0,
+            rem_tier1_scores: &rem_tier1_scores,
+            rem_tier2_scores: &rem_tier2_scores,
+        });
+        let max_chars = file_token_cap.saturating_mul(4);
 
         let mut content = format!("FILE {path} [{lang}]\n");
+        let mut content_truncated_by_budget = false;
+        let mut full_uncapped_chars = content.len() + body.chars().count();
 
         if detail_level == crate::budget::DetailLevel::Compact {
             content.push_str("SYMBOLS (COMPACT METADATA):\n");
@@ -1189,19 +1707,25 @@ pub fn context_scoped_optimized(
                     seen_signatures.insert(sig_key);
                     format!("- {kind} {name} (L{start_line}..L{end_line}): {sig}\n")
                 };
-                if content.len() + line_str.len() > max_chars {
+                full_uncapped_chars += line_str.chars().count();
+                if content.chars().count() + line_str.chars().count() > max_chars {
+                    content_truncated_by_budget = true;
                     break;
                 }
                 content.push_str(&line_str);
             }
         } else if !syms_meta.is_empty() {
             content.push_str("SYMBOLS & CODE EXCERPTS:\n");
-            let mut chars_available = max_chars.saturating_sub(content.len());
+            let mut chars_available = max_chars.saturating_sub(content.chars().count());
+            let mut unrequested_emitted = 0usize;
+            let unrequested_cap = chars_available / 4;
+            let mut unrequested_chars_used = 0usize;
+            let mut sym_est_total = content.chars().count();
 
             for (ent_id, name, kind, start_line, end_line, sig) in &syms_meta {
                 let sym_score = compute_symbol_score(name, sig);
-                let is_requested = if has_targeted_symbols {
-                    sym_score >= 1000.0
+                let is_requested = if sym_request_threshold > 0.0 {
+                    sym_score >= sym_request_threshold
                 } else {
                     true
                 };
@@ -1211,9 +1735,11 @@ pub fn context_scoped_optimized(
                     let dedup_line = format!(
                         "- {kind} {name} (L{start_line}..L{end_line}): {sig} [DEDUPLICATED]\n"
                     );
-                    if dedup_line.len() <= chars_available {
+                    let dl_len = dedup_line.chars().count();
+                    sym_est_total += dl_len;
+                    if dl_len <= chars_available {
                         content.push_str(&dedup_line);
-                        chars_available = chars_available.saturating_sub(dedup_line.len());
+                        chars_available = chars_available.saturating_sub(dl_len);
                     }
                     continue;
                 }
@@ -1221,31 +1747,52 @@ pub fn context_scoped_optimized(
 
                 if !is_requested {
                     let sym_line = format!("- {kind} {name} (L{start_line}..L{end_line}): {sig}\n");
-                    if sym_line.len() <= chars_available {
+                    let sl_len = sym_line.chars().count();
+                    sym_est_total += sl_len;
+                    if unrequested_emitted < 12
+                        && unrequested_chars_used + sl_len <= unrequested_cap
+                        && sl_len <= chars_available
+                    {
                         content.push_str(&sym_line);
-                        chars_available = chars_available.saturating_sub(sym_line.len());
+                        chars_available = chars_available.saturating_sub(sl_len);
+                        unrequested_chars_used += sl_len;
+                        unrequested_emitted += 1;
                     }
                     continue;
                 }
 
                 if chars_available < 60 {
+                    content_truncated_by_budget = true;
                     let trunc_line = format!(
                         "- {kind} {name} (L{start_line}..L{end_line}): {sig} [TRUNCATED: Budget Exceeded]\n"
                     );
-                    if trunc_line.len() <= chars_available {
+                    let tl_len = trunc_line.chars().count();
+                    if tl_len <= chars_available {
                         content.push_str(&trunc_line);
-                        chars_available = chars_available.saturating_sub(trunc_line.len());
+                        chars_available = chars_available.saturating_sub(tl_len);
                     }
                     continue;
                 }
 
                 let members = crate::storage::get_entity_members(&conn, ent_id).unwrap_or_default();
+                let mut members_block = String::new();
                 if !members.is_empty() {
+                    let member_budget = if members.len() > 8 || chars_available < 1800 {
+                        (chars_available / 3).min(700)
+                    } else {
+                        chars_available
+                    };
                     let header = format!("* {kind} {name} members:\n");
-                    if header.len() <= chars_available {
-                        content.push_str(&header);
-                        chars_available = chars_available.saturating_sub(header.len());
-                        for m in &members {
+                    if header.chars().count() <= member_budget {
+                        members_block.push_str(&header);
+                        for (m_idx, m) in members.iter().enumerate() {
+                            if m_idx >= 12 {
+                                members_block.push_str(&format!(
+                                    "  - ... ({} additional members omitted)\n",
+                                    members.len() - m_idx
+                                ));
+                                break;
+                            }
                             let mline = format!(
                                 "  - {} {} {}: {}\n",
                                 if m.visibility.is_empty() {
@@ -1257,11 +1804,16 @@ pub fn context_scoped_optimized(
                                 m.name,
                                 m.signature
                             );
-                            if mline.len() > chars_available {
+                            if members_block.chars().count() + mline.chars().count() > member_budget
+                            {
                                 break;
                             }
-                            content.push_str(&mline);
-                            chars_available = chars_available.saturating_sub(mline.len());
+                            members_block.push_str(&mline);
+                        }
+                        if !members_block.is_empty() {
+                            content.push_str(&members_block);
+                            chars_available =
+                                chars_available.saturating_sub(members_block.chars().count());
                         }
                     }
                 }
@@ -1284,34 +1836,57 @@ pub fn context_scoped_optimized(
                         let blk = format!(
                             "--- {kind} {name} (Lines {start_line}..{end_line}) ---\n{sig}\n{bounded_str}\n\n"
                         );
-                        if blk.len() <= chars_available {
+                        let blk_chars = blk.chars().count();
+                        sym_est_total += blk_chars;
+                        if blk_chars <= chars_available {
                             content.push_str(&blk);
-                            chars_available = chars_available.saturating_sub(blk.len());
+                            chars_available = chars_available.saturating_sub(blk_chars);
+                        } else if chars_available >= 120 {
+                            let (trimmed_blk, _) = trim_text_to_char_budget(
+                                &blk,
+                                chars_available,
+                                "\n// [TRUNCATED to fit token budget]\n\n",
+                            );
+                            let tb_chars = trimmed_blk.chars().count();
+                            if tb_chars <= chars_available {
+                                content.push_str(&trimmed_blk);
+                                chars_available = chars_available.saturating_sub(tb_chars);
+                                content_truncated_by_budget = true;
+                            }
                         } else {
+                            content_truncated_by_budget = true;
                             let om_line = format!(
                                 "- {kind} {name} (L{start_line}..L{end_line}): {sig} [EXCERPT OMITTED: Budget Limit]\n"
                             );
-                            if om_line.len() <= chars_available {
+                            let ol_chars = om_line.chars().count();
+                            if ol_chars <= chars_available {
                                 content.push_str(&om_line);
-                                chars_available = chars_available.saturating_sub(om_line.len());
+                                chars_available = chars_available.saturating_sub(ol_chars);
                             }
                         }
-                    } else if raw_block.len() + sig.len() + 60 <= chars_available {
+                    } else if raw_block.chars().count() + sig.chars().count() + 60
+                        <= chars_available
+                    {
                         let blk = format!(
                             "--- {kind} {name} (Lines {start_line}..{end_line}) [COMPLETE_BLOCK] ---\n{sig}\n{raw_block}\n\n"
                         );
+                        let blk_chars = blk.chars().count();
+                        sym_est_total += blk_chars;
                         content.push_str(&blk);
-                        chars_available = chars_available.saturating_sub(blk.len());
+                        chars_available = chars_available.saturating_sub(blk_chars);
                     } else {
+                        content_truncated_by_budget = true;
+                        let sym_full_len = raw_block.chars().count() + sig.chars().count() + 60;
+                        sym_est_total += sym_full_len;
                         let mut partial = Vec::new();
                         let mut partial_len = 0;
-                        let reserve = sig.len() + 140;
+                        let reserve = sig.chars().count() + 140;
                         let inner_cap = chars_available.saturating_sub(reserve);
                         for l in symbol_lines {
-                            if partial_len + l.len() + 1 > inner_cap {
+                            if partial_len + l.chars().count() + 1 > inner_cap {
                                 break;
                             }
-                            partial_len += l.len() + 1;
+                            partial_len += l.chars().count() + 1;
                             partial.push(*l);
                         }
                         if !partial.is_empty() {
@@ -1323,38 +1898,43 @@ pub fn context_scoped_optimized(
                                 symbol_lines.len(),
                                 partial.join("\n")
                             );
-                            if blk.len() <= chars_available {
+                            let blk_chars = blk.chars().count();
+                            if blk_chars <= chars_available {
                                 content.push_str(&blk);
-                                chars_available = chars_available.saturating_sub(blk.len());
+                                chars_available = chars_available.saturating_sub(blk_chars);
                             }
                         } else {
                             let om_line = format!(
                                 "- {kind} {name} (L{start_line}..L{end_line}): {sig} [EXCERPT OMITTED: Budget Limit]\n"
                             );
-                            if om_line.len() <= chars_available {
+                            let ol_chars = om_line.chars().count();
+                            if ol_chars <= chars_available {
                                 content.push_str(&om_line);
-                                chars_available = chars_available.saturating_sub(om_line.len());
+                                chars_available = chars_available.saturating_sub(ol_chars);
                             }
                         }
                     }
                 } else {
                     let sym_line = format!("- {kind} {name} (L{start_line}..L{end_line}): {sig}\n");
-                    if sym_line.len() <= chars_available {
+                    let sl_chars = sym_line.chars().count();
+                    sym_est_total += sl_chars;
+                    if sl_chars <= chars_available {
                         content.push_str(&sym_line);
-                        chars_available = chars_available.saturating_sub(sym_line.len());
+                        chars_available = chars_available.saturating_sub(sl_chars);
                     }
                 }
             }
+            full_uncapped_chars = sym_est_total;
         } else {
             content.push_str("SOURCE EXCERPT:\n");
-            let chars_available = max_chars.saturating_sub(content.len());
+            let chars_available = max_chars.saturating_sub(content.chars().count());
             let mut partial = Vec::new();
             let mut partial_len = 0;
             for l in &body_lines {
-                if partial_len + l.len() + 1 > chars_available.saturating_sub(100) {
+                if partial_len + l.chars().count() + 1 > chars_available.saturating_sub(100) {
                     break;
                 }
-                partial_len += l.len() + 1;
+                partial_len += l.chars().count() + 1;
                 partial.push(*l);
             }
             if partial.len() == body_lines.len() {
@@ -1363,10 +1943,11 @@ pub fn context_scoped_optimized(
                     body_lines.len(),
                     body
                 );
-                if blk.len() <= chars_available {
+                if blk.chars().count() <= chars_available {
                     content.push_str(&blk);
                 }
             } else if !partial.is_empty() {
+                content_truncated_by_budget = true;
                 let blk = format!(
                     "Lines 1..{} [INCOMPLETE_EXCERPT: showing {} of {} lines]:\n{}\n// [TRUNCATED to fit token budget]\n",
                     partial.len(),
@@ -1374,13 +1955,58 @@ pub fn context_scoped_optimized(
                     body_lines.len(),
                     partial.join("\n")
                 );
-                if blk.len() <= chars_available {
+                if blk.chars().count() <= chars_available {
                     content.push_str(&blk);
                 }
+            } else {
+                content_truncated_by_budget = true;
             }
         }
 
         let level = if score > 3.0 { 3 } else { 2 };
+        let full_est_tokens = (full_uncapped_chars + 3) / 4;
+
+        // Deterministic compaction / range preservation for Tier0Mandatory on tight budgets
+        if tier == PackingTier::Tier0Mandatory
+            && estimate_tokens(&content) > remaining_tokens
+            && remaining_tokens >= 12
+        {
+            let mut compacted = format!("FILE {path} [{lang}]\nSYMBOLS (COMPACT METADATA):\n");
+            for (_ent_id, name, kind, start_line, end_line, sig) in &syms_meta {
+                let sig_line = format!("- {kind} {name} (L{start_line}..L{end_line}): {sig}\n");
+                if estimate_tokens(&format!("{compacted}{sig_line}")) > remaining_tokens {
+                    break;
+                }
+                compacted.push_str(&sig_line);
+            }
+            if estimate_tokens(&compacted) > remaining_tokens {
+                let (trimmed, _) = trim_text_to_char_budget(
+                    &content,
+                    remaining_tokens.saturating_mul(4),
+                    "\n// [TRUNCATED mandatory]\n",
+                );
+                compacted = trimmed;
+            } else if syms_meta.is_empty() {
+                let (trimmed, _) = trim_text_to_char_budget(
+                    &content,
+                    remaining_tokens.saturating_mul(4),
+                    "\n// [TRUNCATED mandatory]\n",
+                );
+                compacted = trimmed;
+            }
+            content = compacted;
+            content_truncated_by_budget = true;
+        } else if estimate_tokens(&content) > remaining_tokens && remaining_tokens >= 24 {
+            let (trimmed, did_trim) = trim_text_to_char_budget(
+                &content,
+                remaining_tokens.saturating_mul(4),
+                "\n// [TRUNCATED to fit token budget]\n",
+            );
+            if did_trim {
+                content = trimmed;
+                content_truncated_by_budget = true;
+            }
+        }
 
         let cost = estimate_tokens(&content);
         let fits_budget = used + cost <= limit && remaining_tokens > 0;
@@ -1388,15 +2014,14 @@ pub fn context_scoped_optimized(
         if !fits_budget {
             let (status_tag, reason) = if tier == PackingTier::Tier0Mandatory {
                 has_capacity_overflow = true;
-                (
-                    "CAPACITY_OVERFLOW",
-                    format!(
-                        "Tier 0 (Mandatory) item exceeds remaining token budget of {} tokens (needed {} tokens, {} remaining)",
-                        limit,
-                        cost,
-                        limit.saturating_sub(used)
-                    ),
-                )
+                let msg = format!(
+                    "Tier 0 (Mandatory) item exceeds remaining token budget of {} tokens (needed {} tokens, {} remaining)",
+                    limit,
+                    cost,
+                    limit.saturating_sub(used)
+                );
+                budget_pressure_notes.push(format!("BUDGET_PRESSURE: {path} — {msg}"));
+                ("CAPACITY_OVERFLOW", msg)
             } else {
                 (
                     "COMPLETELY_OMITTED",
@@ -1424,6 +2049,43 @@ pub fn context_scoped_optimized(
                 retrievable_via_targeted_request: true,
             });
             continue;
+        }
+
+        if content_truncated_by_budget {
+            let orig_tokens = full_est_tokens.max(cost);
+            let omitted_tok = orig_tokens.saturating_sub(cost);
+            if omitted_tok > 0 || tier == PackingTier::Tier0Mandatory {
+                let reason = if tier == PackingTier::Tier0Mandatory {
+                    let msg = format!(
+                        "Tier 0 (Mandatory) file compacted/truncated from ~{} to {} tokens to preserve configured budget of {} tokens",
+                        orig_tokens, cost, limit
+                    );
+                    budget_pressure_notes.push(format!("BUDGET_PRESSURE: {path} — {msg}"));
+                    msg
+                } else {
+                    format!(
+                        "{} file range-bounded from ~{} to {} tokens (per-file cap {} tokens, remaining budget {} tokens)",
+                        tier.name(),
+                        orig_tokens,
+                        cost,
+                        file_token_cap,
+                        remaining_tokens
+                    )
+                };
+                omissions.push(crate::budget::OmissionEntry {
+                    context_item_id: format!("file_{}_partial", path),
+                    symbol: None,
+                    file: path.clone(),
+                    context_type: "FILE_CONTEXT".to_string(),
+                    priority_tier: tier.as_usize(),
+                    original_token_count: orig_tokens,
+                    included_token_count: cost,
+                    omitted_token_count: omitted_tok,
+                    omission_reason: reason,
+                    omission_status: "PARTIAL_TRUNCATION".to_string(),
+                    retrievable_via_targeted_request: true,
+                });
+            }
         }
 
         used += cost;
@@ -1471,6 +2133,11 @@ pub fn context_scoped_optimized(
             "UNCERTAINTY: File targeting confidence is LOW for task '{}'. Top candidates provided with provenance; verify target components before editing.",
             task
         ));
+    }
+    for note in budget_pressure_notes {
+        if !gaps.contains(&note) {
+            gaps.push(note);
+        }
     }
 
     let touched_paths: Vec<String> = selected.iter().map(|f| f.path.clone()).collect();

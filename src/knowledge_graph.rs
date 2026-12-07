@@ -705,6 +705,8 @@ struct PythonScopeData {
     aliases: Vec<crate::analyzer::PythonAliasRecord>,
     #[serde(default)]
     calls: Vec<crate::analyzer::PythonCallSite>,
+    #[serde(default)]
+    refs: Vec<crate::analyzer::PythonRefSite>,
 }
 
 #[derive(Debug, Clone)]
@@ -1285,16 +1287,9 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let is_test = rel_path.starts_with("tests/")
-            || rel_path.contains("/tests/")
-            || file_name.contains(".test.")
-            || file_name.contains(".spec.")
-            || file_name.starts_with("test_")
-            || file_name.ends_with("_test.py")
-            || file_name.ends_with("_test.rs")
-            || file_name.ends_with("Tests.cs")
-            || file_name.ends_with("Test.cs")
-            || rel_path.contains("test");
+        let role = crate::ast_deps::classify_test_role(rel_path);
+        let is_test = matches!(role, crate::ast_deps::TestFileRole::TestSuite);
+        let is_test_helper = matches!(role, crate::ast_deps::TestFileRole::SharedFixtureOrHelper);
         let is_doc = rel_path.ends_with(".md");
         let is_cfg = rel_path.ends_with(".toml")
             || rel_path.ends_with(".yaml")
@@ -1338,7 +1333,11 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 end_line: None,
                 signature: None,
                 fingerprint: fp.clone(),
-                metadata: serde_json::json!({ "is_test": is_test, "is_doc": is_doc }),
+                metadata: serde_json::json!({
+                    "is_test": is_test,
+                    "is_test_helper": is_test_helper,
+                    "is_doc": is_doc
+                }),
             },
         );
         emit_dir_chain(
@@ -1365,6 +1364,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         py_scope = PythonScopeData {
                             aliases: std::mem::take(&mut parsed.python_aliases),
                             calls: std::mem::take(&mut parsed.python_calls),
+                            refs: std::mem::take(&mut parsed.python_refs),
                         };
                         parsed.symbols.sort_by(|a, b| {
                             a.line
@@ -1477,7 +1477,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
 
         file_parse_status_updates.insert(rel_path.clone(), parse_status_str.clone());
         parsed_extractions_to_save.insert(rel_path.clone(), (parse_status_str, raw_rels.clone()));
-        if !py_scope.aliases.is_empty() || !py_scope.calls.is_empty() {
+        if !py_scope.aliases.is_empty() || !py_scope.calls.is_empty() || !py_scope.refs.is_empty() {
             python_scopes_to_save.insert(rel_path.clone(), py_scope.clone());
         }
         tier1_items.push(FileWorkItem {
@@ -1796,8 +1796,9 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     let sc = PythonScopeData {
                         aliases: parsed.python_aliases,
                         calls: parsed.python_calls,
+                        refs: parsed.python_refs,
                     };
-                    if !sc.aliases.is_empty() || !sc.calls.is_empty() {
+                    if !sc.aliases.is_empty() || !sc.calls.is_empty() || !sc.refs.is_empty() {
                         python_scopes_to_save.insert(t2_path.clone(), sc.clone());
                     }
                     (ps, parsed.relationships, sc)
@@ -1901,24 +1902,24 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         None
     };
 
+    let mut sym_id_to_file: HashMap<String, String> = HashMap::new();
+    for (wf, syms) in &file_symbols_map {
+        for s in syms {
+            sym_id_to_file.insert(s.id.clone(), wf.clone());
+        }
+    }
+
+    let mut sym_id_to_kind: HashMap<String, String> = HashMap::new();
+    for syms in file_symbols_map.values() {
+        for s in syms {
+            sym_id_to_kind.insert(s.id.clone(), s.kind.clone());
+        }
+    }
+
     // Pass 2: Connect relationships deterministically with strict ambiguity/unresolved discipline
     for info in &pass2_items {
         let lang_str = info.lang.unwrap_or("unknown");
-        let is_test_source = {
-            let fname = Path::new(&info.rel_path)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
-            info.rel_path.starts_with("tests/")
-                || info.rel_path.contains("/tests/")
-                || fname.contains(".test.")
-                || fname.contains(".spec.")
-                || fname.starts_with("test_")
-                || fname.ends_with("_test.py")
-                || fname.ends_with("_test.rs")
-                || fname.ends_with("Tests.cs")
-                || fname.ends_with("Test.cs")
-        };
+        let is_test_source = crate::ast_deps::is_test_suite_path(&info.rel_path);
 
         // Precompute direct imported files, explicitly imported symbol hints, and imported modules
         let mut imported_files: BTreeSet<String> = BTreeSet::new();
@@ -2062,6 +2063,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             follow_python_or_barrel(start_file, sym_name).0
         };
         let mut used_py_calls = vec![false; info.python_scope.calls.len()];
+        let mut used_py_refs = vec![false; info.python_scope.refs.len()];
+        let mut direct_tested_symbols: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        let mut direct_tested_files: BTreeSet<String> = BTreeSet::new();
+        let mut deferred_naming_tests: Vec<crate::analyzer::Relationship> = Vec::new();
 
         for r in &info.rels {
             let target_clean = r.target.trim();
@@ -2248,44 +2253,14 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         RelationCategory::Imports => {
                             if let Some(m) = resolve_workspace_file(target_clean) {
                                 match m {
-                                    ResolutionMatch::Unique(wf) => {
-                                        if is_test_source
-                                            && wf != info.rel_path
-                                            && !wf.contains("test")
-                                        {
-                                            let teid = compute_edge_id(
-                                                &info.file_id,
-                                                RelationCategory::Tests,
-                                                &format!("file:{wf}"),
-                                            );
-                                            edges_to_insert.entry(teid.clone()).or_insert_with(
-                                                || GraphEdge {
-                                                    id: teid,
-                                                    source_id: info.file_id.clone(),
-                                                    target_id: format!("file:{wf}"),
-                                                    category: RelationCategory::Tests,
-                                                    provenance: default_provenance(
-                                                        info.rel_path.clone(),
-                                                        Some(r.line),
-                                                        info.fp.clone(),
-                                                        "graph_resolved_test_import",
-                                                        EvidenceClassification::DerivedFact,
-                                                        0.90,
-                                                        ResolutionStatus::Resolved,
-                                                        Some(target_clean.to_string()),
-                                                    ),
-                                                },
-                                            );
-                                        }
-                                        (
-                                            info.file_id.clone(),
-                                            format!("file:{wf}"),
-                                            ResolutionStatus::Resolved,
-                                            EvidenceClassification::DirectFact,
-                                            r.confidence,
-                                            Some(target_clean.to_string()),
-                                        )
-                                    }
+                                    ResolutionMatch::Unique(wf) => (
+                                        info.file_id.clone(),
+                                        format!("file:{wf}"),
+                                        ResolutionStatus::Resolved,
+                                        EvidenceClassification::DirectFact,
+                                        r.confidence,
+                                        Some(target_clean.to_string()),
+                                    ),
                                     ResolutionMatch::Ambiguous(cands) => {
                                         let amb_id = format!("unresolved:ambiguous:{target_clean}");
                                         insert_placeholder_node(
@@ -2374,56 +2349,8 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                             }
                         }
                         RelationCategory::Tests => {
-                            if let Some(m) = resolve_workspace_file(target_clean) {
-                                match m {
-                                    ResolutionMatch::Unique(wf) => (
-                                        info.file_id.clone(),
-                                        format!("file:{wf}"),
-                                        ResolutionStatus::Resolved,
-                                        EvidenceClassification::DerivedFact,
-                                        r.confidence,
-                                        Some(target_clean.to_string()),
-                                    ),
-                                    ResolutionMatch::Ambiguous(cands) => {
-                                        let amb_id =
-                                            format!("unresolved:ambiguous:test:{target_clean}");
-                                        insert_placeholder_node(
-                                            &mut nodes_to_insert,
-                                            &amb_id,
-                                            NodeCategory::File,
-                                            target_clean,
-                                            ResolutionStatus::Ambiguous,
-                                            serde_json::json!({ "candidate_count": cands.len() }),
-                                        );
-                                        (
-                                            info.file_id.clone(),
-                                            amb_id,
-                                            ResolutionStatus::Ambiguous,
-                                            EvidenceClassification::Inferred,
-                                            0.40,
-                                            Some(target_clean.to_string()),
-                                        )
-                                    }
-                                }
-                            } else {
-                                let unres_id = format!("unresolved:missing:test:{target_clean}");
-                                insert_placeholder_node(
-                                    &mut nodes_to_insert,
-                                    &unres_id,
-                                    NodeCategory::File,
-                                    target_clean,
-                                    ResolutionStatus::Unresolved,
-                                    serde_json::json!({ "target": target_clean }),
-                                );
-                                (
-                                    info.file_id.clone(),
-                                    unres_id,
-                                    ResolutionStatus::Unresolved,
-                                    EvidenceClassification::Inferred,
-                                    0.30,
-                                    Some(target_clean.to_string()),
-                                )
-                            }
+                            deferred_naming_tests.push(r.clone());
+                            continue;
                         }
                         RelationCategory::Calls
                         | RelationCategory::Implements
@@ -2667,6 +2594,221 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                                         Some(sym_lookup.to_string()),
                                                     ));
                                                 }
+                                            }
+                                        } else {
+                                            let unres_id = format!(
+                                                "unresolved:missing:{target_mod}::{sym_lookup}"
+                                            );
+                                            insert_placeholder_node(
+                                                &mut nodes_to_insert,
+                                                &unres_id,
+                                                NodeCategory::Symbol,
+                                                sym_lookup,
+                                                ResolutionStatus::Unresolved,
+                                                serde_json::json!({ "target": format!("{target_mod}::{sym_lookup}") }),
+                                            );
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                unres_id,
+                                                ResolutionStatus::Unresolved,
+                                                EvidenceClassification::Inferred,
+                                                0.30,
+                                                Some(sym_lookup.to_string()),
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else if edge_cat == RelationCategory::References
+                                && lang_str == "python"
+                                && matches!(
+                                    r.evidence.as_str(),
+                                    "PYTHON_CONSTANT_REFERENCE"
+                                        | "PYTHON_UNRESOLVED_ALIAS_REF"
+                                        | "PYTHON_EXTERNAL_CONSTANT_REF"
+                                )
+                            {
+                                if let Some((idx, site)) =
+                                    info.python_scope.refs.iter().enumerate().find(|(i, rf)| {
+                                        !used_py_refs[*i]
+                                            && rf.line == r.line
+                                            && (rf.resolved_target_symbol.as_deref()
+                                                == Some(target_clean)
+                                                || rf.ref_name == target_clean
+                                                || rf
+                                                    .resolved_target_module
+                                                    .as_deref()
+                                                    .map(|m| {
+                                                        format!("{m}::{}", rf.ref_name)
+                                                            == target_clean
+                                                    })
+                                                    .unwrap_or(false))
+                                    })
+                                {
+                                    used_py_refs[idx] = true;
+                                    if site.local_def_same_file {
+                                        let local_hits: Vec<SymEntry> = file_symbols_map
+                                            .get(&info.rel_path)
+                                            .map(|syms| {
+                                                syms.iter()
+                                                    .filter(|s| {
+                                                        s.label == site.ref_name
+                                                            && s.kind
+                                                                .eq_ignore_ascii_case("CONSTANT")
+                                                    })
+                                                    .cloned()
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if let Some(chosen) = local_hits.first() {
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                chosen.id.clone(),
+                                                ResolutionStatus::Resolved,
+                                                EvidenceClassification::DirectFact,
+                                                0.98,
+                                                Some(site.ref_name.clone()),
+                                            ));
+                                        }
+                                    } else if site.is_locally_shadowed {
+                                        let unres_id =
+                                            format!("unresolved:shadowed:{}", site.ref_name);
+                                        insert_placeholder_node(
+                                            &mut nodes_to_insert,
+                                            &unres_id,
+                                            NodeCategory::Symbol,
+                                            &site.ref_name,
+                                            ResolutionStatus::Unresolved,
+                                            serde_json::json!({
+                                                "target": site.ref_name,
+                                                "reason": "locally_shadowed"
+                                            }),
+                                        );
+                                        py_resolved_override = Some((
+                                            src_id.clone(),
+                                            unres_id,
+                                            ResolutionStatus::Unresolved,
+                                            EvidenceClassification::Inferred,
+                                            0.30,
+                                            Some(site.ref_name.clone()),
+                                        ));
+                                    } else if site.resolved_is_external {
+                                        let pkg = site
+                                            .resolved_target_module
+                                            .as_deref()
+                                            .unwrap_or("external");
+                                        let sym_lbl = site
+                                            .resolved_target_symbol
+                                            .as_deref()
+                                            .unwrap_or(&site.ref_name);
+                                        let ext_key = format!("{pkg}::{sym_lbl}");
+                                        let ext_id = format!("ext:pkg:{ext_key}");
+                                        insert_placeholder_node(
+                                            &mut nodes_to_insert,
+                                            &ext_id,
+                                            NodeCategory::Symbol,
+                                            sym_lbl,
+                                            ResolutionStatus::External,
+                                            serde_json::json!({ "package": pkg, "target": ext_key }),
+                                        );
+                                        py_resolved_override = Some((
+                                            src_id.clone(),
+                                            ext_id,
+                                            ResolutionStatus::External,
+                                            EvidenceClassification::DirectFact,
+                                            0.85,
+                                            Some(ext_key),
+                                        ));
+                                    } else if let Some(ref target_mod) = site.resolved_target_module
+                                    {
+                                        let target_wf =
+                                            site.resolved_target_file.clone().or_else(|| {
+                                                match resolve_workspace_file(target_mod) {
+                                                    Some(ResolutionMatch::Unique(wf)) => Some(wf),
+                                                    _ => match resolve_workspace_file(
+                                                        &target_mod.replace('.', "/"),
+                                                    ) {
+                                                        Some(ResolutionMatch::Unique(wf)) => {
+                                                            Some(wf)
+                                                        }
+                                                        _ => None,
+                                                    },
+                                                }
+                                            });
+                                        let sym_lookup = site
+                                            .resolved_target_symbol
+                                            .as_deref()
+                                            .unwrap_or(&site.ref_name);
+                                        if let Some(wf) = target_wf {
+                                            let (hits, ext_opt) =
+                                                follow_python_or_barrel(&wf, sym_lookup);
+                                            if hits.len() == 1 {
+                                                let hit_id = hits.into_iter().next().unwrap();
+                                                py_resolved_override = Some((
+                                                    src_id.clone(),
+                                                    hit_id,
+                                                    ResolutionStatus::Resolved,
+                                                    EvidenceClassification::DirectFact,
+                                                    0.96,
+                                                    Some(sym_lookup.to_string()),
+                                                ));
+                                            } else if hits.len() > 1 {
+                                                let amb_id = format!(
+                                                    "unresolved:ambiguous:{wf}::{sym_lookup}"
+                                                );
+                                                insert_placeholder_node(
+                                                    &mut nodes_to_insert,
+                                                    &amb_id,
+                                                    NodeCategory::Symbol,
+                                                    sym_lookup,
+                                                    ResolutionStatus::Ambiguous,
+                                                    serde_json::json!({ "candidate_count": hits.len() }),
+                                                );
+                                                py_resolved_override = Some((
+                                                    src_id.clone(),
+                                                    amb_id,
+                                                    ResolutionStatus::Ambiguous,
+                                                    EvidenceClassification::Inferred,
+                                                    0.45,
+                                                    Some(sym_lookup.to_string()),
+                                                ));
+                                            } else if let Some(ext_sym) = ext_opt {
+                                                let ext_id = format!("ext:pkg:{ext_sym}");
+                                                insert_placeholder_node(
+                                                    &mut nodes_to_insert,
+                                                    &ext_id,
+                                                    NodeCategory::Symbol,
+                                                    sym_lookup,
+                                                    ResolutionStatus::External,
+                                                    serde_json::json!({ "target": ext_sym }),
+                                                );
+                                                py_resolved_override = Some((
+                                                    src_id.clone(),
+                                                    ext_id,
+                                                    ResolutionStatus::External,
+                                                    EvidenceClassification::DirectFact,
+                                                    0.85,
+                                                    Some(ext_sym),
+                                                ));
+                                            } else {
+                                                let unres_id = format!(
+                                                    "unresolved:missing:{wf}::{sym_lookup}"
+                                                );
+                                                insert_placeholder_node(
+                                                    &mut nodes_to_insert,
+                                                    &unres_id,
+                                                    NodeCategory::Symbol,
+                                                    sym_lookup,
+                                                    ResolutionStatus::Unresolved,
+                                                    serde_json::json!({ "target": format!("{wf}::{sym_lookup}") }),
+                                                );
+                                                py_resolved_override = Some((
+                                                    src_id.clone(),
+                                                    unres_id,
+                                                    ResolutionStatus::Unresolved,
+                                                    EvidenceClassification::Inferred,
+                                                    0.30,
+                                                    Some(sym_lookup.to_string()),
+                                                ));
                                             }
                                         } else {
                                             let unres_id = format!(
@@ -2976,6 +3118,32 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     }
                 };
 
+            if is_test_source
+                && res_status == ResolutionStatus::Resolved
+                && r.evidence != "PYTHON_TYPE_ANNOTATION"
+                && matches!(
+                    edge_cat,
+                    RelationCategory::Calls
+                        | RelationCategory::References
+                        | RelationCategory::Inherits
+                        | RelationCategory::Implements
+                )
+            {
+                if let Some(target_wf) = sym_id_to_file.get(&target_node_id) {
+                    if target_wf != &info.rel_path
+                        && matches!(
+                            crate::ast_deps::classify_test_role(target_wf),
+                            crate::ast_deps::TestFileRole::Production
+                        )
+                    {
+                        direct_tested_symbols
+                            .entry(target_node_id.clone())
+                            .or_insert((target_wf.clone(), r.line));
+                        direct_tested_files.insert(target_wf.clone());
+                    }
+                }
+            }
+
             let eid = compute_edge_id(&source_node_id, edge_cat, &target_node_id);
             edges_to_insert
                 .entry(eid.clone())
@@ -2984,6 +3152,300 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     source_id: source_node_id,
                     target_id: target_node_id,
                     category: edge_cat,
+                    provenance: default_provenance(
+                        info.rel_path.clone(),
+                        Some(r.line),
+                        info.fp.clone(),
+                        &r.evidence,
+                        classification,
+                        confidence,
+                        res_status,
+                        hint_opt,
+                    ),
+                });
+        }
+
+        // Resolve additional Python constant refs (including lowercase typed constants)
+        if lang_str == "python" {
+            let enclosing_caller_at_line = |line: usize| -> String {
+                if let Some(syms) = file_symbols_map.get(&info.rel_path) {
+                    let mut candidates: Vec<&SymEntry> = syms
+                        .iter()
+                        .filter(|s| {
+                            !s.kind.eq_ignore_ascii_case("IMPL")
+                                && !s.kind.eq_ignore_ascii_case("CONSTANT")
+                                && line >= s.line
+                                && line <= s.end_line
+                        })
+                        .collect();
+                    candidates.sort_by_key(|s| s.end_line.saturating_sub(s.line));
+                    if let Some(inner) = candidates.first() {
+                        return inner.id.clone();
+                    }
+                }
+                info.file_id.clone()
+            };
+
+            for (idx, site) in info.python_scope.refs.iter().enumerate() {
+                if used_py_refs[idx] || site.is_locally_shadowed || site.resolved_is_external {
+                    continue;
+                }
+                let src_id = enclosing_caller_at_line(site.line);
+                if site.local_def_same_file {
+                    if let Some(chosen) = file_symbols_map.get(&info.rel_path).and_then(|syms| {
+                        syms.iter().find(|s| {
+                            s.label == site.ref_name && s.kind.eq_ignore_ascii_case("CONSTANT")
+                        })
+                    }) {
+                        let eid =
+                            compute_edge_id(&src_id, RelationCategory::References, &chosen.id);
+                        edges_to_insert
+                            .entry(eid.clone())
+                            .or_insert_with(|| GraphEdge {
+                                id: eid,
+                                source_id: src_id,
+                                target_id: chosen.id.clone(),
+                                category: RelationCategory::References,
+                                provenance: default_provenance(
+                                    info.rel_path.clone(),
+                                    Some(site.line),
+                                    info.fp.clone(),
+                                    "PYTHON_CONSTANT_REFERENCE",
+                                    EvidenceClassification::DirectFact,
+                                    0.96,
+                                    ResolutionStatus::Resolved,
+                                    Some(site.ref_name.clone()),
+                                ),
+                            });
+                    }
+                    continue;
+                }
+                let Some(ref target_mod) = site.resolved_target_module else {
+                    continue;
+                };
+                let target_wf = site.resolved_target_file.clone().or_else(|| {
+                    match resolve_workspace_file(target_mod) {
+                        Some(ResolutionMatch::Unique(wf)) => Some(wf),
+                        _ => match resolve_workspace_file(&target_mod.replace('.', "/")) {
+                            Some(ResolutionMatch::Unique(wf)) => Some(wf),
+                            _ => None,
+                        },
+                    }
+                });
+                let Some(wf) = target_wf else {
+                    continue;
+                };
+                let sym_lookup = site
+                    .resolved_target_symbol
+                    .as_deref()
+                    .unwrap_or(&site.ref_name);
+                let (hits, _) = follow_python_or_barrel(&wf, sym_lookup);
+                if hits.len() == 1 {
+                    let hit_id = hits.into_iter().next().unwrap();
+                    let is_const_sym = sym_id_to_kind
+                        .get(&hit_id)
+                        .map(|k| k.eq_ignore_ascii_case("CONSTANT"))
+                        .unwrap_or(false);
+                    if is_const_sym {
+                        let eid = compute_edge_id(&src_id, RelationCategory::References, &hit_id);
+                        edges_to_insert
+                            .entry(eid.clone())
+                            .or_insert_with(|| GraphEdge {
+                                id: eid,
+                                source_id: src_id,
+                                target_id: hit_id.clone(),
+                                category: RelationCategory::References,
+                                provenance: default_provenance(
+                                    info.rel_path.clone(),
+                                    Some(site.line),
+                                    info.fp.clone(),
+                                    "PYTHON_CONSTANT_REFERENCE",
+                                    EvidenceClassification::DirectFact,
+                                    0.95,
+                                    ResolutionStatus::Resolved,
+                                    Some(sym_lookup.to_string()),
+                                ),
+                            });
+                        if is_test_source
+                            && wf != info.rel_path
+                            && matches!(
+                                crate::ast_deps::classify_test_role(&wf),
+                                crate::ast_deps::TestFileRole::Production
+                            )
+                        {
+                            direct_tested_symbols
+                                .entry(hit_id)
+                                .or_insert((wf.clone(), site.line));
+                            direct_tested_files.insert(wf);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Emit aggregated symbol-level & exercised-file TESTS edges for verified TestSuite files
+        if is_test_source && !direct_tested_symbols.is_empty() {
+            let lower_rel = info.rel_path.to_ascii_lowercase();
+            let test_stem = Path::new(&lower_rel)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .trim_start_matches("test_")
+                .trim_end_matches("_test")
+                .trim_end_matches(".test")
+                .trim_end_matches(".spec")
+                .to_string();
+            let is_explicit_shared = lower_rel.contains("integration")
+                || lower_rel.contains("e2e")
+                || lower_rel.contains("regression");
+            let mut file_min_line: BTreeMap<String, usize> = BTreeMap::new();
+            for (sym_id, (wf, line)) in &direct_tested_symbols {
+                file_min_line
+                    .entry(wf.clone())
+                    .and_modify(|l| *l = (*l).min(*line))
+                    .or_insert(*line);
+                let wf_stem = Path::new(wf)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let stem_matches = !test_stem.is_empty() && wf_stem == test_stem;
+                let is_shared_sym =
+                    is_explicit_shared || (direct_tested_files.len() >= 6 && !stem_matches);
+                let (sym_method, conf) = if is_shared_sym {
+                    ("test_shared_regression_usage", 0.80)
+                } else {
+                    ("test_direct_symbol_usage", 0.95)
+                };
+                let teid = compute_edge_id(&info.file_id, RelationCategory::Tests, sym_id);
+                edges_to_insert
+                    .entry(teid.clone())
+                    .or_insert_with(|| GraphEdge {
+                        id: teid,
+                        source_id: info.file_id.clone(),
+                        target_id: sym_id.clone(),
+                        category: RelationCategory::Tests,
+                        provenance: default_provenance(
+                            info.rel_path.clone(),
+                            Some(*line),
+                            info.fp.clone(),
+                            sym_method,
+                            EvidenceClassification::DerivedFact,
+                            conf,
+                            ResolutionStatus::Resolved,
+                            Some(sym_id.clone()),
+                        ),
+                    });
+            }
+            for (wf, min_line) in file_min_line {
+                let wf_stem = Path::new(&wf)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let stem_matches = !test_stem.is_empty() && wf_stem == test_stem;
+                let is_shared_file =
+                    is_explicit_shared || (direct_tested_files.len() >= 6 && !stem_matches);
+                let (file_method, conf) = if is_shared_file {
+                    ("test_shared_file_target", 0.80)
+                } else {
+                    ("test_direct_file_target", 0.95)
+                };
+                let target_file_id = format!("file:{wf}");
+                let teid = compute_edge_id(&info.file_id, RelationCategory::Tests, &target_file_id);
+                edges_to_insert
+                    .entry(teid.clone())
+                    .or_insert_with(|| GraphEdge {
+                        id: teid,
+                        source_id: info.file_id.clone(),
+                        target_id: target_file_id,
+                        category: RelationCategory::Tests,
+                        provenance: default_provenance(
+                            info.rel_path.clone(),
+                            Some(min_line),
+                            info.fp.clone(),
+                            file_method,
+                            EvidenceClassification::DerivedFact,
+                            conf,
+                            ResolutionStatus::Resolved,
+                            Some(wf),
+                        ),
+                    });
+            }
+        }
+
+        // Emit naming-convention TESTS edges ONLY when symbol-level TESTS do not already cover wf
+        for r in deferred_naming_tests {
+            if !is_test_source {
+                continue;
+            }
+            let target_clean = r.target.trim();
+            if target_clean.is_empty() {
+                continue;
+            }
+            let (source_node_id, target_node_id, res_status, classification, confidence, hint_opt) =
+                if let Some(m) = resolve_workspace_file(target_clean) {
+                    match m {
+                        ResolutionMatch::Unique(wf) => {
+                            if wf == info.rel_path || direct_tested_files.contains(&wf) {
+                                continue;
+                            }
+                            (
+                                info.file_id.clone(),
+                                format!("file:{wf}"),
+                                ResolutionStatus::Resolved,
+                                EvidenceClassification::DerivedFact,
+                                r.confidence,
+                                Some(target_clean.to_string()),
+                            )
+                        }
+                        ResolutionMatch::Ambiguous(cands) => {
+                            let amb_id = format!("unresolved:ambiguous:test:{target_clean}");
+                            insert_placeholder_node(
+                                &mut nodes_to_insert,
+                                &amb_id,
+                                NodeCategory::File,
+                                target_clean,
+                                ResolutionStatus::Ambiguous,
+                                serde_json::json!({ "candidate_count": cands.len() }),
+                            );
+                            (
+                                info.file_id.clone(),
+                                amb_id,
+                                ResolutionStatus::Ambiguous,
+                                EvidenceClassification::Inferred,
+                                0.40,
+                                Some(target_clean.to_string()),
+                            )
+                        }
+                    }
+                } else {
+                    let unres_id = format!("unresolved:missing:test:{target_clean}");
+                    insert_placeholder_node(
+                        &mut nodes_to_insert,
+                        &unres_id,
+                        NodeCategory::File,
+                        target_clean,
+                        ResolutionStatus::Unresolved,
+                        serde_json::json!({ "target": target_clean }),
+                    );
+                    (
+                        info.file_id.clone(),
+                        unres_id,
+                        ResolutionStatus::Unresolved,
+                        EvidenceClassification::Inferred,
+                        0.30,
+                        Some(target_clean.to_string()),
+                    )
+                };
+            let teid = compute_edge_id(&source_node_id, RelationCategory::Tests, &target_node_id);
+            edges_to_insert
+                .entry(teid.clone())
+                .or_insert_with(|| GraphEdge {
+                    id: teid,
+                    source_id: source_node_id,
+                    target_id: target_node_id,
+                    category: RelationCategory::Tests,
                     provenance: default_provenance(
                         info.rel_path.clone(),
                         Some(r.line),
@@ -3442,6 +3904,34 @@ pub struct ImpactReport {
     pub exercised_tests: Vec<String>,
     pub governing_contracts: Vec<String>,
     pub findings: Vec<ImpactFinding>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TestImpactTier {
+    Direct,
+    Indirect,
+    SharedIntegration,
+    WeakNamingHeuristic,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ClassifiedTestHit {
+    pub test_path: String,
+    pub tier: TestImpactTier,
+    pub min_hop: usize,
+    pub evidence: String,
+    pub confidence: f64,
+    pub via_path: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestImpactReport {
+    pub target: String,
+    pub direct_tests: Vec<String>,
+    pub indirect_tests: Vec<String>,
+    pub shared_integration_tests: Vec<String>,
+    pub weak_naming_tests: Vec<String>,
+    pub classified_hits: Vec<ClassifiedTestHit>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3977,18 +4467,37 @@ impl KnowledgeGraphIndex {
 
             // Incoming callers and dependents (reverse callers)
             if let Some(edges) = self.incoming.get(&curr) {
+                let curr_is_helper = self
+                    .nodes_by_id
+                    .get(&curr)
+                    .and_then(|n| n.metadata.get("is_test_helper"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 for e in edges {
+                    if matches!(
+                        e.category,
+                        RelationCategory::Declares | RelationCategory::Contains
+                    ) {
+                        continue;
+                    }
+                    let Some(src_node) = self.nodes_by_id.get(&e.source_id) else {
+                        continue;
+                    };
+                    if e.category == RelationCategory::Imports
+                        && src_node.category == NodeCategory::Test
+                        && !curr_is_helper
+                    {
+                        continue;
+                    }
                     if visited_nodes.insert(e.source_id.clone()) {
-                        if let Some(src_node) = self.nodes_by_id.get(&e.source_id) {
-                            findings.push(ImpactFinding {
-                                target_id: e.source_id.clone(),
-                                relative_path: src_node.relative_path.clone(),
-                                relation: e.category,
-                                hop: curr_depth + 1,
-                                confidence: e.provenance.confidence,
-                                classification: e.provenance.classification,
-                            });
-                        }
+                        findings.push(ImpactFinding {
+                            target_id: e.source_id.clone(),
+                            relative_path: src_node.relative_path.clone(),
+                            relation: e.category,
+                            hop: curr_depth + 1,
+                            confidence: e.provenance.confidence,
+                            classification: e.provenance.classification,
+                        });
                         queue.push_back((e.source_id.clone(), curr_depth + 1));
                     }
                 }
@@ -4022,6 +4531,187 @@ impl KnowledgeGraphIndex {
             exercised_tests: sorted_tests,
             governing_contracts: sorted_contracts,
             findings,
+        }
+    }
+
+    /// Classifies impacted test suites into Direct, Indirect, SharedIntegration, and WeakNamingHeuristic tiers.
+    pub fn classify_test_impact(&self, target: &str, max_depth: usize) -> TestImpactReport {
+        let start_nodes = self.resolve_node_ids(target);
+        let mut visited: HashSet<(String, bool)> = HashSet::new();
+        let mut queue: VecDeque<(String, usize, bool, Vec<String>)> = VecDeque::new();
+        let mut best_by_test: HashMap<String, ClassifiedTestHit> = HashMap::new();
+
+        for s in start_nodes {
+            let label = self
+                .nodes_by_id
+                .get(&s)
+                .map(|n| {
+                    if n.relative_path.is_empty() {
+                        n.label.clone()
+                    } else {
+                        n.relative_path.clone()
+                    }
+                })
+                .unwrap_or_else(|| s.clone());
+            visited.insert((s.clone(), false));
+            queue.push_back((s, 0, false, vec![label]));
+        }
+
+        while let Some((curr, curr_depth, via_shared, path_vec)) = queue.pop_front() {
+            if curr_depth >= max_depth {
+                continue;
+            }
+            if curr_depth == 0 {
+                if let Some(curr_node) = self.nodes_by_id.get(&curr) {
+                    if matches!(curr_node.category, NodeCategory::File | NodeCategory::Test) {
+                        if let Some(edges) = self.outgoing.get(&curr) {
+                            for e in edges {
+                                if e.category == RelationCategory::Declares
+                                    && visited.insert((e.target_id.clone(), via_shared))
+                                {
+                                    let mut next_path = path_vec.clone();
+                                    if let Some(tn) = self.nodes_by_id.get(&e.target_id) {
+                                        next_path.push(tn.label.clone());
+                                    }
+                                    queue.push_back((
+                                        e.target_id.clone(),
+                                        curr_depth,
+                                        via_shared,
+                                        next_path,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let Some(edges) = self.incoming.get(&curr) else {
+                continue;
+            };
+            let curr_is_helper = self
+                .nodes_by_id
+                .get(&curr)
+                .and_then(|n| n.metadata.get("is_test_helper"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            for e in edges {
+                if matches!(
+                    e.category,
+                    RelationCategory::Declares | RelationCategory::Contains
+                ) {
+                    continue;
+                }
+                let Some(src_node) = self.nodes_by_id.get(&e.source_id) else {
+                    continue;
+                };
+                if e.category == RelationCategory::Imports
+                    && src_node.category == NodeCategory::Test
+                    && !curr_is_helper
+                {
+                    continue;
+                }
+
+                let src_is_helper = src_node
+                    .metadata
+                    .get("is_test_helper")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let next_shared = via_shared
+                    || curr_is_helper
+                    || src_is_helper
+                    || matches!(
+                        e.provenance.extraction_method.as_str(),
+                        "test_shared_regression_usage" | "test_shared_file_target"
+                    );
+                let is_naming = e.category == RelationCategory::Tests
+                    && matches!(
+                        e.provenance.extraction_method.as_str(),
+                        "NAMING_CONVENTION"
+                            | "PYTHON_TEST_STEM"
+                            | "RUST_TEST_STEM"
+                            | "CSHARP_TEST_STEM"
+                            | "MAVEN_GRADLE_TEST_CONVENTION"
+                    );
+
+                let mut next_path = path_vec.clone();
+                let step_lbl = if src_node.relative_path.is_empty() {
+                    src_node.label.clone()
+                } else {
+                    src_node.relative_path.clone()
+                };
+                next_path.push(step_lbl);
+
+                if src_node.category == NodeCategory::Test {
+                    let tier = if is_naming {
+                        TestImpactTier::WeakNamingHeuristic
+                    } else if next_shared {
+                        TestImpactTier::SharedIntegration
+                    } else if curr_depth == 0 {
+                        TestImpactTier::Direct
+                    } else {
+                        TestImpactTier::Indirect
+                    };
+                    let hit = ClassifiedTestHit {
+                        test_path: src_node.relative_path.clone(),
+                        tier,
+                        min_hop: curr_depth + 1,
+                        evidence: e.provenance.extraction_method.clone(),
+                        confidence: e.provenance.confidence,
+                        via_path: next_path,
+                    };
+                    match best_by_test.get_mut(&hit.test_path) {
+                        Some(prev)
+                            if hit.tier < prev.tier
+                                || (hit.tier == prev.tier && hit.min_hop < prev.min_hop) =>
+                        {
+                            *prev = hit;
+                        }
+                        None => {
+                            best_by_test.insert(hit.test_path.clone(), hit);
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+
+                if visited.insert((e.source_id.clone(), next_shared)) {
+                    queue.push_back((e.source_id.clone(), curr_depth + 1, next_shared, next_path));
+                }
+            }
+        }
+
+        let mut classified_hits: Vec<ClassifiedTestHit> = best_by_test.into_values().collect();
+        classified_hits.sort_by(|a, b| {
+            a.tier
+                .cmp(&b.tier)
+                .then_with(|| a.min_hop.cmp(&b.min_hop))
+                .then_with(|| a.test_path.cmp(&b.test_path))
+        });
+
+        let mut direct_tests = Vec::new();
+        let mut indirect_tests = Vec::new();
+        let mut shared_integration_tests = Vec::new();
+        let mut weak_naming_tests = Vec::new();
+        for h in &classified_hits {
+            match h.tier {
+                TestImpactTier::Direct => direct_tests.push(h.test_path.clone()),
+                TestImpactTier::Indirect => indirect_tests.push(h.test_path.clone()),
+                TestImpactTier::SharedIntegration => {
+                    shared_integration_tests.push(h.test_path.clone())
+                }
+                TestImpactTier::WeakNamingHeuristic => weak_naming_tests.push(h.test_path.clone()),
+            }
+        }
+
+        TestImpactReport {
+            target: target.to_string(),
+            direct_tests,
+            indirect_tests,
+            shared_integration_tests,
+            weak_naming_tests,
+            classified_hits,
         }
     }
 

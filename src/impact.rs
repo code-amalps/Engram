@@ -671,7 +671,7 @@ pub fn compute_impact_cone_with_budget(
         }
 
         // A. Outgoing relationships: curr_node -> target
-        {
+        if !(curr_depth > 0 && crate::ast_deps::is_test_suite_path(&curr_file)) {
             let prefix_start = format!("{}::", curr_node);
             let prefix_end = format!("{}::\u{ffff}", curr_node);
             let mut stmt = conn.prepare(
@@ -781,7 +781,11 @@ pub fn compute_impact_cone_with_budget(
                         },
                     ),
                     "TESTS" => (
-                        ImpactCategory::Test,
+                        if crate::ast_deps::is_test_suite_path(target_file_part) {
+                            ImpactCategory::Test
+                        } else {
+                            ImpactCategory::ImportDependent
+                        },
                         match classification {
                             DependencyClassification::External => {
                                 format!("TESTS external target {} (line {})", target_clean, line)
@@ -959,7 +963,7 @@ pub fn compute_impact_cone_with_budget(
                         OR target = ?8
                         OR target = ?9
                         OR target = ?10
-                        OR (?11 != '' AND kind = 'CALLS' AND target = ?11))
+                        OR (?11 != '' AND (kind = 'CALLS' OR (kind = 'REFERENCES' AND evidence = 'PYTHON_CONSTANT_REFERENCE')) AND target = ?11))
                    AND invalidated_at_revision IS NULL",
             )?;
 
@@ -1002,10 +1006,17 @@ pub fn compute_impact_cone_with_budget(
                     line,
                     rel_is_ext_int,
                 ) = row;
-                if !curr_sym_only.is_empty() && kind == "CALLS" && target.trim() == curr_sym_only {
-                    if evidence == "PYTHON_UNRESOLVED_ALIAS_CALL"
-                        || evidence == "PYTHON_SHADOWED_LOCAL_CALL"
-                    {
+                if !curr_sym_only.is_empty()
+                    && target.trim() == curr_sym_only
+                    && (kind == "CALLS"
+                        || (kind == "REFERENCES" && evidence == "PYTHON_CONSTANT_REFERENCE"))
+                {
+                    if matches!(
+                        evidence.as_str(),
+                        "PYTHON_UNRESOLVED_ALIAS_CALL"
+                            | "PYTHON_SHADOWED_LOCAL_CALL"
+                            | "PYTHON_UNRESOLVED_ALIAS_REF"
+                    ) {
                         continue;
                     }
                     let src_file = source_id.split("::").next().unwrap_or(&source_id);
@@ -1014,25 +1025,26 @@ pub fn compute_impact_cone_with_budget(
                         .get(&curr_sym_only)
                         .map(|paths| paths.len() == 1 && paths[0] == target_file_ref)
                         .unwrap_or(false);
-                    let src_imports_target: bool = if !unique_to_target {
-                        let imp_prefix = format!("{target_file_ref}::");
-                        let imp_prefix_end = format!("{target_file_ref}::\u{ffff}");
-                        conn.query_row(
-                            "SELECT EXISTS(
-                                SELECT 1 FROM relationships
-                                WHERE path = ?1
-                                  AND kind IN ('IMPORTS', 'IMPORTS_SYMBOL')
-                                  AND invalidated_at_revision IS NULL
-                                  AND (target = ?2 OR (target >= ?3 AND target < ?4))
-                            )",
-                            params![src_file, target_file_ref, &imp_prefix, &imp_prefix_end],
-                            |r| r.get::<_, i64>(0),
-                        )
-                        .unwrap_or(0)
-                            != 0
-                    } else {
-                        true
-                    };
+                    let src_imports_target: bool =
+                        if !unique_to_target && src_file != target_file_ref {
+                            let imp_prefix = format!("{target_file_ref}::");
+                            let imp_prefix_end = format!("{target_file_ref}::\u{ffff}");
+                            conn.query_row(
+                                "SELECT EXISTS(
+                                    SELECT 1 FROM relationships
+                                    WHERE path = ?1
+                                      AND kind IN ('IMPORTS', 'IMPORTS_SYMBOL')
+                                      AND invalidated_at_revision IS NULL
+                                      AND (target = ?2 OR (target >= ?3 AND target < ?4))
+                                )",
+                                params![src_file, target_file_ref, &imp_prefix, &imp_prefix_end],
+                                |r| r.get::<_, i64>(0),
+                            )
+                            .unwrap_or(0)
+                                != 0
+                        } else {
+                            true
+                        };
                     if !src_imports_target {
                         continue;
                     }
@@ -1068,7 +1080,13 @@ pub fn compute_impact_cone_with_budget(
                         },
                     ),
                     "TESTS" => (
-                        ImpactCategory::Test,
+                        if crate::ast_deps::is_test_suite_path(source_file_part) {
+                            ImpactCategory::Test
+                        } else if source_clean.contains("::") {
+                            ImpactCategory::Caller
+                        } else {
+                            ImpactCategory::ImportDependent
+                        },
                         match classification {
                             DependencyClassification::External => {
                                 format!(

@@ -84,6 +84,26 @@ pub struct PythonCallSite {
     pub resolved_is_external: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonRefSite {
+    pub line: usize,
+    pub ref_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    #[serde(default)]
+    pub is_locally_shadowed: bool,
+    #[serde(default)]
+    pub local_def_same_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_symbol: Option<String>,
+    #[serde(default)]
+    pub resolved_is_external: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedFile {
     pub file: FileRecord,
@@ -93,6 +113,7 @@ pub struct ParsedFile {
     pub parse_status: ParseStatus,
     pub python_aliases: Vec<PythonAliasRecord>,
     pub python_calls: Vec<PythonCallSite>,
+    pub python_refs: Vec<PythonRefSite>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1573,6 +1594,7 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
                 parse_status: ParseStatus::NotAvailable,
                 python_aliases: Vec::new(),
                 python_calls: Vec::new(),
+                python_refs: Vec::new(),
             });
         }
     };
@@ -1598,6 +1620,7 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
             parse_status: ParseStatus::Complete,
             python_aliases: Vec::new(),
             python_calls: Vec::new(),
+            python_refs: Vec::new(),
         });
     }
 
@@ -1620,6 +1643,7 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
             parse_status: ParseStatus::Complete,
             python_aliases: Vec::new(),
             python_calls: Vec::new(),
+            python_refs: Vec::new(),
         });
     }
 
@@ -1701,20 +1725,30 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         }
     }
 
+    if lang == "python" {
+        crate::ast_deps::extract_python_module_constants(
+            tree.root_node(),
+            source.as_bytes(),
+            rel,
+            &mut symbols,
+        );
+    }
+
     // Enrich cross-file paths on disk & resolve test-to-target relationships cleanly
     crate::ast_deps::enrich_paths_with_root(root, rel, lang, &mut rels, &symbols);
 
-    let (python_aliases, python_calls) = if lang == "python" {
-        let (aliases, calls) = crate::ast_deps::extract_python_scope_and_calls(
+    let (python_aliases, python_calls, python_refs) = if lang == "python" {
+        let (aliases, calls, refs) = crate::ast_deps::extract_python_scope_calls_and_refs(
             root,
             tree.root_node(),
             source.as_bytes(),
             rel,
         );
         crate::ast_deps::apply_python_call_resolutions(&calls, &mut rels);
-        (aliases, calls)
+        crate::ast_deps::append_python_constant_ref_relationships(&refs, rel, &mut rels);
+        (aliases, calls, refs)
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new())
     };
 
     let display = redact(&source);
@@ -1732,6 +1766,7 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         parse_status,
         python_aliases,
         python_calls,
+        python_refs,
     })
 }
 

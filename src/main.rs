@@ -43,6 +43,7 @@ use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -663,41 +664,466 @@ fn print_json(v: impl Serialize) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct RepoInitProfile {
+    languages: Vec<String>,
+    framework: Option<&'static str>,
+    evidence: Vec<String>,
+}
+
+fn scan_repo_languages(root: &Path) -> (BTreeSet<&'static str>, bool) {
+    let mut langs = BTreeSet::new();
+    let mut has_tsconfig = root.join("tsconfig.json").is_file();
+    let mut visited = 0usize;
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 5 || visited >= 1500 {
+            break;
+        }
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
+        entries.sort();
+        for p in entries {
+            if visited >= 1500 {
+                break;
+            }
+            visited += 1;
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if p.is_dir() {
+                if !matches!(
+                    name.as_str(),
+                    ".git"
+                        | ".engram"
+                        | "node_modules"
+                        | "target"
+                        | "dist"
+                        | "build"
+                        | "__pycache__"
+                        | ".venv"
+                        | "venv"
+                        | "vendor"
+                        | "bin"
+                        | "obj"
+                ) && !name.starts_with('.')
+                {
+                    stack.push((p, depth + 1));
+                }
+                continue;
+            }
+            if name == "tsconfig.json" {
+                has_tsconfig = true;
+                langs.insert("typescript");
+            } else if name == "cargo.toml" {
+                langs.insert("rust");
+            } else if name == "go.mod" {
+                langs.insert("go");
+            } else if name == "pom.xml" || name == "build.gradle" || name == "build.gradle.kts" {
+                langs.insert("java");
+            } else if name == "pyproject.toml"
+                || name == "requirements.txt"
+                || name == "setup.py"
+                || name == "setup.cfg"
+            {
+                langs.insert("python");
+            } else if name.ends_with(".csproj") || name.ends_with(".sln") {
+                langs.insert("csharp");
+            } else if name.ends_with(".py") {
+                langs.insert("python");
+            } else if name.ends_with(".ts") || name.ends_with(".tsx") {
+                langs.insert("typescript");
+            } else if name.ends_with(".js")
+                || name.ends_with(".jsx")
+                || name.ends_with(".mjs")
+                || name.ends_with(".cjs")
+            {
+                langs.insert("javascript");
+            } else if name.ends_with(".rs") {
+                langs.insert("rust");
+            } else if name.ends_with(".go") {
+                langs.insert("go");
+            } else if name.ends_with(".java") {
+                langs.insert("java");
+            } else if name.ends_with(".cs") {
+                langs.insert("csharp");
+            }
+        }
+    }
+    (langs, has_tsconfig)
+}
+
+fn collect_npm_dependencies(root: &Path) -> (BTreeSet<String>, bool) {
+    let pkg_path = root.join("package.json");
+    let mut deps = BTreeSet::new();
+    if !pkg_path.is_file() {
+        return (deps, false);
+    }
+    let Ok(content) = fs::read_to_string(&pkg_path) else {
+        return (deps, true);
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&content) else {
+        return (deps, true);
+    };
+    let Some(obj) = val.as_object() else {
+        return (deps, true);
+    };
+    for section in ["dependencies", "devDependencies", "peerDependencies"] {
+        if let Some(map) = obj.get(section).and_then(|v| v.as_object()) {
+            for k in map.keys() {
+                deps.insert(k.to_ascii_lowercase());
+            }
+        }
+    }
+    (deps, false)
+}
+
+fn normalize_py_dep_token(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    let head = trimmed
+        .split(['=', '<', '>', '!', '~', ';', '[', ' ', '\t'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    head.to_ascii_lowercase().replace('_', "-")
+}
+
+fn collect_python_dependencies(root: &Path) -> BTreeSet<String> {
+    let mut deps = BTreeSet::new();
+    for req_file in ["requirements.txt", "requirements-dev.txt"] {
+        let p = root.join(req_file);
+        if let Ok(content) = fs::read_to_string(&p) {
+            for line in content.lines() {
+                let before_comment = line.split('#').next().unwrap_or("").trim();
+                if before_comment.is_empty() || before_comment.starts_with('-') {
+                    continue;
+                }
+                let tok = normalize_py_dep_token(before_comment);
+                if !tok.is_empty() {
+                    deps.insert(tok);
+                }
+            }
+        }
+    }
+
+    let pyproject = root.join("pyproject.toml");
+    if let Ok(content) = fs::read_to_string(&pyproject) {
+        let mut in_dep_section = false;
+        let mut in_bracket_list = false;
+        for line in content.lines() {
+            let clean = line.split('#').next().unwrap_or("").trim();
+            if clean.is_empty() {
+                continue;
+            }
+            if clean.starts_with('[') {
+                in_bracket_list = false;
+                let low = clean.to_ascii_lowercase();
+                in_dep_section = low.contains("dependencies");
+                continue;
+            }
+            let low = clean.to_ascii_lowercase();
+            if low.starts_with("dependencies")
+                || low.starts_with("optional-dependencies")
+                || low.starts_with("dev-dependencies")
+            {
+                in_bracket_list = clean.contains('[') && !clean.contains(']');
+                extract_quoted_py_deps(clean, &mut deps);
+                continue;
+            }
+            if in_bracket_list {
+                extract_quoted_py_deps(clean, &mut deps);
+                if clean.contains(']') {
+                    in_bracket_list = false;
+                }
+            } else if in_dep_section {
+                if let Some((k, _)) = clean.split_once('=') {
+                    let norm = normalize_py_dep_token(k);
+                    if !norm.is_empty() && norm != "python" {
+                        deps.insert(norm);
+                    }
+                }
+            }
+        }
+    }
+
+    for setup_file in ["setup.py", "setup.cfg"] {
+        let p = root.join(setup_file);
+        if let Ok(content) = fs::read_to_string(&p) {
+            let mut in_install_req = false;
+            for line in content.lines() {
+                let clean = line.split('#').next().unwrap_or("").trim();
+                let low = clean.to_ascii_lowercase();
+                if low.contains("install_requires") {
+                    in_install_req = true;
+                    extract_quoted_py_deps(clean, &mut deps);
+                    if setup_file == "setup.py" && clean.contains(']') {
+                        in_install_req = false;
+                    }
+                    continue;
+                }
+                if in_install_req {
+                    if setup_file == "setup.py" {
+                        extract_quoted_py_deps(clean, &mut deps);
+                        if clean.contains(']') {
+                            in_install_req = false;
+                        }
+                    } else if clean.contains('=') || clean.starts_with('[') || clean.is_empty() {
+                        in_install_req = false;
+                    } else {
+                        let tok = normalize_py_dep_token(clean);
+                        if !tok.is_empty() {
+                            deps.insert(tok);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    deps
+}
+
+fn extract_quoted_py_deps(line: &str, out: &mut BTreeSet<String>) {
+    for quote in ['"', '\''] {
+        let mut rest = line;
+        while let Some(start) = rest.find(quote) {
+            let after = &rest[start + 1..];
+            if let Some(end) = after.find(quote) {
+                let inner = &after[..end];
+                let tok = normalize_py_dep_token(inner);
+                if !tok.is_empty() && !tok.contains('/') {
+                    out.insert(tok);
+                }
+                rest = &after[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn detect_repo_init_profile(root: &Path) -> RepoInitProfile {
+    let (langs, has_tsconfig) = scan_repo_languages(root);
+    let (npm_deps, pkg_invalid) = collect_npm_dependencies(root);
+    let py_deps = collect_python_dependencies(root);
+
+    let has_ts_or_js = langs.contains("typescript") || langs.contains("javascript") || has_tsconfig;
+    let has_py = langs.contains("python");
+
+    let mut candidates: Vec<(&'static str, String)> = Vec::new();
+    let mut conflicting = pkg_invalid;
+
+    let angular_json_path = root.join("angular.json");
+    let angular_json_valid = angular_json_path.is_file()
+        && fs::read_to_string(&angular_json_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .map(|v| v.is_object())
+            .unwrap_or(false);
+    if angular_json_path.is_file() && (!angular_json_valid || !has_ts_or_js) {
+        conflicting = true;
+    }
+
+    if !pkg_invalid && has_ts_or_js {
+        if angular_json_valid || npm_deps.contains("@angular/core") {
+            let ev = if angular_json_valid {
+                "angular.json".to_string()
+            } else {
+                "package.json:@angular/core".to_string()
+            };
+            candidates.push(("angular", ev));
+        }
+        if npm_deps.contains("react") || npm_deps.contains("react-dom") {
+            candidates.push(("react", "package.json:react".to_string()));
+        }
+        if npm_deps.contains("express") {
+            candidates.push(("express", "package.json:express".to_string()));
+        }
+    } else if !npm_deps.is_empty() && !has_ts_or_js {
+        conflicting = true;
+    }
+
+    if has_py {
+        if py_deps.contains("flask") {
+            candidates.push(("flask", "python_manifest:flask".to_string()));
+        }
+        let manage_py_django = root
+            .join("manage.py")
+            .is_file()
+            .then(|| fs::read_to_string(root.join("manage.py")).ok())
+            .flatten()
+            .map(|s| {
+                s.contains("DJANGO_SETTINGS_MODULE") || s.contains("execute_from_command_line")
+            })
+            .unwrap_or(false);
+        if py_deps.contains("django") || manage_py_django {
+            let ev = if py_deps.contains("django") {
+                "python_manifest:django".to_string()
+            } else {
+                "manage.py".to_string()
+            };
+            candidates.push(("django", ev));
+        }
+    }
+
+    let (framework, evidence) = if !conflicting && candidates.len() == 1 {
+        let (fw, ev) = candidates.into_iter().next().unwrap();
+        (Some(fw), vec![ev])
+    } else {
+        (None, Vec::new())
+    };
+
+    RepoInitProfile {
+        languages: langs.into_iter().map(str::to_string).collect(),
+        framework,
+        evidence,
+    }
+}
+
+fn format_constitution_yaml(profile: &RepoInitProfile) -> String {
+    let fw_comment = match profile.framework {
+        Some("react") => {
+            "# Framework guidance (react): keep side effects in hooks/services and avoid direct DOM mutation.\n"
+        }
+        Some("angular") => {
+            "# Framework guidance (angular): keep components focused on presentation state and delegate I/O to services.\n"
+        }
+        Some("express") => {
+            "# Framework guidance (express): keep route handlers thin and validate inputs consistently in middleware.\n"
+        }
+        Some("flask") => {
+            "# Framework guidance (flask): keep route handlers modular, validate payloads, and avoid hardcoded secrets.\n"
+        }
+        Some("django") => {
+            "# Framework guidance (django): keep views concise, separate domain/ORM logic, and guard migrations.\n"
+        }
+        _ => "",
+    };
+    format!(
+        "# Engram Project Constitution (language-neutral defaults)\n\
+# Define optional repository-specific PATTERN, DEPENDENCY, or ARCHITECTURE rules below.\n\
+# General guidance: keep edits scoped, preserve public interfaces, and run targeted tests.\n\
+{fw_comment}\
+schema_version: 1\n\
+architecture:\n\
+  pattern: neutral\n\
+rules: []\n"
+    )
+}
+
+fn format_config_yaml(profile: &RepoInitProfile) -> String {
+    let langs = if profile.languages.is_empty() {
+        "typescript, javascript, python, csharp, rust, go, java".to_string()
+    } else {
+        profile.languages.join(", ")
+    };
+    let mut out = format!(
+        "schema_version: 1\nanalyzer_version: engram-{}\nlanguages: [{}]\ndefault_token_budget: 1200\nhistorical_half_life_commits: 200\n",
+        env!("CARGO_PKG_VERSION"),
+        langs
+    );
+    if let Some(fw) = profile.framework {
+        out.push_str(&format!(
+            "detected_framework: {fw}\nframework_confidence: high\n"
+        ));
+        if !profile.evidence.is_empty() {
+            out.push_str(&format!(
+                "framework_evidence: [{}]\n",
+                profile.evidence.join(", ")
+            ));
+        }
+    }
+    out
+}
+
+fn format_engramignore(profile: &RepoInitProfile) -> String {
+    let mut lines: Vec<&'static str> = vec![
+        "# Categorized ignore patterns",
+        "SECRET:.env",
+        "SECRET:.env.*",
+        "SECRET:*.pem",
+        "SECRET:*.key",
+    ];
+    let has = |l: &str| profile.languages.iter().any(|x| x == l);
+    let empty = profile.languages.is_empty();
+    let mut push_unique = |item: &'static str| {
+        if !lines.contains(&item) {
+            lines.push(item);
+        }
+    };
+
+    if empty || has("typescript") || has("javascript") {
+        push_unique("VENDORED:node_modules/");
+        push_unique("BUILD:dist/");
+        push_unique("BUILD:build/");
+        push_unique("BUILD:coverage/");
+        push_unique("GENERATED:*.min.js");
+    }
+    if has("python") {
+        push_unique("BUILD:__pycache__/");
+        push_unique("BUILD:.pytest_cache/");
+        push_unique("VENDORED:.venv/");
+        push_unique("VENDORED:venv/");
+        push_unique("BUILD:dist/");
+        push_unique("BUILD:build/");
+    }
+    if has("rust") {
+        push_unique("BUILD:target/");
+    }
+    if has("go") {
+        push_unique("VENDORED:vendor/");
+        push_unique("BUILD:bin/");
+    }
+    if has("java") {
+        push_unique("BUILD:target/");
+        push_unique("BUILD:build/");
+        push_unique("BUILD:.gradle/");
+    }
+    if has("csharp") {
+        push_unique("BUILD:bin/");
+        push_unique("BUILD:obj/");
+    }
+
+    lines.join("\n") + "\n"
+}
+
 fn init(root: &Path) -> Result<Value> {
     let root = root_path(root)?;
     let dir = root.join(".engram");
     fs::create_dir_all(&dir)?;
-    let defaults = [
-        (
-            "constitution.yaml",
-            "schema_version: 1\narchitecture:\n  pattern: modular-clean\nrules:\n  - id: RULE-001\n    name: \"No direct fetch in components\"\n    type: PATTERN\n    severity: WARNING\n    target_files: \"**/*.component.ts\"\n    pattern: \"fetch\\\\(\"\n    description: \"Use dedicated ApiService or state effects instead of direct window.fetch.\"\n  - id: RULE-002\n    name: \"Domain boundary isolation\"\n    type: DEPENDENCY\n    severity: ERROR\n    source: \"src/domain/**\"\n    forbidden: \"src/infrastructure/**\"\n    description: \"Domain entities must not depend on infrastructure implementations.\"\n",
-        ),
-        (
-            "config.yaml",
-            &format!(
-                "schema_version: 1\nanalyzer_version: engram-{}\nlanguages: [typescript, javascript, python, csharp, rust, go, java]\ndefault_token_budget: 1200\nhistorical_half_life_commits: 200\n",
-                env!("CARGO_PKG_VERSION")
-            ),
-        ),
-    ];
-    for (name, text) in defaults {
-        let p = dir.join(name);
-        if !p.exists() {
-            fs::write(p, text)?;
-        }
-    }
-    let ig = root.join(".engramignore");
-    if !ig.exists() {
+    let profile = detect_repo_init_profile(&root);
+
+    let has_user_constitution =
+        dir.join("constitution.yaml").exists() || dir.join("constitution.yml").exists();
+    if !has_user_constitution {
         fs::write(
-            ig,
-            "# Categorized ignore patterns\nSECRET:.env\nSECRET:.env.*\nSECRET:*.pem\nSECRET:*.key\nVENDORED:node_modules/\nBUILD:dist/\nBUILD:build/\nBUILD:coverage/\nGENERATED:*.min.js\n",
+            dir.join("constitution.yaml"),
+            format_constitution_yaml(&profile),
         )?;
     }
+
+    let cfg_path = dir.join("config.yaml");
+    if !cfg_path.exists() {
+        fs::write(cfg_path, format_config_yaml(&profile))?;
+    }
+
+    let ig = root.join(".engramignore");
+    if !ig.exists() {
+        fs::write(ig, format_engramignore(&profile))?;
+    }
+
     Ok(json!({
         "root": root,
         "project_id": project_id(&root),
         "cache": cache_dir(&root)?,
-        "initialized": true
+        "initialized": true,
+        "detected_languages": profile.languages,
+        "detected_framework": profile.framework,
     }))
 }
 

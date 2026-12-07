@@ -51,6 +51,39 @@ pub struct Relationship {
     pub is_external: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonAliasRecord {
+    pub local_name: String,
+    pub target_module: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_symbol: Option<String>,
+    #[serde(default)]
+    pub is_external: bool,
+    #[serde(default)]
+    pub is_module_level: bool,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonCallSite {
+    pub line: usize,
+    pub callee_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    #[serde(default)]
+    pub is_locally_shadowed: bool,
+    #[serde(default)]
+    pub local_def_same_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_symbol: Option<String>,
+    #[serde(default)]
+    pub resolved_is_external: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedFile {
     pub file: FileRecord,
@@ -58,6 +91,8 @@ pub struct ParsedFile {
     pub relationships: Vec<Relationship>,
     pub members: Vec<EntityMember>,
     pub parse_status: ParseStatus,
+    pub python_aliases: Vec<PythonAliasRecord>,
+    pub python_calls: Vec<PythonCallSite>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1536,6 +1571,8 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
                 relationships: Vec::new(),
                 members: Vec::new(),
                 parse_status: ParseStatus::NotAvailable,
+                python_aliases: Vec::new(),
+                python_calls: Vec::new(),
             });
         }
     };
@@ -1559,6 +1596,8 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
             relationships: rels,
             members: Vec::new(),
             parse_status: ParseStatus::Complete,
+            python_aliases: Vec::new(),
+            python_calls: Vec::new(),
         });
     }
 
@@ -1579,6 +1618,8 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
             relationships: rels,
             members: Vec::new(),
             parse_status: ParseStatus::Complete,
+            python_aliases: Vec::new(),
+            python_calls: Vec::new(),
         });
     }
 
@@ -1663,6 +1704,19 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
     // Enrich cross-file paths on disk & resolve test-to-target relationships cleanly
     crate::ast_deps::enrich_paths_with_root(root, rel, lang, &mut rels, &symbols);
 
+    let (python_aliases, python_calls) = if lang == "python" {
+        let (aliases, calls) = crate::ast_deps::extract_python_scope_and_calls(
+            root,
+            tree.root_node(),
+            source.as_bytes(),
+            rel,
+        );
+        crate::ast_deps::apply_python_call_resolutions(&calls, &mut rels);
+        (aliases, calls)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
     let display = redact(&source);
     let record = FileRecord {
         path: rel.into(),
@@ -1676,6 +1730,8 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         relationships: rels,
         members,
         parse_status,
+        python_aliases,
+        python_calls,
     })
 }
 

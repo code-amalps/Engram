@@ -1,8 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tree_sitter::Node;
 
-use crate::analyzer::{Relationship, Symbol, node_text, normalize_rel_path, resolve_import_path};
+use crate::analyzer::{
+    PythonAliasRecord, PythonCallSite, Relationship, Symbol, node_text, normalize_rel_path,
+    resolve_import_path,
+};
 
 pub fn extract_call_target_v2(n: Node, src: &[u8], lang: &str) -> Option<String> {
     if crate::analyzer::is_inside_decorator_pub(n) {
@@ -1356,23 +1359,26 @@ pub fn enrich_paths_with_root(
             }
             ("python", "IMPORTS_SYMBOL") => {
                 if let Some((mod_part, sym)) = r.target.split_once("::") {
-                    if let Some(resolved) = probe_python_module_on_disk(root, rel, mod_part) {
+                    let resolved_mod = probe_python_module_on_disk(root, rel, mod_part);
+                    let sub_spec = if mod_part.chars().all(|c| c == '.') {
+                        format!("{mod_part}{sym}")
+                    } else {
+                        format!("{mod_part}.{sym}")
+                    };
+                    if let Some(sub_res) = probe_exact_python_module_on_disk(root, rel, &sub_spec) {
+                        extra_rels.push(Relationship {
+                            source: rel.into(),
+                            target: sub_res,
+                            kind: "IMPORTS".into(),
+                            evidence: "PYTHON_RELATIVE_SUBMODULE_IMPORT".into(),
+                            confidence: 0.99,
+                            line: r.line,
+                            is_external: false,
+                        });
+                    }
+                    if let Some(resolved) = resolved_mod {
                         r.target = format!("{resolved}::{sym}");
                         r.is_external = false;
-                    } else if mod_part == "." {
-                        if let Some(sub_res) =
-                            probe_python_module_on_disk(root, rel, &format!(".{sym}"))
-                        {
-                            extra_rels.push(Relationship {
-                                source: rel.into(),
-                                target: sub_res,
-                                kind: "IMPORTS".into(),
-                                evidence: "PYTHON_RELATIVE_SUBMODULE_IMPORT".into(),
-                                confidence: 0.99,
-                                line: r.line,
-                                is_external: false,
-                            });
-                        }
                     }
                 }
             }
@@ -1739,4 +1745,822 @@ fn probe_rust_use_path_on_disk(root: &Path, current_file: &str, use_path: &str) 
         }
     }
     None
+}
+
+fn probe_exact_python_module_on_disk(
+    root: &Path,
+    current_file: &str,
+    mod_spec: &str,
+) -> Option<String> {
+    let clean = mod_spec.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.starts_with('.') {
+        let dots = clean.chars().take_while(|c| *c == '.').count();
+        let rest = &clean[dots..];
+        let mut dir = Path::new(current_file)
+            .parent()
+            .unwrap_or(Path::new(""))
+            .to_path_buf();
+        for _ in 1..dots {
+            if !dir.pop() {
+                break;
+            }
+        }
+        let rel_base = if rest.is_empty() {
+            normalize_rel_path(&dir)
+        } else {
+            let sub = rest.replace('.', "/");
+            if dir.as_os_str().is_empty() {
+                sub
+            } else {
+                normalize_rel_path(&dir.join(sub))
+            }
+        };
+        if !rel_base.is_empty() {
+            let file_cand = format!("{rel_base}.py");
+            if root.join(&file_cand).is_file() {
+                return Some(file_cand);
+            }
+            let init_cand = format!("{rel_base}/__init__.py");
+            if root.join(&init_cand).is_file() {
+                return Some(init_cand);
+            }
+        } else if root.join("__init__.py").is_file() {
+            return Some("__init__.py".to_string());
+        }
+        return None;
+    }
+
+    let mod_slash = clean.replace('.', "/");
+    for prefix in ["", "src/", "app/"] {
+        let file_cand = format!("{prefix}{mod_slash}.py");
+        if root.join(&file_cand).is_file() {
+            return Some(file_cand);
+        }
+        let init_cand = format!("{prefix}{mod_slash}/__init__.py");
+        if root.join(&init_cand).is_file() {
+            return Some(init_cand);
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug)]
+enum PyScopeBinding {
+    Alias(PythonAliasRecord),
+    DottedRoot(Vec<(String, Option<String>, bool)>),
+    LocalDef,
+    LocalVar,
+}
+
+fn lookup_py_binding<'a>(
+    scopes: &'a [HashMap<String, PyScopeBinding>],
+    name: &str,
+) -> Option<&'a PyScopeBinding> {
+    scopes.iter().rev().find_map(|s| s.get(name))
+}
+
+fn extract_py_dotted_chain(node: Node, src: &[u8]) -> Option<Vec<String>> {
+    match node.kind() {
+        "identifier" => {
+            let t = node_text(node, src);
+            if t.is_empty() { None } else { Some(vec![t]) }
+        }
+        "attribute" => {
+            let obj = node.child_by_field_name("object")?;
+            let attr = node.child_by_field_name("attribute")?;
+            let mut chain = extract_py_dotted_chain(obj, src)?;
+            let attr_txt = node_text(attr, src);
+            if attr_txt.is_empty() {
+                return None;
+            }
+            chain.push(attr_txt);
+            Some(chain)
+        }
+        _ => None,
+    }
+}
+
+fn bind_py_pattern_vars(node: Node, src: &[u8], scope: &mut HashMap<String, PyScopeBinding>) {
+    match node.kind() {
+        "identifier" => {
+            let name = node_text(node, src);
+            if !name.is_empty() && name != "_" {
+                scope.insert(name, PyScopeBinding::LocalVar);
+            }
+        }
+        "tuple_pattern"
+        | "list_pattern"
+        | "pattern_list"
+        | "parenthesized_expression"
+        | "list_splat_pattern"
+        | "dictionary_splat_pattern"
+        | "default_parameter"
+        | "typed_parameter"
+        | "typed_default_parameter" => {
+            if matches!(
+                node.kind(),
+                "default_parameter" | "typed_parameter" | "typed_default_parameter"
+            ) {
+                let mut w = node.walk();
+                for ch in node.named_children(&mut w) {
+                    if matches!(ch.kind(), "identifier" | "tuple_pattern" | "list_pattern") {
+                        bind_py_pattern_vars(ch, src, scope);
+                        break;
+                    }
+                }
+                if let Some(name_ch) = node.child_by_field_name("name") {
+                    bind_py_pattern_vars(name_ch, src, scope);
+                }
+                return;
+            }
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                bind_py_pattern_vars(ch, src, scope);
+            }
+        }
+        "as_pattern_target" => {
+            let mut w = node.walk();
+            for ch in node.named_children(&mut w) {
+                bind_py_pattern_vars(ch, src, scope);
+            }
+        }
+        "attribute" | "subscript" => {}
+        _ => {}
+    }
+}
+
+fn resolve_py_import_target(
+    root: &Path,
+    rel_path: &str,
+    mod_spec: &str,
+    sym_opt: Option<&str>,
+) -> (Option<String>, Option<String>, bool) {
+    if let Some(sym) = sym_opt {
+        let sub_spec = if mod_spec.chars().all(|c| c == '.') {
+            format!("{mod_spec}{sym}")
+        } else {
+            format!("{mod_spec}.{sym}")
+        };
+        if let Some(sub_file) = probe_exact_python_module_on_disk(root, rel_path, &sub_spec) {
+            return (Some(sub_file), None, false);
+        }
+    }
+    if let Some(file_hit) = probe_python_module_on_disk(root, rel_path, mod_spec) {
+        return (Some(file_hit), sym_opt.map(|s| s.to_string()), false);
+    }
+    let is_ext = !mod_spec.starts_with('.') && is_known_external_package(mod_spec, "python");
+    (None, sym_opt.map(|s| s.to_string()), is_ext)
+}
+
+fn bind_py_import_node(
+    root: &Path,
+    rel_path: &str,
+    n: Node,
+    src: &[u8],
+    is_module_level: bool,
+    scopes: &mut [HashMap<String, PyScopeBinding>],
+    aliases_out: &mut Vec<PythonAliasRecord>,
+) {
+    let line = n.start_position().row + 1;
+    match n.kind() {
+        "import_statement" => {
+            let mut c = n.walk();
+            for ch in n.named_children(&mut c) {
+                if ch.kind() == "aliased_import" {
+                    let mod_name = ch
+                        .child_by_field_name("name")
+                        .map(|m| node_text(m, src))
+                        .unwrap_or_default();
+                    let alias_name = ch
+                        .child_by_field_name("alias")
+                        .map(|a| node_text(a, src))
+                        .unwrap_or_default();
+                    if !mod_name.is_empty() && !alias_name.is_empty() {
+                        let (disk_file, _, is_ext) =
+                            resolve_py_import_target(root, rel_path, &mod_name, None);
+                        let rec = PythonAliasRecord {
+                            local_name: alias_name.clone(),
+                            target_module: disk_file.unwrap_or_else(|| mod_name.clone()),
+                            target_symbol: None,
+                            is_external: is_ext,
+                            is_module_level,
+                            line,
+                        };
+                        if let Some(cur) = scopes.last_mut() {
+                            cur.insert(alias_name, PyScopeBinding::Alias(rec.clone()));
+                        }
+                        aliases_out.push(rec);
+                    }
+                } else if ch.kind() == "dotted_name" {
+                    let mod_name = node_text(ch, src);
+                    if !mod_name.is_empty() {
+                        let (disk_file, _, is_ext) =
+                            resolve_py_import_target(root, rel_path, &mod_name, None);
+                        let resolved_mod = disk_file.clone().unwrap_or_else(|| mod_name.clone());
+                        if let Some(first_seg) = mod_name.split('.').next() {
+                            if mod_name.contains('.') {
+                                let rec = PythonAliasRecord {
+                                    local_name: mod_name.clone(),
+                                    target_module: resolved_mod.clone(),
+                                    target_symbol: None,
+                                    is_external: is_ext,
+                                    is_module_level,
+                                    line,
+                                };
+                                aliases_out.push(rec);
+                                if let Some(cur) = scopes.last_mut() {
+                                    match cur.get_mut(first_seg) {
+                                        Some(PyScopeBinding::DottedRoot(list)) => {
+                                            list.push((mod_name, disk_file, is_ext));
+                                        }
+                                        _ => {
+                                            cur.insert(
+                                                first_seg.to_string(),
+                                                PyScopeBinding::DottedRoot(vec![(
+                                                    mod_name, disk_file, is_ext,
+                                                )]),
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
+                                let rec = PythonAliasRecord {
+                                    local_name: mod_name.clone(),
+                                    target_module: resolved_mod,
+                                    target_symbol: None,
+                                    is_external: is_ext,
+                                    is_module_level,
+                                    line,
+                                };
+                                if let Some(cur) = scopes.last_mut() {
+                                    cur.insert(mod_name, PyScopeBinding::Alias(rec.clone()));
+                                }
+                                aliases_out.push(rec);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "import_from_statement" => {
+            let mod_spec = n
+                .child_by_field_name("module_name")
+                .map(|m| node_text(m, src).trim().to_string())
+                .unwrap_or_default();
+            if mod_spec.is_empty() {
+                return;
+            }
+            let mut nc = n.walk();
+            for name_node in n.children_by_field_name("name", &mut nc) {
+                let name_line = name_node.start_position().row + 1;
+                if name_node.kind() == "aliased_import" {
+                    let orig_sym = name_node
+                        .child_by_field_name("name")
+                        .map(|x| node_text(x, src))
+                        .unwrap_or_default();
+                    let alias_sym = name_node
+                        .child_by_field_name("alias")
+                        .map(|x| node_text(x, src))
+                        .unwrap_or_default();
+                    let orig_clean = orig_sym.trim();
+                    let alias_clean = alias_sym.trim();
+                    if !orig_clean.is_empty() && !alias_clean.is_empty() && orig_clean != "*" {
+                        let (disk_file, sym_opt, is_ext) =
+                            resolve_py_import_target(root, rel_path, &mod_spec, Some(orig_clean));
+                        let rec = PythonAliasRecord {
+                            local_name: alias_clean.to_string(),
+                            target_module: disk_file.unwrap_or_else(|| mod_spec.clone()),
+                            target_symbol: sym_opt,
+                            is_external: is_ext,
+                            is_module_level,
+                            line: name_line,
+                        };
+                        if let Some(cur) = scopes.last_mut() {
+                            cur.insert(alias_clean.to_string(), PyScopeBinding::Alias(rec.clone()));
+                        }
+                        aliases_out.push(rec);
+                    }
+                } else {
+                    let sym = node_text(name_node, src);
+                    let sym_clean = sym.trim();
+                    if !sym_clean.is_empty() && sym_clean != "*" {
+                        let (disk_file, sym_opt, is_ext) =
+                            resolve_py_import_target(root, rel_path, &mod_spec, Some(sym_clean));
+                        let rec = PythonAliasRecord {
+                            local_name: sym_clean.to_string(),
+                            target_module: disk_file.unwrap_or_else(|| mod_spec.clone()),
+                            target_symbol: sym_opt,
+                            is_external: is_ext,
+                            is_module_level,
+                            line: name_line,
+                        };
+                        if let Some(cur) = scopes.last_mut() {
+                            cur.insert(sym_clean.to_string(), PyScopeBinding::Alias(rec.clone()));
+                        }
+                        aliases_out.push(rec);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn record_py_call(
+    root: &Path,
+    rel_path: &str,
+    n: Node,
+    src: &[u8],
+    scopes: &[HashMap<String, PyScopeBinding>],
+    calls_out: &mut Vec<PythonCallSite>,
+) {
+    if crate::analyzer::is_inside_decorator_pub(n) {
+        return;
+    }
+    let Some(func) = n.child_by_field_name("function") else {
+        return;
+    };
+    let line = n.start_position().row + 1;
+    if func.kind() == "identifier" {
+        let callee_name = node_text(func, src);
+        if callee_name.is_empty() {
+            return;
+        }
+        let mut site = PythonCallSite {
+            line,
+            callee_name: callee_name.clone(),
+            receiver: None,
+            is_locally_shadowed: false,
+            local_def_same_file: false,
+            resolved_target_module: None,
+            resolved_target_file: None,
+            resolved_target_symbol: None,
+            resolved_is_external: false,
+        };
+        if let Some(binding) = lookup_py_binding(scopes, &callee_name) {
+            match binding {
+                PyScopeBinding::LocalDef => {
+                    site.is_locally_shadowed = true;
+                    site.local_def_same_file = true;
+                }
+                PyScopeBinding::LocalVar => {
+                    site.is_locally_shadowed = true;
+                }
+                PyScopeBinding::Alias(rec) => {
+                    site.resolved_target_module = Some(rec.target_module.clone());
+                    site.resolved_is_external = rec.is_external;
+                    if let Some(f) = probe_python_module_on_disk(root, rel_path, &rec.target_module)
+                        .or_else(|| {
+                            if root.join(&rec.target_module).is_file() {
+                                Some(rec.target_module.clone())
+                            } else {
+                                None
+                            }
+                        })
+                    {
+                        site.resolved_target_file = Some(f);
+                    }
+                    site.resolved_target_symbol = rec
+                        .target_symbol
+                        .clone()
+                        .or_else(|| Some(callee_name.clone()));
+                }
+                PyScopeBinding::DottedRoot(_) => {}
+            }
+        }
+        calls_out.push(site);
+    } else if func.kind() == "attribute" {
+        let callee_name = func
+            .child_by_field_name("attribute")
+            .map(|a| node_text(a, src))
+            .unwrap_or_default();
+        if callee_name.is_empty() {
+            return;
+        }
+        let chain_opt = func
+            .child_by_field_name("object")
+            .and_then(|obj| extract_py_dotted_chain(obj, src));
+        let mut site = PythonCallSite {
+            line,
+            callee_name: callee_name.clone(),
+            receiver: chain_opt.as_ref().map(|c| c.join(".")),
+            is_locally_shadowed: false,
+            local_def_same_file: false,
+            resolved_target_module: None,
+            resolved_target_file: None,
+            resolved_target_symbol: None,
+            resolved_is_external: false,
+        };
+        if let Some(chain) = chain_opt {
+            let full_recv = chain.join(".");
+            let root_ident = &chain[0];
+            if root_ident != "self" && root_ident != "cls" {
+                if chain.len() == 1 {
+                    if let Some(binding) = lookup_py_binding(scopes, root_ident) {
+                        match binding {
+                            PyScopeBinding::LocalVar => {
+                                site.is_locally_shadowed = true;
+                            }
+                            PyScopeBinding::LocalDef => {
+                                site.local_def_same_file = true;
+                            }
+                            PyScopeBinding::Alias(rec) => {
+                                site.resolved_target_module = Some(rec.target_module.clone());
+                                site.resolved_is_external = rec.is_external;
+                                if root.join(&rec.target_module).is_file() {
+                                    site.resolved_target_file = Some(rec.target_module.clone());
+                                } else if let Some(f) =
+                                    probe_python_module_on_disk(root, rel_path, &rec.target_module)
+                                {
+                                    site.resolved_target_file = Some(f);
+                                }
+                                if rec.target_symbol.is_some() {
+                                    site.receiver = rec.target_symbol.clone();
+                                }
+                                site.resolved_target_symbol = Some(callee_name);
+                            }
+                            PyScopeBinding::DottedRoot(list) => {
+                                if let Some((orig_mod, disk_opt, is_ext)) =
+                                    list.iter().find(|(m, _, _)| m == &full_recv)
+                                {
+                                    site.resolved_target_module =
+                                        Some(disk_opt.clone().unwrap_or_else(|| orig_mod.clone()));
+                                    site.resolved_target_file = disk_opt.clone();
+                                    site.resolved_target_symbol = Some(callee_name);
+                                    site.resolved_is_external = *is_ext;
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(binding) = lookup_py_binding(scopes, root_ident) {
+                    match binding {
+                        PyScopeBinding::LocalVar => {
+                            site.is_locally_shadowed = true;
+                        }
+                        PyScopeBinding::DottedRoot(list) => {
+                            if let Some((orig_mod, disk_opt, is_ext)) =
+                                list.iter().find(|(m, _, _)| m == &full_recv)
+                            {
+                                site.resolved_target_module =
+                                    Some(disk_opt.clone().unwrap_or_else(|| orig_mod.clone()));
+                                site.resolved_target_file = disk_opt.clone();
+                                site.resolved_target_symbol = Some(callee_name);
+                                site.resolved_is_external = *is_ext;
+                            }
+                        }
+                        PyScopeBinding::Alias(rec) if rec.target_symbol.is_none() => {
+                            let rest_mod = chain[1..].join(".");
+                            let mod_base = rec
+                                .target_module
+                                .trim_end_matches("/__init__.py")
+                                .trim_end_matches(".py")
+                                .replace('/', ".");
+                            let combined = format!("{mod_base}.{rest_mod}");
+                            let is_ext =
+                                rec.is_external || is_known_external_package(&combined, "python");
+                            let disk_opt = if is_ext {
+                                None
+                            } else {
+                                probe_exact_python_module_on_disk(root, rel_path, &combined)
+                            };
+                            site.resolved_target_module =
+                                Some(disk_opt.clone().unwrap_or(combined));
+                            site.resolved_target_file = disk_opt;
+                            site.resolved_target_symbol = Some(callee_name);
+                            site.resolved_is_external = is_ext;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        calls_out.push(site);
+    }
+}
+
+fn prebind_py_module_defs(n: Node, src: &[u8], scope: &mut HashMap<String, PyScopeBinding>) {
+    let mut w = n.walk();
+    for ch in n.named_children(&mut w) {
+        match ch.kind() {
+            "function_definition" | "class_definition" => {
+                if let Some(name_node) = ch.child_by_field_name("name") {
+                    let nm = node_text(name_node, src);
+                    if !nm.is_empty() {
+                        scope.entry(nm).or_insert(PyScopeBinding::LocalDef);
+                    }
+                }
+            }
+            "decorated_definition" => {
+                if let Some(def_node) = ch.child_by_field_name("definition") {
+                    if let Some(name_node) = def_node.child_by_field_name("name") {
+                        let nm = node_text(name_node, src);
+                        if !nm.is_empty() {
+                            scope.entry(nm).or_insert(PyScopeBinding::LocalDef);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn walk_py_node(
+    root: &Path,
+    rel_path: &str,
+    n: Node,
+    src: &[u8],
+    scopes: &mut Vec<HashMap<String, PyScopeBinding>>,
+    aliases_out: &mut Vec<PythonAliasRecord>,
+    calls_out: &mut Vec<PythonCallSite>,
+) {
+    match n.kind() {
+        "module" => {
+            prebind_py_module_defs(n, src, &mut scopes[0]);
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                walk_py_node(root, rel_path, ch, src, scopes, aliases_out, calls_out);
+            }
+        }
+        "import_statement" | "import_from_statement" => {
+            let is_mod_lvl = scopes.len() == 1;
+            bind_py_import_node(root, rel_path, n, src, is_mod_lvl, scopes, aliases_out);
+        }
+        "function_definition" => {
+            if let Some(name_node) = n.child_by_field_name("name") {
+                let nm = node_text(name_node, src);
+                if !nm.is_empty() {
+                    if let Some(cur) = scopes.last_mut() {
+                        cur.insert(nm, PyScopeBinding::LocalDef);
+                    }
+                }
+            }
+            let mut fn_scope: HashMap<String, PyScopeBinding> = HashMap::new();
+            if let Some(params) = n.child_by_field_name("parameters") {
+                let mut pw = params.walk();
+                for p in params.named_children(&mut pw) {
+                    bind_py_pattern_vars(p, src, &mut fn_scope);
+                }
+                fn_scope.remove("self");
+                fn_scope.remove("cls");
+                let mut pw2 = params.walk();
+                for p in params.named_children(&mut pw2) {
+                    if matches!(p.kind(), "default_parameter" | "typed_default_parameter") {
+                        if let Some(val) = p.child_by_field_name("value") {
+                            walk_py_node(root, rel_path, val, src, scopes, aliases_out, calls_out);
+                        }
+                    }
+                }
+            }
+            scopes.push(fn_scope);
+            if let Some(body) = n.child_by_field_name("body") {
+                walk_py_node(root, rel_path, body, src, scopes, aliases_out, calls_out);
+            }
+            scopes.pop();
+        }
+        "class_definition" => {
+            if let Some(name_node) = n.child_by_field_name("name") {
+                let nm = node_text(name_node, src);
+                if !nm.is_empty() {
+                    if let Some(cur) = scopes.last_mut() {
+                        cur.insert(nm, PyScopeBinding::LocalDef);
+                    }
+                }
+            }
+            if let Some(supers) = n.child_by_field_name("superclasses") {
+                walk_py_node(root, rel_path, supers, src, scopes, aliases_out, calls_out);
+            }
+            scopes.push(HashMap::new());
+            if let Some(body) = n.child_by_field_name("body") {
+                walk_py_node(root, rel_path, body, src, scopes, aliases_out, calls_out);
+            }
+            scopes.pop();
+        }
+        "lambda" => {
+            let mut lam_scope: HashMap<String, PyScopeBinding> = HashMap::new();
+            if let Some(params) = n.child_by_field_name("parameters") {
+                let mut pw = params.walk();
+                for p in params.named_children(&mut pw) {
+                    bind_py_pattern_vars(p, src, &mut lam_scope);
+                }
+                lam_scope.remove("self");
+                lam_scope.remove("cls");
+            }
+            scopes.push(lam_scope);
+            if let Some(body) = n.child_by_field_name("body") {
+                walk_py_node(root, rel_path, body, src, scopes, aliases_out, calls_out);
+            }
+            scopes.pop();
+        }
+        "list_comprehension"
+        | "set_comprehension"
+        | "dictionary_comprehension"
+        | "generator_expression" => {
+            let mut comp_scope: HashMap<String, PyScopeBinding> = HashMap::new();
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                if ch.kind() == "for_in_clause" {
+                    if let Some(right) = ch.child_by_field_name("right") {
+                        walk_py_node(root, rel_path, right, src, scopes, aliases_out, calls_out);
+                    }
+                    if let Some(left) = ch.child_by_field_name("left") {
+                        bind_py_pattern_vars(left, src, &mut comp_scope);
+                    }
+                }
+            }
+            scopes.push(comp_scope);
+            let mut w2 = n.walk();
+            for ch in n.named_children(&mut w2) {
+                if ch.kind() != "for_in_clause" {
+                    walk_py_node(root, rel_path, ch, src, scopes, aliases_out, calls_out);
+                }
+            }
+            scopes.pop();
+        }
+        "for_statement" => {
+            if let Some(right) = n.child_by_field_name("right") {
+                walk_py_node(root, rel_path, right, src, scopes, aliases_out, calls_out);
+            }
+            if let Some(left) = n.child_by_field_name("left") {
+                if let Some(cur) = scopes.last_mut() {
+                    bind_py_pattern_vars(left, src, cur);
+                }
+            }
+            if let Some(body) = n.child_by_field_name("body") {
+                walk_py_node(root, rel_path, body, src, scopes, aliases_out, calls_out);
+            }
+            if let Some(alt) = n.child_by_field_name("alternative") {
+                walk_py_node(root, rel_path, alt, src, scopes, aliases_out, calls_out);
+            }
+        }
+        "with_statement" => {
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                if ch.kind() == "with_clause" {
+                    let mut w2 = ch.walk();
+                    for item in ch.named_children(&mut w2) {
+                        if item.kind() == "with_item" {
+                            if let Some(val) = item.child_by_field_name("value") {
+                                if val.kind() == "as_pattern" {
+                                    if let Some(expr) = val.named_child(0) {
+                                        walk_py_node(
+                                            root,
+                                            rel_path,
+                                            expr,
+                                            src,
+                                            scopes,
+                                            aliases_out,
+                                            calls_out,
+                                        );
+                                    }
+                                    if let Some(alias) = val.child_by_field_name("alias") {
+                                        if let Some(cur) = scopes.last_mut() {
+                                            bind_py_pattern_vars(alias, src, cur);
+                                        }
+                                    }
+                                } else {
+                                    walk_py_node(
+                                        root,
+                                        rel_path,
+                                        val,
+                                        src,
+                                        scopes,
+                                        aliases_out,
+                                        calls_out,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else if ch.kind() == "block" {
+                    walk_py_node(root, rel_path, ch, src, scopes, aliases_out, calls_out);
+                }
+            }
+        }
+        "except_clause" => {
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                if ch.kind() == "as_pattern" {
+                    if let Some(alias) = ch.child_by_field_name("alias") {
+                        if let Some(cur) = scopes.last_mut() {
+                            bind_py_pattern_vars(alias, src, cur);
+                        }
+                    }
+                } else if ch.kind() == "block" {
+                    walk_py_node(root, rel_path, ch, src, scopes, aliases_out, calls_out);
+                }
+            }
+        }
+        "assignment" => {
+            if let Some(right) = n.child_by_field_name("right") {
+                walk_py_node(root, rel_path, right, src, scopes, aliases_out, calls_out);
+            }
+            if let Some(left) = n.child_by_field_name("left") {
+                if let Some(cur) = scopes.last_mut() {
+                    bind_py_pattern_vars(left, src, cur);
+                }
+            }
+        }
+        "named_expression" => {
+            if let Some(val) = n.child_by_field_name("value") {
+                walk_py_node(root, rel_path, val, src, scopes, aliases_out, calls_out);
+            }
+            if let Some(nm) = n.child_by_field_name("name") {
+                if let Some(cur) = scopes.last_mut() {
+                    bind_py_pattern_vars(nm, src, cur);
+                }
+            }
+        }
+        "call" => {
+            record_py_call(root, rel_path, n, src, scopes, calls_out);
+            if let Some(func) = n.child_by_field_name("function") {
+                if func.kind() == "attribute" {
+                    if let Some(obj) = func.child_by_field_name("object") {
+                        walk_py_node(root, rel_path, obj, src, scopes, aliases_out, calls_out);
+                    }
+                } else if func.kind() != "identifier" {
+                    walk_py_node(root, rel_path, func, src, scopes, aliases_out, calls_out);
+                }
+            }
+            if let Some(args) = n.child_by_field_name("arguments") {
+                walk_py_node(root, rel_path, args, src, scopes, aliases_out, calls_out);
+            }
+        }
+        _ => {
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                walk_py_node(root, rel_path, ch, src, scopes, aliases_out, calls_out);
+            }
+        }
+    }
+}
+
+pub fn extract_python_scope_and_calls(
+    root: &Path,
+    root_node: Node,
+    src: &[u8],
+    rel_path: &str,
+) -> (Vec<PythonAliasRecord>, Vec<PythonCallSite>) {
+    let mut scopes = vec![HashMap::new()];
+    let mut aliases_out = Vec::new();
+    let mut calls_out = Vec::new();
+    walk_py_node(
+        root,
+        rel_path,
+        root_node,
+        src,
+        &mut scopes,
+        &mut aliases_out,
+        &mut calls_out,
+    );
+    (aliases_out, calls_out)
+}
+
+pub fn apply_python_call_resolutions(calls: &[PythonCallSite], rels: &mut Vec<Relationship>) {
+    let mut used = vec![false; calls.len()];
+    for r in rels.iter_mut() {
+        if r.kind != "CALLS" {
+            continue;
+        }
+        let Some((idx, site)) = calls
+            .iter()
+            .enumerate()
+            .find(|(i, c)| !used[*i] && c.line == r.line && c.callee_name == r.target)
+        else {
+            continue;
+        };
+        used[idx] = true;
+
+        if site.local_def_same_file {
+            r.is_external = false;
+            continue;
+        }
+        if site.is_locally_shadowed {
+            r.evidence = "PYTHON_SHADOWED_LOCAL_CALL".into();
+            r.is_external = false;
+            continue;
+        }
+        if site.resolved_is_external {
+            let mod_pkg = site.resolved_target_module.as_deref().unwrap_or("external");
+            r.target = format!("{mod_pkg}::{}", site.callee_name);
+            r.evidence = "PYTHON_EXTERNAL_CALL".into();
+            r.is_external = true;
+            continue;
+        }
+        if site.resolved_target_file.is_some() {
+            if let Some(ref sym) = site.resolved_target_symbol {
+                r.target = sym.clone();
+                r.is_external = false;
+                if sym != &site.callee_name {
+                    r.evidence = "PYTHON_ALIASED_CALL".into();
+                }
+            }
+        } else if site.resolved_target_module.is_some() {
+            r.evidence = "PYTHON_UNRESOLVED_ALIAS_CALL".into();
+            r.is_external = false;
+        }
+    }
 }

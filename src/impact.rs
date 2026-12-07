@@ -707,9 +707,12 @@ pub fn compute_impact_cone_with_budget(
                 ) = row;
                 traversed_edges += 1;
                 let target_clean = target.trim();
-                let resolved_sym_file = if kind != "CALLS"
+                let is_py_unres_or_shadowed = evidence == "PYTHON_UNRESOLVED_ALIAS_CALL"
+                    || evidence == "PYTHON_SHADOWED_LOCAL_CALL";
+                let resolved_sym_file = if !is_py_unres_or_shadowed
                     && !target_clean.contains('/')
                     && !target_clean.contains('\\')
+                    && !target_clean.contains("::")
                     && rel_is_ext_int == 0
                 {
                     workspace_symbol_paths.get(target_clean).and_then(|paths| {
@@ -720,7 +723,11 @@ pub fn compute_impact_cone_with_budget(
                                 .parent()
                                 .and_then(|p| p.to_str())
                                 .unwrap_or("");
-                            paths.iter().find(|p| p.starts_with(curr_dir)).cloned()
+                            paths
+                                .iter()
+                                .find(|p| *p == &curr_file)
+                                .or_else(|| paths.iter().find(|p| p.starts_with(curr_dir)))
+                                .cloned()
                         }
                     })
                 } else {
@@ -742,7 +749,9 @@ pub fn compute_impact_cone_with_budget(
                     .as_deref()
                     .unwrap_or_else(|| target_clean.split("::").next().unwrap_or(target_clean));
 
-                let classification = if resolved_sym_file.is_some() {
+                let classification = if is_py_unres_or_shadowed {
+                    DependencyClassification::Unresolved
+                } else if resolved_sym_file.is_some() {
                     DependencyClassification::Workspace
                 } else {
                     classify_dependency(target_clean, rel_is_ext_int != 0, &kind, &workspace_files)
@@ -934,6 +943,10 @@ pub fn compute_impact_cone_with_budget(
             let prefix_end = format!("{}::\u{ffff}", curr_trimmed);
             let wo_prefix_start = format!("{}::", curr_without_ext);
             let wo_prefix_end = format!("{}::\u{ffff}", curr_without_ext);
+            let (curr_sym_file_opt, curr_sym_only) = match curr_trimmed.split_once("::") {
+                Some((sf, sn)) if !sn.is_empty() => (Some(sf.to_string()), sn.to_string()),
+                _ => (None, String::new()),
+            };
 
             let mut stmt = conn.prepare(
                 "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
@@ -945,7 +958,8 @@ pub fn compute_impact_cone_with_budget(
                         OR (target >= ?6 AND target < ?7)
                         OR target = ?8
                         OR target = ?9
-                        OR target = ?10)
+                        OR target = ?10
+                        OR (?11 != '' AND kind = 'CALLS' AND target = ?11))
                    AND invalidated_at_revision IS NULL",
             )?;
 
@@ -961,6 +975,7 @@ pub fn compute_impact_cone_with_budget(
                     file_without_ext,
                     file_name,
                     file_name_without_ext,
+                    &curr_sym_only,
                 ],
                 |r| {
                     Ok((
@@ -987,6 +1002,41 @@ pub fn compute_impact_cone_with_budget(
                     line,
                     rel_is_ext_int,
                 ) = row;
+                if !curr_sym_only.is_empty() && kind == "CALLS" && target.trim() == curr_sym_only {
+                    if evidence == "PYTHON_UNRESOLVED_ALIAS_CALL"
+                        || evidence == "PYTHON_SHADOWED_LOCAL_CALL"
+                    {
+                        continue;
+                    }
+                    let src_file = source_id.split("::").next().unwrap_or(&source_id);
+                    let target_file_ref = curr_sym_file_opt.as_deref().unwrap_or(&curr_file);
+                    let unique_to_target = workspace_symbol_paths
+                        .get(&curr_sym_only)
+                        .map(|paths| paths.len() == 1 && paths[0] == target_file_ref)
+                        .unwrap_or(false);
+                    let src_imports_target: bool = if !unique_to_target {
+                        let imp_prefix = format!("{target_file_ref}::");
+                        let imp_prefix_end = format!("{target_file_ref}::\u{ffff}");
+                        conn.query_row(
+                            "SELECT EXISTS(
+                                SELECT 1 FROM relationships
+                                WHERE path = ?1
+                                  AND kind IN ('IMPORTS', 'IMPORTS_SYMBOL')
+                                  AND invalidated_at_revision IS NULL
+                                  AND (target = ?2 OR (target >= ?3 AND target < ?4))
+                            )",
+                            params![src_file, target_file_ref, &imp_prefix, &imp_prefix_end],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .unwrap_or(0)
+                            != 0
+                    } else {
+                        true
+                    };
+                    if !src_imports_target {
+                        continue;
+                    }
+                }
                 traversed_edges += 1;
                 let source_clean = source_id.trim();
                 let source_file_part = source_clean.split("::").next().unwrap_or(source_clean);

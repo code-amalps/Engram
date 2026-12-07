@@ -499,6 +499,11 @@ pub fn init_graph_tables(conn: &Connection) -> Result<()> {
             rels_json TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS kg_python_scopes (
+            relative_path TEXT PRIMARY KEY,
+            scope_json TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS kg_metadata (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -694,6 +699,14 @@ struct SymEntry {
     end_line: usize,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PythonScopeData {
+    #[serde(default)]
+    aliases: Vec<crate::analyzer::PythonAliasRecord>,
+    #[serde(default)]
+    calls: Vec<crate::analyzer::PythonCallSite>,
+}
+
 #[derive(Debug, Clone)]
 struct FileWorkItem {
     rel_path: String,
@@ -702,6 +715,7 @@ struct FileWorkItem {
     lang: Option<&'static str>,
     symbols: Vec<SymEntry>,
     rels: Vec<crate::analyzer::Relationship>,
+    python_scope: PythonScopeData,
 }
 
 fn extract_qualifier_and_bare(target: &str) -> (Option<String>, String) {
@@ -1062,8 +1076,16 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         String,
         Vec<(String, String, String, Option<String>, String)>,
     > = BTreeMap::new();
+    let mut surviving_python_scopes: BTreeMap<String, PythonScopeData> = BTreeMap::new();
     let mut node_id_to_rel_path: BTreeMap<String, String> = BTreeMap::new();
     let mut node_id_to_label: BTreeMap<String, String> = BTreeMap::new();
+
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS kg_python_scopes (
+            relative_path TEXT PRIMARY KEY,
+            scope_json TEXT NOT NULL
+        );",
+    )?;
 
     if !effective_full {
         let mut corrupt_cache = false;
@@ -1152,6 +1174,29 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             }
         }
 
+        if !corrupt_cache {
+            let mut stmt =
+                conn.prepare("SELECT relative_path, scope_json FROM kg_python_scopes")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (rel_path, scope_json) = row?;
+                match serde_json::from_str::<PythonScopeData>(&scope_json) {
+                    Ok(scope_data) => {
+                        if !files_to_remove.contains(&rel_path)
+                            && current_files.contains_key(&rel_path)
+                        {
+                            surviving_python_scopes.insert(rel_path, scope_data);
+                        }
+                    }
+                    Err(_) => {
+                        corrupt_cache = true;
+                        break;
+                    }
+                }
+            }
+        }
+
         if corrupt_cache {
             effective_full = true;
             added = current_files.keys().cloned().collect();
@@ -1159,6 +1204,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             deleted.clear();
             surviving_symbols_by_file.clear();
             surviving_extractions.clear();
+            surviving_python_scopes.clear();
         } else {
             let mut stmt = conn.prepare(
                 "SELECT source_path, target_id, category, resolution_status, target_hint
@@ -1200,6 +1246,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         String,
         (String, Vec<crate::analyzer::Relationship>),
     > = BTreeMap::new();
+    let mut python_scopes_to_save: BTreeMap<String, PythonScopeData> = BTreeMap::new();
     let mut file_parse_status_updates: BTreeMap<String, String> = BTreeMap::new();
 
     // Ensure Repository root node always up-to-date
@@ -1304,6 +1351,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
 
         let mut sym_entries: Vec<SymEntry> = Vec::new();
         let mut raw_rels: Vec<crate::analyzer::Relationship> = Vec::new();
+        let mut py_scope = PythonScopeData::default();
         let mut parse_status_str = "COMPLETE".to_string();
 
         if lang.is_some() {
@@ -1314,6 +1362,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         if parsed.parse_status == crate::storage::ParseStatus::Partial {
                             partial_files_count += 1;
                         }
+                        py_scope = PythonScopeData {
+                            aliases: std::mem::take(&mut parsed.python_aliases),
+                            calls: std::mem::take(&mut parsed.python_calls),
+                        };
                         parsed.symbols.sort_by(|a, b| {
                             a.line
                                 .cmp(&b.line)
@@ -1425,6 +1477,9 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
 
         file_parse_status_updates.insert(rel_path.clone(), parse_status_str.clone());
         parsed_extractions_to_save.insert(rel_path.clone(), (parse_status_str, raw_rels.clone()));
+        if !py_scope.aliases.is_empty() || !py_scope.calls.is_empty() {
+            python_scopes_to_save.insert(rel_path.clone(), py_scope.clone());
+        }
         tier1_items.push(FileWorkItem {
             rel_path: rel_path.clone(),
             file_id,
@@ -1432,6 +1487,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             lang,
             symbols: sym_entries,
             rels: raw_rels,
+            python_scope: py_scope,
         });
     }
 
@@ -1550,6 +1606,26 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             }
         }
 
+        // Include Python files whose aliases reference a changed file or changed symbol/stem
+        for (src_path, scope_data) in &surviving_python_scopes {
+            if tier1_changed_paths.contains(src_path) || tier2_files.contains(src_path) {
+                continue;
+            }
+            let touches_changed = scope_data.aliases.iter().any(|a| {
+                tier1_changed_paths.contains(&a.target_module)
+                    || a.target_symbol
+                        .as_deref()
+                        .map(|s| all_changed_sym_names.contains(s))
+                        .unwrap_or(false)
+                    || changed_stems
+                        .iter()
+                        .any(|st| a.target_module.to_ascii_lowercase().contains(st))
+            });
+            if touches_changed {
+                tier2_files.insert(src_path.clone());
+            }
+        }
+
         // Propagate transitive re-export dependents until fixed point
         loop {
             let mut added_any = false;
@@ -1561,10 +1637,19 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     if r.kind == "IMPORTS" || r.kind == "IMPORTS_SYMBOL" {
                         let base_t = r.target.split("::").next().unwrap_or(&r.target);
                         if tier1_changed_paths.contains(base_t) || tier2_files.contains(base_t) {
+                            let is_py_reexport = surviving_python_scopes
+                                .get(base_t)
+                                .map(|sc| sc.aliases.iter().any(|a| a.is_module_level))
+                                .unwrap_or(false)
+                                || tier1_items.iter().any(|it| {
+                                    it.rel_path == base_t
+                                        && it.python_scope.aliases.iter().any(|a| a.is_module_level)
+                                });
                             if let Some((_, tgt_rels)) = surviving_extractions.get(base_t) {
-                                if tgt_rels
-                                    .iter()
-                                    .any(|tr| tr.evidence.starts_with("TREE_SITTER_REEXPORT"))
+                                if is_py_reexport
+                                    || tgt_rels
+                                        .iter()
+                                        .any(|tr| tr.evidence.starts_with("TREE_SITTER_REEXPORT"))
                                 {
                                     tier2_files.insert(src_path.clone());
                                     added_any = true;
@@ -1636,6 +1721,38 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         }
     }
 
+    // Build global Python module-level alias/re-export map across ALL current files
+    let mut python_reexport_map: BTreeMap<
+        String,
+        BTreeMap<String, Vec<crate::analyzer::PythonAliasRecord>>,
+    > = BTreeMap::new();
+    for (rel_path, scope_data) in &surviving_python_scopes {
+        if !tier1_changed_paths.contains(rel_path) {
+            for alias in &scope_data.aliases {
+                if alias.is_module_level {
+                    python_reexport_map
+                        .entry(rel_path.clone())
+                        .or_default()
+                        .entry(alias.local_name.clone())
+                        .or_default()
+                        .push(alias.clone());
+                }
+            }
+        }
+    }
+    for item in &tier1_items {
+        for alias in &item.python_scope.aliases {
+            if alias.is_module_level {
+                python_reexport_map
+                    .entry(item.rel_path.clone())
+                    .or_default()
+                    .entry(alias.local_name.clone())
+                    .or_default()
+                    .push(alias.clone());
+            }
+        }
+    }
+
     let mut file_lookup_lower: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for p in current_files.keys() {
         file_lookup_lower
@@ -1676,13 +1793,45 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     let ps = parsed.parse_status.as_str().to_string();
                     parsed_extractions_to_save
                         .insert(t2_path.clone(), (ps.clone(), parsed.relationships.clone()));
-                    (ps, parsed.relationships)
+                    let sc = PythonScopeData {
+                        aliases: parsed.python_aliases,
+                        calls: parsed.python_calls,
+                    };
+                    if !sc.aliases.is_empty() || !sc.calls.is_empty() {
+                        python_scopes_to_save.insert(t2_path.clone(), sc.clone());
+                    }
+                    (ps, parsed.relationships, sc)
                 })
         } else {
             None
         };
 
-        if let Some((_, rels)) = refreshed.or_else(|| surviving_extractions.get(t2_path).cloned()) {
+        if let Some((_, rels, t2_scope)) = refreshed.or_else(|| {
+            surviving_extractions.get(t2_path).cloned().map(|(ps, r)| {
+                let sc = surviving_python_scopes
+                    .get(t2_path)
+                    .cloned()
+                    .unwrap_or_default();
+                (ps, r, sc)
+            })
+        }) {
+            if lang == Some("python") {
+                if t2_scope.aliases.is_empty() {
+                    python_reexport_map.remove(t2_path);
+                } else {
+                    let mut per_sym: BTreeMap<String, Vec<crate::analyzer::PythonAliasRecord>> =
+                        BTreeMap::new();
+                    for alias in &t2_scope.aliases {
+                        if alias.is_module_level {
+                            per_sym
+                                .entry(alias.local_name.clone())
+                                .or_default()
+                                .push(alias.clone());
+                        }
+                    }
+                    python_reexport_map.insert(t2_path.clone(), per_sym);
+                }
+            }
             let mut sorted_rels = rels;
             sorted_rels.sort_by(|a, b| {
                 a.line
@@ -1698,6 +1847,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 lang,
                 symbols: file_symbols_map.get(t2_path).cloned().unwrap_or_default(),
                 rels: sorted_rels,
+                python_scope: t2_scope,
             });
         }
     }
@@ -1837,20 +1987,23 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             }
         }
 
-        // Expand barrel re-exports for imported files up to depth 4
-        let follow_barrel_symbol = |start_file: &str, sym_name: &str| -> BTreeSet<String> {
-            let mut visited: BTreeSet<String> = BTreeSet::new();
-            let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        // Expand barrel / Python re-export chains (cycle-safe) and track optional external re-export leaf
+        let follow_python_or_barrel = |start_file: &str,
+                                       sym_name: &str|
+         -> (BTreeSet<String>, Option<String>) {
+            let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
+            let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
             let mut hits: BTreeSet<String> = BTreeSet::new();
-            queue.push_back((start_file.to_string(), 0));
-            while let Some((cur, depth)) = queue.pop_front() {
-                if !visited.insert(cur.clone()) {
+            let mut ext_hit: Option<String> = None;
+            queue.push_back((start_file.to_string(), sym_name.to_string(), 0));
+            while let Some((cur, cur_sym, depth)) = queue.pop_front() {
+                if !visited.insert((cur.clone(), cur_sym.clone())) {
                     continue;
                 }
                 if let Some(syms) = file_symbols_map.get(&cur) {
                     let non_impl: Vec<&SymEntry> = syms
                         .iter()
-                        .filter(|s| s.label == sym_name && !s.kind.eq_ignore_ascii_case("IMPL"))
+                        .filter(|s| s.label == cur_sym && !s.kind.eq_ignore_ascii_case("IMPL"))
                         .collect();
                     if !non_impl.is_empty() {
                         for s in non_impl {
@@ -1858,29 +2011,57 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         }
                     } else {
                         for s in syms {
-                            if s.label == sym_name {
+                            if s.label == cur_sym {
                                 hits.insert(s.id.clone());
                             }
                         }
                     }
                 }
-                if depth >= 4 {
+                if depth >= 8 {
                     continue;
                 }
                 if let Some(reexps) = reexport_map.get(&cur) {
                     for (opt_sym, next_raw) in reexps {
-                        if opt_sym.as_deref() == Some(sym_name) || opt_sym.is_none() {
+                        if opt_sym.as_deref() == Some(cur_sym.as_str()) || opt_sym.is_none() {
                             if let Some(ResolutionMatch::Unique(next_f)) =
                                 resolve_workspace_file(next_raw)
                             {
-                                queue.push_back((next_f, depth + 1));
+                                queue.push_back((next_f, cur_sym.clone(), depth + 1));
+                            }
+                        }
+                    }
+                }
+                if cur.ends_with(".py") {
+                    if let Some(py_aliases) =
+                        python_reexport_map.get(&cur).and_then(|m| m.get(&cur_sym))
+                    {
+                        for alias in py_aliases {
+                            if alias.is_external {
+                                let ext_sym = alias.target_symbol.as_deref().unwrap_or(&cur_sym);
+                                ext_hit = Some(format!("{}::{ext_sym}", alias.target_module));
+                                continue;
+                            }
+                            let next_file_opt = resolve_workspace_file(&alias.target_module)
+                                .or_else(|| {
+                                    resolve_workspace_file(&alias.target_module.replace('.', "/"))
+                                });
+                            if let Some(ResolutionMatch::Unique(next_f)) = next_file_opt {
+                                let next_sym = alias
+                                    .target_symbol
+                                    .clone()
+                                    .unwrap_or_else(|| cur_sym.clone());
+                                queue.push_back((next_f, next_sym, depth + 1));
                             }
                         }
                     }
                 }
             }
-            hits
+            (hits, ext_hit)
         };
+        let follow_barrel_symbol = |start_file: &str, sym_name: &str| -> BTreeSet<String> {
+            follow_python_or_barrel(start_file, sym_name).0
+        };
+        let mut used_py_calls = vec![false; info.python_scope.calls.len()];
 
         for r in &info.rels {
             let target_clean = r.target.trim();
@@ -2256,260 +2437,521 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                     | RelationCategory::Extends
                             );
                             let src_id = enclosing_caller(prefer_types);
-                            let (qual_opt, bare_name) = extract_qualifier_and_bare(target_clean);
-                            let candidates: Vec<SymEntry> = symbol_name_to_entries
-                                .get(&bare_name)
-                                .cloned()
-                                .unwrap_or_default();
 
-                            // Exclude `IMPL` container nodes when resolving inheritance/call targets
-                            // unless nothing else matches (for constructor/struct targets prefer TYPE/FUNCTION/METHOD).
-                            let filtered_cands: Vec<SymEntry> = {
-                                let non_impl: Vec<SymEntry> = candidates
-                                    .iter()
-                                    .filter(|c| !c.kind.eq_ignore_ascii_case("IMPL"))
-                                    .cloned()
-                                    .collect();
-                                if non_impl.is_empty() {
-                                    candidates
-                                } else {
-                                    non_impl
-                                }
-                            };
-
-                            // Step 1: check same-file match (with optional qualifier class scope)
-                            let same_file: Vec<SymEntry> = filtered_cands
-                                .iter()
-                                .filter(|c| c.rel_path == info.rel_path)
-                                .cloned()
-                                .collect();
-
-                            let pick_result: (
-                                Option<SymEntry>,
-                                usize,
+                            let mut py_resolved_override: Option<(
+                                String,
+                                String,
                                 ResolutionStatus,
                                 EvidenceClassification,
                                 f64,
-                            ) = if same_file.len() == 1 && qual_opt.is_none() {
-                                (
-                                    Some(same_file[0].clone()),
-                                    1,
-                                    ResolutionStatus::Resolved,
-                                    EvidenceClassification::DirectFact,
-                                    0.98,
-                                )
+                                Option<String>,
+                            )> = None;
+                            if edge_cat == RelationCategory::Calls && lang_str == "python" {
+                                if let Some((idx, site)) =
+                                    info.python_scope.calls.iter().enumerate().find(|(i, c)| {
+                                        !used_py_calls[*i]
+                                            && c.line == r.line
+                                            && (c.resolved_target_symbol.as_deref()
+                                                == Some(target_clean)
+                                                || c.callee_name == target_clean
+                                                || c.resolved_target_module
+                                                    .as_deref()
+                                                    .map(|m| {
+                                                        format!("{m}::{}", c.callee_name)
+                                                            == target_clean
+                                                    })
+                                                    .unwrap_or(false))
+                                    })
+                                {
+                                    used_py_calls[idx] = true;
+                                    if site.local_def_same_file {
+                                        let local_hits: Vec<SymEntry> = file_symbols_map
+                                            .get(&info.rel_path)
+                                            .map(|syms| {
+                                                syms.iter()
+                                                    .filter(|s| {
+                                                        s.label == site.callee_name
+                                                            && !s.kind.eq_ignore_ascii_case("IMPL")
+                                                    })
+                                                    .cloned()
+                                                    .collect()
+                                            })
+                                            .unwrap_or_default();
+                                        if let Some(chosen) = local_hits.first() {
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                chosen.id.clone(),
+                                                ResolutionStatus::Resolved,
+                                                EvidenceClassification::DirectFact,
+                                                0.98,
+                                                Some(site.callee_name.clone()),
+                                            ));
+                                        }
+                                    } else if site.is_locally_shadowed {
+                                        let unres_id =
+                                            format!("unresolved:shadowed:{}", site.callee_name);
+                                        insert_placeholder_node(
+                                            &mut nodes_to_insert,
+                                            &unres_id,
+                                            NodeCategory::Symbol,
+                                            &site.callee_name,
+                                            ResolutionStatus::Unresolved,
+                                            serde_json::json!({
+                                                "target": site.callee_name,
+                                                "reason": "locally_shadowed"
+                                            }),
+                                        );
+                                        py_resolved_override = Some((
+                                            src_id.clone(),
+                                            unres_id,
+                                            ResolutionStatus::Unresolved,
+                                            EvidenceClassification::Inferred,
+                                            0.30,
+                                            Some(site.callee_name.clone()),
+                                        ));
+                                    } else if site.resolved_is_external {
+                                        let pkg = site
+                                            .resolved_target_module
+                                            .as_deref()
+                                            .unwrap_or("external");
+                                        let sym_lbl = site
+                                            .resolved_target_symbol
+                                            .as_deref()
+                                            .unwrap_or(&site.callee_name);
+                                        let ext_key = format!("{pkg}::{sym_lbl}");
+                                        let ext_id = format!("ext:pkg:{ext_key}");
+                                        insert_placeholder_node(
+                                            &mut nodes_to_insert,
+                                            &ext_id,
+                                            NodeCategory::Symbol,
+                                            sym_lbl,
+                                            ResolutionStatus::External,
+                                            serde_json::json!({ "package": pkg, "target": ext_key }),
+                                        );
+                                        py_resolved_override = Some((
+                                            src_id.clone(),
+                                            ext_id,
+                                            ResolutionStatus::External,
+                                            EvidenceClassification::DirectFact,
+                                            0.85,
+                                            Some(ext_key),
+                                        ));
+                                    } else if let Some(ref target_mod) = site.resolved_target_module
+                                    {
+                                        let target_wf =
+                                            site.resolved_target_file.clone().or_else(|| {
+                                                match resolve_workspace_file(target_mod) {
+                                                    Some(ResolutionMatch::Unique(wf)) => Some(wf),
+                                                    _ => match resolve_workspace_file(
+                                                        &target_mod.replace('.', "/"),
+                                                    ) {
+                                                        Some(ResolutionMatch::Unique(wf)) => {
+                                                            Some(wf)
+                                                        }
+                                                        _ => None,
+                                                    },
+                                                }
+                                            });
+                                        let sym_lookup = site
+                                            .resolved_target_symbol
+                                            .as_deref()
+                                            .unwrap_or(&site.callee_name);
+                                        if let Some(wf) = target_wf {
+                                            // If calling `ClassAlias.method()`, check owning class first
+                                            let class_scoped_hit = site
+                                                .receiver
+                                                .as_deref()
+                                                .filter(|recv| *recv != sym_lookup)
+                                                .and_then(|recv| {
+                                                    file_symbols_map.get(&wf).and_then(|syms| {
+                                                        let matching: Vec<&SymEntry> = syms
+                                                            .iter()
+                                                            .filter(|s| {
+                                                                s.label == sym_lookup
+                                                                    && syms.iter().any(|p| {
+                                                                        p.label == recv
+                                                                            && matches!(
+                                                                                p.kind.to_ascii_uppercase().as_str(),
+                                                                                "CLASS" | "STRUCT" | "INTERFACE" | "TRAIT"
+                                                                            )
+                                                                            && s.line >= p.line
+                                                                            && s.end_line <= p.end_line
+                                                                    })
+                                                            })
+                                                            .collect();
+                                                        if matching.len() == 1 {
+                                                            Some(matching[0].id.clone())
+                                                        } else {
+                                                            None
+                                                        }
+                                                    })
+                                                });
+                                            if let Some(hit_id) = class_scoped_hit {
+                                                py_resolved_override = Some((
+                                                    src_id.clone(),
+                                                    hit_id,
+                                                    ResolutionStatus::Resolved,
+                                                    EvidenceClassification::DirectFact,
+                                                    0.96,
+                                                    Some(sym_lookup.to_string()),
+                                                ));
+                                            } else {
+                                                let (hits, ext_opt) =
+                                                    follow_python_or_barrel(&wf, sym_lookup);
+                                                if hits.len() == 1 {
+                                                    let hit_id = hits.into_iter().next().unwrap();
+                                                    py_resolved_override = Some((
+                                                        src_id.clone(),
+                                                        hit_id,
+                                                        ResolutionStatus::Resolved,
+                                                        EvidenceClassification::DirectFact,
+                                                        0.96,
+                                                        Some(sym_lookup.to_string()),
+                                                    ));
+                                                } else if hits.len() > 1 {
+                                                    let amb_id = format!(
+                                                        "unresolved:ambiguous:{wf}::{sym_lookup}"
+                                                    );
+                                                    insert_placeholder_node(
+                                                        &mut nodes_to_insert,
+                                                        &amb_id,
+                                                        NodeCategory::Symbol,
+                                                        sym_lookup,
+                                                        ResolutionStatus::Ambiguous,
+                                                        serde_json::json!({ "candidate_count": hits.len() }),
+                                                    );
+                                                    py_resolved_override = Some((
+                                                        src_id.clone(),
+                                                        amb_id,
+                                                        ResolutionStatus::Ambiguous,
+                                                        EvidenceClassification::Inferred,
+                                                        0.45,
+                                                        Some(sym_lookup.to_string()),
+                                                    ));
+                                                } else if let Some(ext_sym) = ext_opt {
+                                                    let ext_id = format!("ext:pkg:{ext_sym}");
+                                                    insert_placeholder_node(
+                                                        &mut nodes_to_insert,
+                                                        &ext_id,
+                                                        NodeCategory::Symbol,
+                                                        sym_lookup,
+                                                        ResolutionStatus::External,
+                                                        serde_json::json!({ "target": ext_sym }),
+                                                    );
+                                                    py_resolved_override = Some((
+                                                        src_id.clone(),
+                                                        ext_id,
+                                                        ResolutionStatus::External,
+                                                        EvidenceClassification::DirectFact,
+                                                        0.85,
+                                                        Some(ext_sym),
+                                                    ));
+                                                } else {
+                                                    let unres_id = format!(
+                                                        "unresolved:missing:{wf}::{sym_lookup}"
+                                                    );
+                                                    insert_placeholder_node(
+                                                        &mut nodes_to_insert,
+                                                        &unres_id,
+                                                        NodeCategory::Symbol,
+                                                        sym_lookup,
+                                                        ResolutionStatus::Unresolved,
+                                                        serde_json::json!({ "target": format!("{wf}::{sym_lookup}") }),
+                                                    );
+                                                    py_resolved_override = Some((
+                                                        src_id.clone(),
+                                                        unres_id,
+                                                        ResolutionStatus::Unresolved,
+                                                        EvidenceClassification::Inferred,
+                                                        0.30,
+                                                        Some(sym_lookup.to_string()),
+                                                    ));
+                                                }
+                                            }
+                                        } else {
+                                            let unres_id = format!(
+                                                "unresolved:missing:{target_mod}::{sym_lookup}"
+                                            );
+                                            insert_placeholder_node(
+                                                &mut nodes_to_insert,
+                                                &unres_id,
+                                                NodeCategory::Symbol,
+                                                sym_lookup,
+                                                ResolutionStatus::Unresolved,
+                                                serde_json::json!({ "target": format!("{target_mod}::{sym_lookup}") }),
+                                            );
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                unres_id,
+                                                ResolutionStatus::Unresolved,
+                                                EvidenceClassification::Inferred,
+                                                0.30,
+                                                Some(sym_lookup.to_string()),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+
+                            if let Some(resolved_py) = py_resolved_override {
+                                resolved_py
                             } else {
-                                // Step 2: check explicit symbol imports or imported files / namespaces
-                                let imported_scope: Vec<SymEntry> = filtered_cands
+                                let (qual_opt, bare_name) =
+                                    extract_qualifier_and_bare(target_clean);
+                                let candidates: Vec<SymEntry> = symbol_name_to_entries
+                                    .get(&bare_name)
+                                    .cloned()
+                                    .unwrap_or_default();
+
+                                // Exclude `IMPL` container nodes when resolving inheritance/call targets
+                                // unless nothing else matches (for constructor/struct targets prefer TYPE/FUNCTION/METHOD).
+                                let filtered_cands: Vec<SymEntry> = {
+                                    let non_impl: Vec<SymEntry> = candidates
+                                        .iter()
+                                        .filter(|c| !c.kind.eq_ignore_ascii_case("IMPL"))
+                                        .cloned()
+                                        .collect();
+                                    if non_impl.is_empty() {
+                                        candidates
+                                    } else {
+                                        non_impl
+                                    }
+                                };
+
+                                // Step 1: check same-file match (with optional qualifier class scope)
+                                let same_file: Vec<SymEntry> = filtered_cands
                                     .iter()
-                                    .filter(|c| imported_files.contains(&c.rel_path))
+                                    .filter(|c| c.rel_path == info.rel_path)
                                     .cloned()
                                     .collect();
 
-                                let qualified_scope: Vec<SymEntry> =
-                                    if let Some(ref qual) = qual_opt {
-                                        let q_bare = extract_qualifier_and_bare(qual).1;
-                                        // Match symbol inside class/struct named `q_bare`, or in file whose stem matches `q_bare`
-                                        let type_matches: Vec<SymEntry> = filtered_cands
-                                            .iter()
-                                            .filter(|c| {
-                                                imported_files.contains(&c.rel_path)
-                                                    || c.rel_path == info.rel_path
-                                            })
-                                            .filter(|c| {
-                                                file_symbols_map
-                                                    .get(&c.rel_path)
-                                                    .map(|f_syms| {
-                                                        f_syms.iter().any(|p| {
-                                                            p.label == q_bare
-                                                                && matches!(
-                                                                    p.kind
-                                                                        .to_ascii_uppercase()
-                                                                        .as_str(),
-                                                                    "CLASS"
-                                                                        | "STRUCT"
-                                                                        | "INTERFACE"
-                                                                        | "TRAIT"
-                                                                        | "MODULE"
-                                                                )
-                                                                && c.line >= p.line
-                                                                && c.end_line <= p.end_line
-                                                        })
-                                                    })
-                                                    .unwrap_or(false)
-                                                    || strip_ext(
-                                                        Path::new(&c.rel_path)
-                                                            .file_name()
-                                                            .and_then(|s| s.to_str())
-                                                            .unwrap_or(""),
-                                                    )
-                                                    .eq_ignore_ascii_case(&q_bare)
-                                            })
-                                            .cloned()
-                                            .collect();
-                                        if !type_matches.is_empty() {
-                                            type_matches
-                                        } else {
-                                            imported_scope.clone()
-                                        }
-                                    } else {
-                                        imported_scope.clone()
-                                    };
-
-                                if qualified_scope.len() == 1 {
-                                    let conf = if explicit_sym_imports.contains_key(&bare_name)
-                                        || qual_opt.is_some()
-                                    {
-                                        0.96
-                                    } else {
-                                        0.90
-                                    };
-                                    let cls = if explicit_sym_imports.contains_key(&bare_name) {
-                                        EvidenceClassification::DirectFact
-                                    } else {
-                                        EvidenceClassification::DerivedFact
-                                    };
-                                    (
-                                        Some(qualified_scope[0].clone()),
-                                        1,
-                                        ResolutionStatus::Resolved,
-                                        cls,
-                                        conf,
-                                    )
-                                } else if qualified_scope.len() > 1 {
-                                    (
-                                        None,
-                                        qualified_scope.len(),
-                                        ResolutionStatus::Ambiguous,
-                                        EvidenceClassification::Inferred,
-                                        0.45,
-                                    )
-                                } else if same_file.len() == 1 {
+                                let pick_result: (
+                                    Option<SymEntry>,
+                                    usize,
+                                    ResolutionStatus,
+                                    EvidenceClassification,
+                                    f64,
+                                ) = if same_file.len() == 1 && qual_opt.is_none() {
                                     (
                                         Some(same_file[0].clone()),
                                         1,
                                         ResolutionStatus::Resolved,
                                         EvidenceClassification::DirectFact,
-                                        0.95,
-                                    )
-                                } else if filtered_cands.len() == 1 && !r.is_external {
-                                    // Single unique workspace candidate across un-imported files
-                                    (
-                                        Some(filtered_cands[0].clone()),
-                                        1,
-                                        ResolutionStatus::Resolved,
-                                        EvidenceClassification::DerivedFact,
-                                        0.78,
-                                    )
-                                } else if filtered_cands.len() > 1 && !r.is_external {
-                                    // Ambiguous across multiple workspace files — never pick candidates[0]!
-                                    (
-                                        None,
-                                        filtered_cands.len(),
-                                        ResolutionStatus::Ambiguous,
-                                        EvidenceClassification::Inferred,
-                                        0.40,
-                                    )
-                                } else if r.is_external
-                                    || crate::ast_deps::is_known_external_package(
-                                        target_clean,
-                                        lang_str,
-                                    )
-                                {
-                                    (
-                                        None,
-                                        0,
-                                        ResolutionStatus::External,
-                                        EvidenceClassification::DirectFact,
-                                        0.85,
+                                        0.98,
                                     )
                                 } else {
+                                    // Step 2: check explicit symbol imports or imported files / namespaces
+                                    let imported_scope: Vec<SymEntry> = filtered_cands
+                                        .iter()
+                                        .filter(|c| imported_files.contains(&c.rel_path))
+                                        .cloned()
+                                        .collect();
+
+                                    let qualified_scope: Vec<SymEntry> =
+                                        if let Some(ref qual) = qual_opt {
+                                            let q_bare = extract_qualifier_and_bare(qual).1;
+                                            // Match symbol inside class/struct named `q_bare`, or in file whose stem matches `q_bare`
+                                            let type_matches: Vec<SymEntry> = filtered_cands
+                                                .iter()
+                                                .filter(|c| {
+                                                    imported_files.contains(&c.rel_path)
+                                                        || c.rel_path == info.rel_path
+                                                })
+                                                .filter(|c| {
+                                                    file_symbols_map
+                                                        .get(&c.rel_path)
+                                                        .map(|f_syms| {
+                                                            f_syms.iter().any(|p| {
+                                                                p.label == q_bare
+                                                                    && matches!(
+                                                                        p.kind
+                                                                            .to_ascii_uppercase()
+                                                                            .as_str(),
+                                                                        "CLASS"
+                                                                            | "STRUCT"
+                                                                            | "INTERFACE"
+                                                                            | "TRAIT"
+                                                                            | "MODULE"
+                                                                    )
+                                                                    && c.line >= p.line
+                                                                    && c.end_line <= p.end_line
+                                                            })
+                                                        })
+                                                        .unwrap_or(false)
+                                                        || strip_ext(
+                                                            Path::new(&c.rel_path)
+                                                                .file_name()
+                                                                .and_then(|s| s.to_str())
+                                                                .unwrap_or(""),
+                                                        )
+                                                        .eq_ignore_ascii_case(&q_bare)
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            if !type_matches.is_empty() {
+                                                type_matches
+                                            } else {
+                                                imported_scope.clone()
+                                            }
+                                        } else {
+                                            imported_scope.clone()
+                                        };
+
+                                    if qualified_scope.len() == 1 {
+                                        let conf = if explicit_sym_imports.contains_key(&bare_name)
+                                            || qual_opt.is_some()
+                                        {
+                                            0.96
+                                        } else {
+                                            0.90
+                                        };
+                                        let cls = if explicit_sym_imports.contains_key(&bare_name) {
+                                            EvidenceClassification::DirectFact
+                                        } else {
+                                            EvidenceClassification::DerivedFact
+                                        };
+                                        (
+                                            Some(qualified_scope[0].clone()),
+                                            1,
+                                            ResolutionStatus::Resolved,
+                                            cls,
+                                            conf,
+                                        )
+                                    } else if qualified_scope.len() > 1 {
+                                        (
+                                            None,
+                                            qualified_scope.len(),
+                                            ResolutionStatus::Ambiguous,
+                                            EvidenceClassification::Inferred,
+                                            0.45,
+                                        )
+                                    } else if same_file.len() == 1 {
+                                        (
+                                            Some(same_file[0].clone()),
+                                            1,
+                                            ResolutionStatus::Resolved,
+                                            EvidenceClassification::DirectFact,
+                                            0.95,
+                                        )
+                                    } else if filtered_cands.len() == 1 && !r.is_external {
+                                        // Single unique workspace candidate across un-imported files
+                                        (
+                                            Some(filtered_cands[0].clone()),
+                                            1,
+                                            ResolutionStatus::Resolved,
+                                            EvidenceClassification::DerivedFact,
+                                            0.78,
+                                        )
+                                    } else if filtered_cands.len() > 1 && !r.is_external {
+                                        // Ambiguous across multiple workspace files — never pick candidates[0]!
+                                        (
+                                            None,
+                                            filtered_cands.len(),
+                                            ResolutionStatus::Ambiguous,
+                                            EvidenceClassification::Inferred,
+                                            0.40,
+                                        )
+                                    } else if r.is_external
+                                        || crate::ast_deps::is_known_external_package(
+                                            target_clean,
+                                            lang_str,
+                                        )
+                                    {
+                                        (
+                                            None,
+                                            0,
+                                            ResolutionStatus::External,
+                                            EvidenceClassification::DirectFact,
+                                            0.85,
+                                        )
+                                    } else {
+                                        (
+                                            None,
+                                            0,
+                                            ResolutionStatus::Unresolved,
+                                            EvidenceClassification::Inferred,
+                                            0.30,
+                                        )
+                                    }
+                                };
+
+                                if let Some(chosen) = pick_result.0 {
+                                    // Refine C# inheritance vs interface implementation once target symbol kind is known
+                                    if matches!(
+                                        edge_cat,
+                                        RelationCategory::Inherits | RelationCategory::Implements
+                                    ) && lang_str == "csharp"
+                                    {
+                                        let k = chosen.kind.to_ascii_uppercase();
+                                        if k == "INTERFACE" || k == "TRAIT" {
+                                            edge_cat = RelationCategory::Implements;
+                                        } else if k == "CLASS" || k == "STRUCT" || k == "RECORD" {
+                                            edge_cat = RelationCategory::Inherits;
+                                        }
+                                    }
                                     (
-                                        None,
-                                        0,
+                                        src_id,
+                                        chosen.id,
+                                        pick_result.2,
+                                        pick_result.3,
+                                        pick_result.4,
+                                        Some(target_clean.to_string()),
+                                    )
+                                } else if pick_result.2 == ResolutionStatus::Ambiguous {
+                                    let amb_id = format!("unresolved:ambiguous:{target_clean}");
+                                    insert_placeholder_node(
+                                        &mut nodes_to_insert,
+                                        &amb_id,
+                                        NodeCategory::Symbol,
+                                        &bare_name,
+                                        ResolutionStatus::Ambiguous,
+                                        serde_json::json!({ "candidate_count": pick_result.1 }),
+                                    );
+                                    (
+                                        src_id,
+                                        amb_id,
+                                        ResolutionStatus::Ambiguous,
+                                        EvidenceClassification::Inferred,
+                                        pick_result.4,
+                                        Some(target_clean.to_string()),
+                                    )
+                                } else if pick_result.2 == ResolutionStatus::External {
+                                    let ext_id = format!("ext:pkg:{target_clean}");
+                                    insert_placeholder_node(
+                                        &mut nodes_to_insert,
+                                        &ext_id,
+                                        NodeCategory::Symbol,
+                                        &bare_name,
+                                        ResolutionStatus::External,
+                                        serde_json::json!({ "target": target_clean }),
+                                    );
+                                    (
+                                        src_id,
+                                        ext_id,
+                                        ResolutionStatus::External,
+                                        EvidenceClassification::DerivedFact,
+                                        0.80,
+                                        Some(target_clean.to_string()),
+                                    )
+                                } else {
+                                    let unres_id = format!("unresolved:missing:{target_clean}");
+                                    insert_placeholder_node(
+                                        &mut nodes_to_insert,
+                                        &unres_id,
+                                        NodeCategory::Symbol,
+                                        &bare_name,
+                                        ResolutionStatus::Unresolved,
+                                        serde_json::json!({ "target": target_clean }),
+                                    );
+                                    (
+                                        src_id,
+                                        unres_id,
                                         ResolutionStatus::Unresolved,
                                         EvidenceClassification::Inferred,
                                         0.30,
+                                        Some(target_clean.to_string()),
                                     )
                                 }
-                            };
-
-                            if let Some(chosen) = pick_result.0 {
-                                // Refine C# inheritance vs interface implementation once target symbol kind is known
-                                if matches!(
-                                    edge_cat,
-                                    RelationCategory::Inherits | RelationCategory::Implements
-                                ) && lang_str == "csharp"
-                                {
-                                    let k = chosen.kind.to_ascii_uppercase();
-                                    if k == "INTERFACE" || k == "TRAIT" {
-                                        edge_cat = RelationCategory::Implements;
-                                    } else if k == "CLASS" || k == "STRUCT" || k == "RECORD" {
-                                        edge_cat = RelationCategory::Inherits;
-                                    }
-                                }
-                                (
-                                    src_id,
-                                    chosen.id,
-                                    pick_result.2,
-                                    pick_result.3,
-                                    pick_result.4,
-                                    Some(target_clean.to_string()),
-                                )
-                            } else if pick_result.2 == ResolutionStatus::Ambiguous {
-                                let amb_id = format!("unresolved:ambiguous:{target_clean}");
-                                insert_placeholder_node(
-                                    &mut nodes_to_insert,
-                                    &amb_id,
-                                    NodeCategory::Symbol,
-                                    &bare_name,
-                                    ResolutionStatus::Ambiguous,
-                                    serde_json::json!({ "candidate_count": pick_result.1 }),
-                                );
-                                (
-                                    src_id,
-                                    amb_id,
-                                    ResolutionStatus::Ambiguous,
-                                    EvidenceClassification::Inferred,
-                                    pick_result.4,
-                                    Some(target_clean.to_string()),
-                                )
-                            } else if pick_result.2 == ResolutionStatus::External {
-                                let ext_id = format!("ext:pkg:{target_clean}");
-                                insert_placeholder_node(
-                                    &mut nodes_to_insert,
-                                    &ext_id,
-                                    NodeCategory::Symbol,
-                                    &bare_name,
-                                    ResolutionStatus::External,
-                                    serde_json::json!({ "target": target_clean }),
-                                );
-                                (
-                                    src_id,
-                                    ext_id,
-                                    ResolutionStatus::External,
-                                    EvidenceClassification::DerivedFact,
-                                    0.80,
-                                    Some(target_clean.to_string()),
-                                )
-                            } else {
-                                let unres_id = format!("unresolved:missing:{target_clean}");
-                                insert_placeholder_node(
-                                    &mut nodes_to_insert,
-                                    &unres_id,
-                                    NodeCategory::Symbol,
-                                    &bare_name,
-                                    ResolutionStatus::Unresolved,
-                                    serde_json::json!({ "target": target_clean }),
-                                );
-                                (
-                                    src_id,
-                                    unres_id,
-                                    ResolutionStatus::Unresolved,
-                                    EvidenceClassification::Inferred,
-                                    0.30,
-                                    Some(target_clean.to_string()),
-                                )
                             }
                         }
                         _ => {
@@ -2672,6 +3114,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
              DELETE FROM kg_nodes;
              DELETE FROM kg_file_fingerprints;
              DELETE FROM kg_file_extractions;
+             DELETE FROM kg_python_scopes;
              DELETE FROM kg_metadata;",
         )?;
     } else {
@@ -2704,6 +3147,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             )?;
             tx.execute(
                 "DELETE FROM kg_file_extractions WHERE relative_path = ?1",
+                params![path],
+            )?;
+            tx.execute(
+                "DELETE FROM kg_python_scopes WHERE relative_path = ?1",
                 params![path],
             )?;
         }
@@ -2840,6 +3287,23 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         for (p, (pstatus, rels)) in &parsed_extractions_to_save {
             let rels_json = serde_json::to_string(rels).unwrap_or_else(|_| "[]".to_string());
             stmt_ext.execute(params![p, pstatus, rels_json])?;
+        }
+
+        let mut stmt_py = tx.prepare(
+            "INSERT OR REPLACE INTO kg_python_scopes (relative_path, scope_json)
+             VALUES (?1, ?2)",
+        )?;
+        let mut stmt_py_del =
+            tx.prepare("DELETE FROM kg_python_scopes WHERE relative_path = ?1")?;
+        for (p, _) in &parsed_extractions_to_save {
+            if let Some(sc) = python_scopes_to_save.get(p) {
+                if !sc.aliases.is_empty() || !sc.calls.is_empty() {
+                    let sc_json = serde_json::to_string(sc).unwrap_or_else(|_| "{}".to_string());
+                    stmt_py.execute(params![p, sc_json])?;
+                    continue;
+                }
+            }
+            stmt_py_del.execute(params![p])?;
         }
     }
 
@@ -3395,8 +3859,19 @@ impl KnowledgeGraphIndex {
         target_symbol: &str,
         max_depth: usize,
     ) -> Option<Vec<String>> {
-        let sources = self.resolve_node_ids(source_symbol);
-        let targets: HashSet<String> = self.resolve_node_ids(target_symbol).into_iter().collect();
+        let is_placeholder = |id: &str| id.starts_with("unresolved:") || id.starts_with("ext:");
+        let allow_src_placeholder = is_placeholder(source_symbol);
+        let allow_tgt_placeholder = is_placeholder(target_symbol);
+        let sources: Vec<String> = self
+            .resolve_node_ids(source_symbol)
+            .into_iter()
+            .filter(|id| allow_src_placeholder || !is_placeholder(id))
+            .collect();
+        let targets: HashSet<String> = self
+            .resolve_node_ids(target_symbol)
+            .into_iter()
+            .filter(|id| allow_tgt_placeholder || !is_placeholder(id))
+            .collect();
 
         if sources.is_empty() || targets.is_empty() {
             return None;

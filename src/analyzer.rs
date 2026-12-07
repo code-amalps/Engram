@@ -820,13 +820,21 @@ pub fn generate_bounded_excerpt(
     contracted.push(header_line.to_string());
 
     let mut added_members = 0;
+    let is_python = lang == "python";
+    let is_brace_lang = !matches!(lang, "python" | "unknown");
     for m in members {
         if m.member_kind == "constructor" {
-            contracted.push(format!("  {} {{ /* ... */ }}", m.signature));
+            if is_python {
+                contracted.push(format!("    {}: ...", m.signature));
+            } else {
+                contracted.push(format!("  {} {{ /* ... */ }}", m.signature));
+            }
             added_members += 1;
         } else if m.member_kind == "method" || m.member_kind == "overload_signature" {
             if m.visibility == "public" || m.visibility == "pub" {
-                if m.member_kind == "overload_signature" {
+                if is_python {
+                    contracted.push(format!("    {}: ...", m.signature));
+                } else if m.member_kind == "overload_signature" {
                     contracted.push(format!("  {};", m.signature));
                 } else {
                     contracted.push(format!("  {} {{ /* ... */ }}", m.signature));
@@ -835,7 +843,9 @@ pub fn generate_bounded_excerpt(
             }
         } else if m.member_kind == "field" {
             if m.visibility == "public" || m.visibility == "pub" {
-                if lang == "rust" {
+                if is_python {
+                    contracted.push(format!("    {}", m.signature));
+                } else if lang == "rust" {
                     contracted.push(format!("  {},", m.signature));
                 } else {
                     contracted.push(format!("  {};", m.signature));
@@ -849,10 +859,15 @@ pub fn generate_bounded_excerpt(
         for line in raw_slice.iter().take(30) {
             contracted.push(line.to_string());
         }
-        contracted.push("  // ... [remaining body elided]".to_string());
+        let elided = match lang {
+            "python" => "  # ... [remaining body elided]",
+            "unknown" => "  ... [remaining body elided]",
+            _ => "  // ... [remaining body elided]",
+        };
+        contracted.push(elided.to_string());
     }
 
-    if !contracted.last().map(|l| l.trim() == "}").unwrap_or(false) {
+    if is_brace_lang && !contracted.last().map(|l| l.trim() == "}").unwrap_or(false) {
         contracted.push("}".to_string());
     }
 

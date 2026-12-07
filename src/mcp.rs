@@ -220,9 +220,179 @@ pub fn compute_envelope_bytes(id: &Value, tool_res: &Value) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// Normalize dynamic per-file budget numbers in omission reasons so `omission_reasons`
+/// aggregates counts cleanly instead of repeating near-identical keys.
+fn compact_omission_reason_key(reason: &str) -> String {
+    let trimmed = reason.trim();
+    for marker in [
+        " from ~",
+        " (needed ",
+        " (per-file cap ",
+        " (remaining budget ",
+    ] {
+        if let Some(idx) = trimmed.find(marker) {
+            return trimmed[..idx].trim_end().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Derive canonical language identifier from a target file path without defaulting unknown files to TypeScript.
+pub fn derive_target_language(target_file: Option<&str>) -> Option<&'static str> {
+    target_file.map(|tf| crate::analyzer::language(Path::new(tf)).unwrap_or("unknown"))
+}
+
+pub fn signature_comment_prefix(lang: &str) -> &'static str {
+    match lang {
+        "python" => "# Signature: ",
+        "typescript" | "javascript" | "rust" | "go" | "java" | "csharp" => "// Signature: ",
+        _ => "Signature: ",
+    }
+}
+
+fn excerpt_truncated_notice(lang: &str) -> &'static str {
+    match lang {
+        "python" => "# ... [Excerpt truncated to fit context budget]",
+        "typescript" | "javascript" | "rust" | "go" | "java" | "csharp" => {
+            "// ... [Excerpt truncated to fit context budget]"
+        }
+        _ => "... [Excerpt truncated to fit context budget]",
+    }
+}
+
+fn format_compact_impact_summary(
+    cone: &crate::impact::ImpactCone,
+    auth: Option<&crate::contract::ImpactAuthorizationEvaluation>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let counts = [
+        ("direct", cone.direct_entities.len()),
+        ("caller", cone.caller_entities.len()),
+        ("test", cone.test_entities.len()),
+        ("implementation", cone.implementation_entities.len()),
+        ("import_dependent", cone.import_dependent_entities.len()),
+        ("historical", cone.historical_entities.len()),
+        ("configuration", cone.configuration_entities.len()),
+    ];
+    for (label, count) in counts {
+        if count > 0 {
+            parts.push(format!("{count} {label}"));
+        }
+    }
+    let has_dependents = !cone.implementation_entities.is_empty()
+        || !cone.caller_entities.is_empty()
+        || !cone.test_entities.is_empty()
+        || !cone.import_dependent_entities.is_empty()
+        || !cone.historical_entities.is_empty()
+        || !cone.configuration_entities.is_empty();
+    let auth_note = match auth {
+        Some(a) if !a.forbidden_impacts.is_empty() => {
+            format!("; {} forbidden impact(s)", a.forbidden_impacts.len())
+        }
+        Some(a) if !a.unauthorized_relevant.is_empty() => {
+            format!(
+                "; {} out-of-contract impact(s)",
+                a.unauthorized_relevant.len()
+            )
+        }
+        _ => String::new(),
+    };
+    if !has_dependents {
+        return format!(
+            "No downstream dependents, callers, or tests detected in index{auth_note}."
+        );
+    }
+    let metrics_note = match cone.metrics {
+        Some(ref m) => format!(
+            "{} nodes ({} workspace, {} external, {} unresolved), max depth {}",
+            m.total_nodes,
+            m.first_party_nodes,
+            m.external_terminal_nodes,
+            m.unresolved_nodes,
+            m.max_traversal_depth
+        ),
+        None => format!("depth {}", cone.total_hops),
+    };
+    format!(
+        "Impact summary: {} across {}{}. Pass include_explanation=true for full prose.",
+        parts.join(", "),
+        metrics_note,
+        auth_note
+    )
+}
+
+fn clear_omission_samples(man: &mut serde_json::Map<String, Value>) {
+    if man.contains_key("sample_omissions") {
+        man.insert("sample_omissions".to_string(), json!([]));
+    }
+    if man.contains_key("omission_manifest") {
+        man.insert("omission_manifest".to_string(), json!([]));
+    }
+    man.insert("omission_reasons".to_string(), json!({}));
+    man.insert("manifest_truncated".to_string(), json!(true));
+}
+
+fn clear_file_provenance(obj: &mut serde_json::Map<String, Value>, key: &str) {
+    if let Some(files) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
+        for f in files.iter_mut() {
+            if let Some(fobj) = f.as_object_mut() {
+                if fobj.contains_key("provenance") {
+                    fobj.insert("provenance".to_string(), json!([]));
+                }
+            }
+        }
+    }
+}
+
+fn shed_file_array_contents(obj: &mut serde_json::Map<String, Value>, key: &str) {
+    if let Some(files) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
+        for f in files.iter_mut() {
+            if let Some(fobj) = f.as_object_mut() {
+                fobj.insert("content".to_string(), json!(""));
+                if fobj.contains_key("symbol_candidates") {
+                    fobj.insert("symbol_candidates".to_string(), json!([]));
+                }
+            }
+        }
+        if files.len() > 2 {
+            files.truncate(2);
+        }
+    }
+}
+
+fn drain_cone_category(
+    cone_obj: &mut Value,
+    category: &str,
+    keep: usize,
+    context_type: &str,
+    priority_tier: usize,
+    reason: &str,
+    omissions: &mut Vec<crate::budget::OmissionEntry>,
+) {
+    if let Some(arr) = cone_obj.get_mut(category).and_then(|v| v.as_array_mut()) {
+        if arr.len() > keep {
+            for item in arr.drain(keep..) {
+                omissions.push(crate::budget::OmissionEntry {
+                    context_item_id: item["entity_id"].as_str().unwrap_or("").to_string(),
+                    symbol: None,
+                    file: item["path"].as_str().unwrap_or("").to_string(),
+                    context_type: context_type.to_string(),
+                    priority_tier,
+                    original_token_count: 50,
+                    included_token_count: 0,
+                    omitted_token_count: 50,
+                    omission_reason: reason.to_string(),
+                    omission_status: "CAPACITY_PRUNED".to_string(),
+                    retrievable_via_targeted_request: true,
+                });
+            }
+        }
+    }
+}
+
 /// Enforce universal response boundary across every MCP endpoint.
 /// Progressively sheds payload content through structured levels:
-/// - Level 0: Pretty-printed response within budget.
+/// - Level 0: Compact JSON for efficiency-optimized tools (`engram_get_context`, `engram_inspect_symbol`), pretty-printed for legacy tools if within budget.
 /// - Level 1: Compact JSON (eliminate unnecessary whitespace/indentation).
 /// - Level 2: Condense narrative explanations and retrieval guidance.
 /// - Level 3: Prune low-priority entities, warnings, and memories.
@@ -236,17 +406,19 @@ pub fn enforce_mcp_envelope_boundary(
     byte_limit: usize,
     id: &Value,
 ) -> Value {
-    // Level 0: Pretty-printed response within budget
-    if let Ok(pretty_str) = serde_json::to_string_pretty(&payload) {
-        let tool_res = json!({
-            "content": [{
-                "type": "text",
-                "text": pretty_str
-            }],
-            "isError": false
-        });
-        if compute_envelope_bytes(id, &tool_res) <= byte_limit {
-            return tool_res;
+    // Level 0: Pretty-printed response within budget for legacy tools; compact-first for engram_get_context and engram_inspect_symbol
+    if !matches!(tool_name, "engram_get_context" | "engram_inspect_symbol") {
+        if let Ok(pretty_str) = serde_json::to_string_pretty(&payload) {
+            let tool_res = json!({
+                "content": [{
+                    "type": "text",
+                    "text": pretty_str
+                }],
+                "isError": false
+            });
+            if compute_envelope_bytes(id, &tool_res) <= byte_limit {
+                return tool_res;
+            }
         }
     }
 
@@ -403,11 +575,11 @@ pub fn enforce_mcp_envelope_boundary(
                 );
             }
         }
-        if let Some(files) = obj.get_mut("target_files").and_then(|v| v.as_array_mut()) {
-            for f in files.iter_mut() {
-                if let Some(fobj) = f.as_object_mut() {
-                    fobj.insert("provenance".to_string(), json!([]));
-                }
+        clear_file_provenance(obj, "target_files");
+        clear_file_provenance(obj, "files");
+        if let Some(ex) = obj.get_mut("excluded_files").and_then(|v| v.as_array_mut()) {
+            if ex.len() > 4 {
+                ex.truncate(4);
             }
         }
         if let Some(ctx_obj) = obj.get_mut("context").and_then(|v| v.as_object_mut()) {
@@ -430,14 +602,14 @@ pub fn enforce_mcp_envelope_boundary(
             if let Some(rd) = ctx_obj.get_mut("relevant_decisions") {
                 *rd = json!([]);
             }
-            if let Some(files) = ctx_obj
-                .get_mut("target_files")
+            clear_file_provenance(ctx_obj, "target_files");
+            clear_file_provenance(ctx_obj, "files");
+            if let Some(ex) = ctx_obj
+                .get_mut("excluded_files")
                 .and_then(|v| v.as_array_mut())
             {
-                for f in files.iter_mut() {
-                    if let Some(fobj) = f.as_object_mut() {
-                        fobj.insert("provenance".to_string(), json!([]));
-                    }
+                if ex.len() > 4 {
+                    ex.truncate(4);
                 }
             }
         }
@@ -476,10 +648,7 @@ pub fn enforce_mcp_envelope_boundary(
             .get_mut("omission_manifest")
             .and_then(|v| v.as_object_mut())
         {
-            man.insert("sample_omissions".to_string(), json!([]));
-            man.insert("omission_manifest".to_string(), json!([]));
-            man.insert("omission_reasons".to_string(), json!({}));
-            man.insert("manifest_truncated".to_string(), json!(true));
+            clear_omission_samples(man);
             if shed_from_cone_l4 > 0 {
                 man.insert("budget_status".to_string(), json!("OMISSIONS_RECORDED"));
                 let cur = man
@@ -497,6 +666,14 @@ pub fn enforce_mcp_envelope_boundary(
                 gaps.truncate(1);
             }
         }
+        if let Some(gaps) = obj.get_mut("gaps").and_then(|v| v.as_array_mut()) {
+            if gaps.len() > 1 {
+                gaps.truncate(1);
+            }
+        }
+        if obj.contains_key("excluded_files") {
+            obj.insert("excluded_files".to_string(), json!([]));
+        }
         if let Some(viols) = obj.get_mut("violations").and_then(|v| v.as_array_mut()) {
             if viols.len() > 1 {
                 viols.truncate(1);
@@ -507,10 +684,7 @@ pub fn enforce_mcp_envelope_boundary(
                 .get_mut("omission_manifest")
                 .and_then(|v| v.as_object_mut())
             {
-                man.insert("sample_omissions".to_string(), json!([]));
-                man.insert("omission_manifest".to_string(), json!([]));
-                man.insert("omission_reasons".to_string(), json!({}));
-                man.insert("manifest_truncated".to_string(), json!(true));
+                clear_omission_samples(man);
             }
             if let Some(gaps) = ctx_obj
                 .get_mut("ambiguity_gaps")
@@ -537,30 +711,11 @@ pub fn enforce_mcp_envelope_boundary(
         if obj.contains_key("code_excerpt") {
             obj.insert("code_excerpt".to_string(), json!(null));
         }
-        if let Some(files) = obj.get_mut("target_files").and_then(|v| v.as_array_mut()) {
-            for f in files.iter_mut() {
-                if let Some(fobj) = f.as_object_mut() {
-                    fobj.insert("content".to_string(), json!(""));
-                }
-            }
-            if files.len() > 2 {
-                files.truncate(2);
-            }
-        }
+        shed_file_array_contents(obj, "target_files");
+        shed_file_array_contents(obj, "files");
         if let Some(ctx_obj) = obj.get_mut("context").and_then(|v| v.as_object_mut()) {
-            if let Some(files) = ctx_obj
-                .get_mut("target_files")
-                .and_then(|v| v.as_array_mut())
-            {
-                for f in files.iter_mut() {
-                    if let Some(fobj) = f.as_object_mut() {
-                        fobj.insert("content".to_string(), json!(""));
-                    }
-                }
-                if files.len() > 2 {
-                    files.truncate(2);
-                }
-            }
+            shed_file_array_contents(ctx_obj, "target_files");
+            shed_file_array_contents(ctx_obj, "files");
         }
         obj.insert("explanation".to_string(), json!(""));
         obj.insert("active_contract".to_string(), json!(null));
@@ -964,11 +1119,11 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                     std::collections::BTreeMap::new();
                 for entry in &raw_man.omission_manifest {
                     *reason_counts
-                        .entry(entry.omission_reason.clone())
+                        .entry(compact_omission_reason_key(&entry.omission_reason))
                         .or_insert(0) += 1;
                 }
 
-                // Sample at most 3 to 5 omitted entries, prioritized by priority_tier ascending
+                // Sample at most 2 to 4 omitted entries, prioritized by priority_tier ascending
                 let sample_limit = if byte_limit <= 4096 { 2 } else { 4 };
                 let mut sorted_entries = raw_man.omission_manifest.clone();
                 sorted_entries.sort_by_key(|e| e.priority_tier);
@@ -991,8 +1146,7 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                     "manifest_truncated": manifest_truncated,
                     "unrepresented_omissions_count": unrepresented,
                     "sample_omissions": sample_entries,
-                    "omission_manifest": sample_entries,
-                    "targeted_retrieval_guidance": "Full repository omission list suppressed to preserve token budget. Use engram_inspect_symbol(target) or targeted engram_get_context(subpath=...) to inspect specific omitted components."
+                    "targeted_retrieval_guidance": "Full omission list suppressed to fit budget. Use engram_inspect_symbol(target) or engram_get_context(subpath=...) to inspect omitted items."
                 }))
             } else {
                 None
@@ -1062,6 +1216,10 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 .unwrap_or(16_384)
                 .clamp(1024, 65536) as usize;
 
+            let include_explanation = args["include_explanation"]
+                .as_bool()
+                .unwrap_or_else(|| args["compact"].as_bool().map(|c| !c).unwrap_or(false));
+
             crate::analyzer::ensure_fresh(&root)?;
             let conn = db(&root)?;
             let budget_opts = crate::impact::ImpactBudgetOptions {
@@ -1077,16 +1235,20 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 .as_ref()
                 .map(|c| crate::contract::evaluate_impact_against_contract(c, &cone));
 
-            // Generate bounded explanation: full format bounded by the already pruned cone
-            let raw_explanation = crate::impact::format_impact_explanation(&cone);
-            let mut explanation = if raw_explanation.len() > 1500 {
-                let truncated = safe_truncate_str(&raw_explanation, 1500);
-                format!(
-                    "{}\n... [Explanation condensed to fit context budget]",
-                    truncated
-                )
+            // Concise non-redundant digest by default; full prose opt-in via include_explanation=true / compact=false
+            let mut explanation = if include_explanation {
+                let raw_explanation = crate::impact::format_impact_explanation(&cone);
+                if raw_explanation.len() > 1500 {
+                    let truncated = safe_truncate_str(&raw_explanation, 1500);
+                    format!(
+                        "{}\n... [Explanation condensed to fit context budget]",
+                        truncated
+                    )
+                } else {
+                    raw_explanation
+                }
             } else {
-                raw_explanation
+                format_compact_impact_summary(&cone, authorization.as_ref())
             };
 
             let affected_paths = cone.all_affected_paths();
@@ -1103,12 +1265,15 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             }
             let memory_conflicts = crate::memory::detect_memory_conflicts(&audit_memories);
 
+            let resolved_language = derive_target_language(cone.target_file.as_deref());
+            let excerpt_lang = resolved_language.unwrap_or("unknown");
+            let symbol_lookup = target.rsplit("::").next().unwrap_or(target);
             let mut code_excerpt = None;
             let mut line_range = None;
             let mut completeness = "NOT_AVAILABLE";
             if let Some(ref tf) = cone.target_file {
-                if let Ok(mut s) = conn.prepare("SELECT entity_id, start_line, end_line, signature FROM entity_versions WHERE (name=?1 OR path=?1) AND path=?2 AND invalidated_at_revision IS NULL LIMIT 1") {
-                    if let Ok(row) = s.query_row(rusqlite::params![target, tf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, usize>(2)?, r.get::<_, String>(3)?))) {
+                if let Ok(mut s) = conn.prepare("SELECT entity_id, start_line, end_line, signature FROM entity_versions WHERE (name=?1 OR name=?2 OR path=?1) AND path=?3 AND invalidated_at_revision IS NULL LIMIT 1") {
+                    if let Ok(row) = s.query_row(rusqlite::params![target, symbol_lookup, tf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, usize>(2)?, r.get::<_, String>(3)?))) {
                         let (ent_id, start_line, end_line, sig) = row;
                         line_range = Some(vec![start_line, end_line]);
                         if let Ok(file_content) = std::fs::read_to_string(root.join(tf)) {
@@ -1119,9 +1284,14 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                                 start_line,
                                 end_line,
                                 &members,
-                                "typescript",
+                                excerpt_lang,
                             );
-                            code_excerpt = Some(format!("// Signature: {}\n{}", sig, excerpt_str));
+                            code_excerpt = Some(format!(
+                                "{}{}\n{}",
+                                signature_comment_prefix(excerpt_lang),
+                                sig,
+                                excerpt_str
+                            ));
                             completeness = comp_str;
                         }
                     }
@@ -1131,6 +1301,7 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             let mut res_json = json!({
                 "target": cone.target_symbol,
                 "target_file": cone.target_file,
+                "language": resolved_language,
                 "line_range": line_range,
                 "code_excerpt": code_excerpt,
                 "completeness": completeness,
@@ -1142,9 +1313,11 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 "memory_conflicts": memory_conflicts,
             });
 
-            // Enforce serialized byte ceiling via structured progressive shedding
+            // Enforce serialized byte ceiling via structured progressive shedding (leave headroom for omission_manifest)
+            let manifest_headroom = byte_limit.min(900);
+            let soft_limit = byte_limit.saturating_sub(manifest_headroom).max(512);
             let mut serialized = serde_json::to_string(&res_json)?;
-            if serialized.len() > byte_limit {
+            if serialized.len() > soft_limit {
                 // 1. Condense explanation further
                 if explanation.len() > 300 {
                     let truncated = safe_truncate_str(&explanation, 300);
@@ -1153,43 +1326,30 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                     serialized = serde_json::to_string(&res_json)?;
                 }
                 // 2. Shed Tier 5 historical entities
-                if serialized.len() > byte_limit {
+                if serialized.len() > soft_limit {
                     if let Some(cone_obj) = res_json.get_mut("impact_cone") {
-                        if let Some(hist) = cone_obj.get_mut("historical_entities") {
-                            if let Some(arr) = hist.as_array_mut() {
-                                for item in arr.drain(..) {
-                                    omissions.push(crate::budget::OmissionEntry {
-                                        context_item_id: item["entity_id"]
-                                            .as_str()
-                                            .unwrap_or("")
-                                            .to_string(),
-                                        symbol: None,
-                                        file: item["path"].as_str().unwrap_or("").to_string(),
-                                        context_type: "HISTORICAL_ENTITY".to_string(),
-                                        priority_tier: 5,
-                                        original_token_count: 50,
-                                        included_token_count: 0,
-                                        omitted_token_count: 50,
-                                        omission_reason: "Byte limit exceeded; shed Tier 5 entity"
-                                            .to_string(),
-                                        omission_status: "CAPACITY_PRUNED".to_string(),
-                                        retrievable_via_targeted_request: true,
-                                    });
-                                }
-                            }
-                        }
+                        drain_cone_category(
+                            cone_obj,
+                            "historical_entities",
+                            0,
+                            "HISTORICAL_ENTITY",
+                            5,
+                            "Byte limit exceeded; shed Tier 5 entity",
+                            &mut omissions,
+                        );
                     }
                     serialized = serde_json::to_string(&res_json)?;
                 }
                 // 3. Shed code_excerpt if oversized
-                if serialized.len() > byte_limit {
+                if serialized.len() > soft_limit {
                     if let Some(exc) = res_json.get_mut("code_excerpt") {
                         if let Some(s) = exc.as_str() {
                             if s.len() > 400 {
                                 let truncated = safe_truncate_str(s, 250);
                                 *exc = json!(format!(
-                                    "{}\n// ... [Excerpt truncated to fit context budget]",
-                                    truncated
+                                    "{}\n{}",
+                                    truncated,
+                                    excerpt_truncated_notice(excerpt_lang)
                                 ));
                                 res_json["completeness"] = json!("CONTRACTED");
                             }
@@ -1198,33 +1358,42 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                     serialized = serde_json::to_string(&res_json)?;
                 }
                 // 4. Shed import_dependent_entities down to 1 if still over limit
-                if serialized.len() > byte_limit {
+                if serialized.len() > soft_limit {
                     if let Some(cone_obj) = res_json.get_mut("impact_cone") {
-                        if let Some(deps) = cone_obj.get_mut("import_dependent_entities") {
-                            if let Some(arr) = deps.as_array_mut() {
-                                if arr.len() > 1 {
-                                    for item in arr.drain(1..) {
-                                        omissions.push(crate::budget::OmissionEntry {
-                                            context_item_id: item["entity_id"].as_str().unwrap_or("").to_string(),
-                                            symbol: None,
-                                            file: item["path"].as_str().unwrap_or("").to_string(),
-                                            context_type: "IMPORT_DEPENDENT_ENTITY".to_string(),
-                                            priority_tier: 3,
-                                            original_token_count: 50,
-                                            included_token_count: 0,
-                                            omitted_token_count: 50,
-                                            omission_reason: "Byte limit exceeded; pruned excess dependent entities".to_string(),
-                                            omission_status: "CAPACITY_PRUNED".to_string(),
-                                            retrievable_via_targeted_request: true,
-                                        });
-                                    }
-                                }
-                            }
+                        drain_cone_category(
+                            cone_obj,
+                            "import_dependent_entities",
+                            1,
+                            "IMPORT_DEPENDENT_ENTITY",
+                            3,
+                            "Byte limit exceeded; pruned excess dependent entities",
+                            &mut omissions,
+                        );
+                    }
+                    serialized = serde_json::to_string(&res_json)?;
+                }
+                // 5. Shed excess caller/test/implementation entities down to 3 before dropping code_excerpt
+                if serialized.len() > soft_limit {
+                    if let Some(cone_obj) = res_json.get_mut("impact_cone") {
+                        for (cat, ctype, tier) in [
+                            ("implementation_entities", "IMPLEMENTATION_ENTITY", 2),
+                            ("caller_entities", "CALLER_ENTITY", 2),
+                            ("test_entities", "TEST_ENTITY", 2),
+                        ] {
+                            drain_cone_category(
+                                cone_obj,
+                                cat,
+                                3,
+                                ctype,
+                                tier,
+                                "Byte limit exceeded; pruned excess entities",
+                                &mut omissions,
+                            );
                         }
                     }
                     serialized = serde_json::to_string(&res_json)?;
                 }
-                // 5. If STILL over limit, truncate explanation and clear code_excerpt
+                // 6. If STILL over limit, condense explanation and clear code_excerpt
                 if serialized.len() > byte_limit {
                     res_json["explanation"] = json!("... [Condensed to fit budget]");
                     res_json["code_excerpt"] = json!(null);
@@ -1795,7 +1964,9 @@ pub fn core_tools_definitions() -> Value {
                     "target": { "type": "string", "description": "Target symbol or file path" },
                     "depth": { "type": "integer", "description": "Dependency depth (1-3, default 2)" },
                     "max_entities": { "type": "integer", "description": "Maximum entities per category (default 10)" },
-                    "max_bytes": { "type": "integer", "description": "Maximum response size in bytes (default 16384)" }
+                    "max_bytes": { "type": "integer", "description": "Maximum response size in bytes (default 16384)" },
+                    "include_explanation": { "type": "boolean", "description": "Include full narrative explanation prose alongside impact_cone (default false)" },
+                    "compact": { "type": "boolean", "description": "Return compact non-redundant summary without verbose prose explanation (default true)" }
                 },
                 "required": ["target"]
             }
@@ -1892,7 +2063,9 @@ pub fn all_tools_definitions() -> Value {
                     "target": { "type": "string", "description": "Target symbol or file path to inspect" },
                     "depth": { "type": "integer", "minimum": 1, "maximum": 3, "description": "Dependency traversal depth (default 2)" },
                     "max_entities": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum entities per category (default 10)" },
-                    "max_bytes": { "type": "integer", "minimum": 1024, "maximum": 65536, "description": "Maximum response size in bytes (default 16384)" }
+                    "max_bytes": { "type": "integer", "minimum": 1024, "maximum": 65536, "description": "Maximum response size in bytes (default 16384)" },
+                    "include_explanation": { "type": "boolean", "description": "Include full narrative explanation prose alongside impact_cone (default false)" },
+                    "compact": { "type": "boolean", "description": "Return compact non-redundant summary without verbose prose explanation (default true)" }
                 },
                 "required": ["target"]
             }

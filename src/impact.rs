@@ -513,9 +513,11 @@ pub fn compute_impact_cone_with_budget(
         if let Some(ref can_file) = resolved_canonical_file {
             if let Some((_, sym_part)) = trimmed_target.split_once("::") {
                 let mut stmt = conn.prepare(
-                    "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE path = ?1 AND name = ?2 AND invalidated_at_revision IS NULL",
+                    "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE path = ?1 AND (name = ?2 OR name LIKE '%.' || ?3 ESCAPE '\\') AND invalidated_at_revision IS NULL ORDER BY start_line ASC",
                 )?;
-                let rows = stmt.query_map(params![can_file, sym_part], |r| {
+                let sym_like = escape_sqlite_like(sym_part);
+                let dot_suffix = format!(".{}", sym_part);
+                let rows = stmt.query_map(params![can_file, sym_part, sym_like], |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
@@ -525,25 +527,14 @@ pub fn compute_impact_cone_with_budget(
                         r.get::<_, String>(5)?,
                     ))
                 })?;
-                for row in rows.flatten() {
-                    if target_file.is_none() {
-                        target_file = Some(row.1.clone());
-                    }
-                    direct_entities.push(ImpactEntity {
-                        entity_id: row.0,
-                        path: row.1.clone(),
-                        symbol_name: Some(row.2.clone()),
-                        category: ImpactCategory::Direct,
-                        hop_distance: 0,
-                        relationships: Vec::new(),
-                        reason: format!("Target entity {} ({}) at line {}", row.2, row.3, row.4),
-                        is_external: false,
-                        classification: DependencyClassification::Workspace,
-                    });
-                }
+                let matched_rows: Vec<_> = rows
+                    .flatten()
+                    .filter(|r| r.2 == sym_part || r.2.ends_with(&dot_suffix))
+                    .collect();
+                push_direct_entity_rows(matched_rows, &mut target_file, &mut direct_entities);
             } else {
                 let mut stmt = conn.prepare(
-                    "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE path = ?1 AND invalidated_at_revision IS NULL",
+                    "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE path = ?1 AND invalidated_at_revision IS NULL ORDER BY start_line ASC",
                 )?;
                 let rows = stmt.query_map(params![can_file], |r| {
                     Ok((
@@ -555,26 +546,11 @@ pub fn compute_impact_cone_with_budget(
                         r.get::<_, String>(5)?,
                     ))
                 })?;
-                for row in rows.flatten() {
-                    if target_file.is_none() {
-                        target_file = Some(row.1.clone());
-                    }
-                    direct_entities.push(ImpactEntity {
-                        entity_id: row.0,
-                        path: row.1.clone(),
-                        symbol_name: Some(row.2.clone()),
-                        category: ImpactCategory::Direct,
-                        hop_distance: 0,
-                        relationships: Vec::new(),
-                        reason: format!("Target entity {} ({}) at line {}", row.2, row.3, row.4),
-                        is_external: false,
-                        classification: DependencyClassification::Workspace,
-                    });
-                }
+                push_direct_entity_rows(rows.flatten(), &mut target_file, &mut direct_entities);
             }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE (name = ?1 OR name = ?2 OR name = ?3 OR path = ?1 OR path || '::' || name = ?1) AND invalidated_at_revision IS NULL",
+                "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE (name = ?1 OR name = ?2 OR name = ?3 OR path = ?1 OR path || '::' || name = ?1) AND invalidated_at_revision IS NULL ORDER BY path ASC, start_line ASC",
             )?;
 
             let rows = stmt.query_map(params![trimmed_target, norm_target, norm_java], |r| {
@@ -587,22 +563,28 @@ pub fn compute_impact_cone_with_budget(
                     r.get::<_, String>(5)?,
                 ))
             })?;
+            push_direct_entity_rows(rows.flatten(), &mut target_file, &mut direct_entities);
 
-            for row in rows.flatten() {
-                if target_file.is_none() {
-                    target_file = Some(row.1.clone());
-                }
-                direct_entities.push(ImpactEntity {
-                    entity_id: row.0,
-                    path: row.1.clone(),
-                    symbol_name: Some(row.2.clone()),
-                    category: ImpactCategory::Direct,
-                    hop_distance: 0,
-                    relationships: Vec::new(),
-                    reason: format!("Target entity {} ({}) at line {}", row.2, row.3, row.4),
-                    is_external: false,
-                    classification: DependencyClassification::Workspace,
-                });
+            // Receiver/type-qualified suffix match (e.g., Go `MarkFlagsMutuallyExclusive` -> `Command.MarkFlagsMutuallyExclusive`)
+            if direct_entities.is_empty()
+                && !trimmed_target.contains('/')
+                && !trimmed_target.contains('\\')
+                && !trimmed_target.contains("::")
+                && !trimmed_target.contains('.')
+            {
+                let suffix_rows = resolve_suffix_method_entities(conn, trimmed_target)?;
+                push_direct_entity_rows(suffix_rows, &mut target_file, &mut direct_entities);
+            }
+
+            // Dotted namespace/module-member match (e.g., `coerce.string` -> `coerce.ts::string`)
+            if direct_entities.is_empty()
+                && trimmed_target.contains('.')
+                && !trimmed_target.contains('/')
+                && !trimmed_target.contains('\\')
+                && !trimmed_target.contains("::")
+            {
+                let ns_rows = resolve_dotted_namespace_entities(conn, trimmed_target)?;
+                push_direct_entity_rows(ns_rows, &mut target_file, &mut direct_entities);
             }
         }
     }
@@ -623,6 +605,12 @@ pub fn compute_impact_cone_with_budget(
                 classification: DependencyClassification::Workspace,
             });
         }
+    }
+
+    // Unified fallback: check workspace symbols/constants indexed in `knowledge_graph.db` (`kg_nodes`)
+    if direct_entities.is_empty() {
+        let kg_rows = resolve_kg_fallback_entities(root, trimmed_target, &norm_target, &norm_java)?;
+        push_direct_entity_rows(kg_rows, &mut target_file, &mut direct_entities);
     }
 
     if direct_entities.is_empty() {
@@ -1621,6 +1609,281 @@ pub fn format_impact_explanation(cone: &ImpactCone) -> String {
     }
 
     out
+}
+
+type EntityLookupRow = (String, String, String, String, usize, String);
+
+fn escape_sqlite_like(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn push_direct_entity_rows(
+    rows: impl IntoIterator<Item = EntityLookupRow>,
+    target_file: &mut Option<String>,
+    direct_entities: &mut Vec<ImpactEntity>,
+) {
+    for row in rows {
+        if target_file.is_none() {
+            *target_file = Some(row.1.clone());
+        }
+        direct_entities.push(ImpactEntity {
+            entity_id: row.0,
+            path: row.1.clone(),
+            symbol_name: Some(row.2.clone()),
+            category: ImpactCategory::Direct,
+            hop_distance: 0,
+            relationships: Vec::new(),
+            reason: format!("Target entity {} ({}) at line {}", row.2, row.3, row.4),
+            is_external: false,
+            classification: DependencyClassification::Workspace,
+        });
+    }
+}
+
+fn check_qualified_name_ambiguity(
+    raw_target: &str,
+    matches: Vec<EntityLookupRow>,
+) -> Result<Vec<EntityLookupRow>> {
+    if matches.is_empty() {
+        return Ok(matches);
+    }
+    let mut distinct: Vec<String> = Vec::new();
+    for m in &matches {
+        if !distinct.contains(&m.2) {
+            distinct.push(m.2.clone());
+        }
+    }
+    if distinct.len() > 1 {
+        return Err(anyhow!(
+            "Target symbol '{}' is ambiguous: matches multiple qualified symbols: {:?}. Specify a qualified name (e.g., Type.Method or path::Symbol).",
+            raw_target,
+            distinct
+        ));
+    }
+    Ok(matches)
+}
+
+fn path_matches_namespace(rel_path: &str, ns: &str) -> bool {
+    let norm = rel_path.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return false;
+    }
+    let ns_parts: Vec<&str> = ns.split('.').filter(|s| !s.is_empty()).collect();
+    if ns_parts.is_empty() {
+        return false;
+    }
+    let last_file = parts[parts.len() - 1];
+    let file_stem = last_file
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(last_file);
+    let mut mod_parts: Vec<&str> = parts[..parts.len() - 1].to_vec();
+    if !matches!(file_stem, "index" | "__init__" | "mod") {
+        mod_parts.push(file_stem);
+    }
+    if mod_parts.len() >= ns_parts.len()
+        && mod_parts[mod_parts.len() - ns_parts.len()..] == ns_parts[..]
+    {
+        return true;
+    }
+    parts.len() >= ns_parts.len()
+        && ns_parts.len() == 1
+        && (file_stem == ns_parts[0] || mod_parts.last().copied() == Some(ns_parts[0]))
+}
+
+fn resolve_suffix_method_entities(conn: &Connection, sym: &str) -> Result<Vec<EntityLookupRow>> {
+    let like_arg = escape_sqlite_like(sym);
+    let mut stmt = conn.prepare(
+        "SELECT entity_id, path, name, kind, start_line, signature
+         FROM entity_versions
+         WHERE (name LIKE '%.' || ?1 ESCAPE '\\' OR name LIKE '%::' || ?1 ESCAPE '\\')
+           AND invalidated_at_revision IS NULL
+         ORDER BY path ASC, start_line ASC",
+    )?;
+    let dot_suffix = format!(".{}", sym);
+    let colon_suffix = format!("::{}", sym);
+    let rows: Vec<EntityLookupRow> = stmt
+        .query_map(params![like_arg], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, usize>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .flatten()
+        .filter(|r| r.2.ends_with(&dot_suffix) || r.2.ends_with(&colon_suffix))
+        .collect();
+    check_qualified_name_ambiguity(sym, rows)
+}
+
+fn resolve_dotted_namespace_entities(
+    conn: &Connection,
+    dotted: &str,
+) -> Result<Vec<EntityLookupRow>> {
+    let Some((ns_part, sym_part)) = dotted.rsplit_once('.') else {
+        return Ok(Vec::new());
+    };
+    if ns_part.is_empty() || sym_part.is_empty() {
+        return Ok(Vec::new());
+    }
+    let like_arg = escape_sqlite_like(sym_part);
+    let dot_suffix = format!(".{}", sym_part);
+    let mut stmt = conn.prepare(
+        "SELECT entity_id, path, name, kind, start_line, signature
+         FROM entity_versions
+         WHERE (name = ?1 OR name LIKE '%.' || ?2 ESCAPE '\\')
+           AND invalidated_at_revision IS NULL
+         ORDER BY path ASC, start_line ASC",
+    )?;
+    let rows: Vec<EntityLookupRow> = stmt
+        .query_map(params![sym_part, like_arg], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, usize>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .flatten()
+        .filter(|r| {
+            (r.2 == sym_part || r.2.ends_with(&dot_suffix)) && path_matches_namespace(&r.1, ns_part)
+        })
+        .collect();
+    if rows.len() > 1 {
+        let mut distinct_paths: Vec<String> = Vec::new();
+        for r in &rows {
+            if !distinct_paths.contains(&r.1) {
+                distinct_paths.push(r.1.clone());
+            }
+        }
+        if distinct_paths.len() > 1 {
+            return Err(anyhow!(
+                "Target symbol '{}' is ambiguous: matches multiple files: {:?}. Specify the canonical file path.",
+                dotted,
+                distinct_paths
+            ));
+        }
+    }
+    Ok(rows)
+}
+
+fn resolve_kg_fallback_entities(
+    root: &Path,
+    trimmed: &str,
+    norm_target: &str,
+    norm_java: &str,
+) -> Result<Vec<EntityLookupRow>> {
+    let Ok(kg_path) = crate::knowledge_graph::graph_db_path(root) else {
+        return Ok(Vec::new());
+    };
+    if !kg_path.exists() {
+        return Ok(Vec::new());
+    }
+    let Ok(kg_conn) = crate::knowledge_graph::open_graph_db(root) else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = kg_conn.prepare(
+        "SELECT id, relative_path, label, category, COALESCE(start_line, 1), COALESCE(signature, label)
+         FROM kg_nodes
+         WHERE relative_path != ''
+           AND category NOT IN ('FILE', 'DIRECTORY', 'REPOSITORY')
+           AND id NOT LIKE 'ext:%'
+           AND id NOT LIKE 'unresolved:%'
+           AND (label = ?1 OR label = ?2 OR label = ?3 OR relative_path || '::' || label = ?1)
+         ORDER BY relative_path ASC, start_line ASC",
+    )?;
+    let exact: Vec<EntityLookupRow> = stmt
+        .query_map(params![trimmed, norm_target, norm_java], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, usize>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?
+        .flatten()
+        .collect();
+    if !exact.is_empty() {
+        return Ok(exact);
+    }
+    if !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("::") {
+        if let Some((ns_part, sym_part)) = trimmed.rsplit_once('.') {
+            if !ns_part.is_empty() && !sym_part.is_empty() {
+                let mut ns_stmt = kg_conn.prepare(
+                    "SELECT id, relative_path, label, category, COALESCE(start_line, 1), COALESCE(signature, label)
+                     FROM kg_nodes
+                     WHERE relative_path != ''
+                       AND category NOT IN ('FILE', 'DIRECTORY', 'REPOSITORY')
+                       AND id NOT LIKE 'ext:%'
+                       AND id NOT LIKE 'unresolved:%'
+                       AND label = ?1
+                     ORDER BY relative_path ASC, start_line ASC",
+                )?;
+                let ns_rows: Vec<EntityLookupRow> = ns_stmt
+                    .query_map(params![sym_part], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, usize>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    })?
+                    .flatten()
+                    .filter(|r| path_matches_namespace(&r.1, ns_part))
+                    .collect();
+                if !ns_rows.is_empty() {
+                    return Ok(ns_rows);
+                }
+            }
+        } else {
+            let like_arg = escape_sqlite_like(trimmed);
+            let dot_suffix = format!(".{}", trimmed);
+            let colon_suffix = format!("::{}", trimmed);
+            let mut sfx_stmt = kg_conn.prepare(
+                "SELECT id, relative_path, label, category, COALESCE(start_line, 1), COALESCE(signature, label)
+                 FROM kg_nodes
+                 WHERE relative_path != ''
+                   AND category NOT IN ('FILE', 'DIRECTORY', 'REPOSITORY')
+                   AND id NOT LIKE 'ext:%'
+                   AND id NOT LIKE 'unresolved:%'
+                   AND (label LIKE '%.' || ?1 ESCAPE '\\' OR label LIKE '%::' || ?1 ESCAPE '\\')
+                 ORDER BY relative_path ASC, start_line ASC",
+            )?;
+            let sfx_rows: Vec<EntityLookupRow> = sfx_stmt
+                .query_map(params![like_arg], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, usize>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })?
+                .flatten()
+                .filter(|r| r.2.ends_with(&dot_suffix) || r.2.ends_with(&colon_suffix))
+                .collect();
+            return check_qualified_name_ambiguity(trimmed, sfx_rows);
+        }
+    }
+    Ok(Vec::new())
 }
 
 #[cfg(test)]

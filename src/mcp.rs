@@ -161,6 +161,51 @@ pub fn validate_workspace_path(root: &Path, user_path: &str) -> Result<PathBuf> 
     }
 }
 
+/// Validates a mixed file-or-symbol target when it represents or traverses a filesystem path,
+/// allowing dotted/module-qualified symbols (e.g. `coerce.string`, `Command.Method`) without
+/// triggering false filesystem validation failures while still blocking path traversal.
+fn validate_target_path_if_file_like(root: &Path, target: &str) -> Result<()> {
+    if target.contains('\0') {
+        bail!("Path validation error: target contains null byte");
+    }
+    let path_part = target.split_once("::").map(|(f, _)| f).unwrap_or(target);
+    let has_known_ext = path_part
+        .rsplit('.')
+        .next()
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "rs" | "py"
+                    | "ts"
+                    | "tsx"
+                    | "js"
+                    | "jsx"
+                    | "mjs"
+                    | "cjs"
+                    | "go"
+                    | "cs"
+                    | "java"
+                    | "json"
+                    | "toml"
+                    | "yaml"
+                    | "yml"
+                    | "md"
+                    | "txt"
+            )
+        })
+        .unwrap_or(false);
+    let is_file_like = path_part.contains('/')
+        || path_part.contains('\\')
+        || path_part.contains("..")
+        || std::path::Path::new(path_part).is_absolute()
+        || root.join(path_part).exists()
+        || has_known_ext;
+    if is_file_like {
+        validate_workspace_path(root, path_part)?;
+    }
+    Ok(())
+}
+
 pub fn json_result(v: Value) -> Value {
     let text = if let Some(s) = v.as_str() {
         s.to_string()
@@ -1205,9 +1250,7 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             if target.is_empty() {
                 bail!("Target symbol or file must not be empty");
             }
-            if target.contains('/') || target.contains('\\') || target.contains('.') {
-                validate_workspace_path(&root, target)?;
-            }
+            validate_target_path_if_file_like(&root, target)?;
             let depth = args["depth"].as_u64().unwrap_or(2).clamp(1, 3) as usize;
             let entity_limit = args["max_entities"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
             let byte_limit = args["max_bytes"]
@@ -1268,22 +1311,55 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             let resolved_language = derive_target_language(cone.target_file.as_deref());
             let excerpt_lang = resolved_language.unwrap_or("unknown");
             let symbol_lookup = target.rsplit("::").next().unwrap_or(target);
+            let dot_member_lookup = target.rsplit('.').next().unwrap_or(target);
             let mut code_excerpt = None;
             let mut line_range = None;
             let mut completeness = "NOT_AVAILABLE";
             if let Some(ref tf) = cone.target_file {
-                if let Ok(mut s) = conn.prepare("SELECT entity_id, start_line, end_line, signature FROM entity_versions WHERE (name=?1 OR name=?2 OR path=?1) AND path=?3 AND invalidated_at_revision IS NULL LIMIT 1") {
-                    if let Ok(row) = s.query_row(rusqlite::params![target, symbol_lookup, tf], |r| Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, usize>(2)?, r.get::<_, String>(3)?))) {
-                        let (ent_id, start_line, end_line, sig) = row;
+                let ev_hit = conn
+                    .prepare("SELECT entity_id, start_line, end_line, signature FROM entity_versions WHERE (name=?1 OR name=?2 OR name=?3 OR name LIKE '%.' || ?2 OR path=?1) AND path=?4 AND invalidated_at_revision IS NULL LIMIT 1")
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_row(rusqlite::params![target, symbol_lookup, dot_member_lookup, tf], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, usize>(1)?, r.get::<_, usize>(2)?, r.get::<_, String>(3)?))
+                        })
+                        .ok()
+                    });
+                if let Some((ent_id, start_line, end_line, sig)) = ev_hit {
+                    line_range = Some(vec![start_line, end_line]);
+                    if let Ok(file_content) = std::fs::read_to_string(root.join(tf)) {
+                        let lines: Vec<&str> = file_content.lines().collect();
+                        let members =
+                            crate::storage::get_entity_members(&conn, &ent_id).unwrap_or_default();
+                        let (excerpt_str, comp_str) = crate::analyzer::generate_bounded_excerpt(
+                            &lines,
+                            start_line,
+                            end_line,
+                            &members,
+                            excerpt_lang,
+                        );
+                        code_excerpt = Some(format!(
+                            "{}{}\n{}",
+                            signature_comment_prefix(excerpt_lang),
+                            sig,
+                            excerpt_str
+                        ));
+                        completeness = comp_str;
+                    }
+                } else if let Ok(kg_conn) = crate::knowledge_graph::open_graph_db(&root) {
+                    if let Ok(Some((start_line, end_line, sig))) = kg_conn.query_row(
+                        "SELECT start_line, end_line, COALESCE(signature, label) FROM kg_nodes WHERE relative_path = ?1 AND (label = ?2 OR label = ?3 OR label = ?4 OR label LIKE '%.' || ?3) AND category != 'FILE' LIMIT 1",
+                        rusqlite::params![tf, target, symbol_lookup, dot_member_lookup],
+                        |r| Ok((r.get::<_, Option<usize>>(0)?.unwrap_or(1), r.get::<_, Option<usize>>(1)?.unwrap_or(1), r.get::<_, String>(2)?)),
+                    ).map(Some).or_else(|_| Ok::<_, rusqlite::Error>(None)) {
                         line_range = Some(vec![start_line, end_line]);
                         if let Ok(file_content) = std::fs::read_to_string(root.join(tf)) {
                             let lines: Vec<&str> = file_content.lines().collect();
-                            let members = crate::storage::get_entity_members(&conn, &ent_id).unwrap_or_default();
                             let (excerpt_str, comp_str) = crate::analyzer::generate_bounded_excerpt(
                                 &lines,
                                 start_line,
                                 end_line,
-                                &members,
+                                &[],
                                 excerpt_lang,
                             );
                             code_excerpt = Some(format!(
@@ -1437,9 +1513,7 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             if target.is_empty() {
                 bail!("Target symbol or file must not be empty");
             }
-            if target.contains('/') || target.contains('\\') || target.contains('.') {
-                validate_workspace_path(&root, target)?;
-            }
+            validate_target_path_if_file_like(&root, target)?;
             crate::analyzer::ensure_fresh(&root)?;
             let expl = crate::archaeology::explain_why(&root, target)?;
             Ok(serde_json::to_value(expl)?)
@@ -1453,9 +1527,7 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             if target.is_empty() {
                 bail!("Target symbol or file must not be empty");
             }
-            if target.contains('/') || target.contains('\\') || target.contains('.') {
-                validate_workspace_path(&root, target)?;
-            }
+            validate_target_path_if_file_like(&root, target)?;
             crate::analyzer::ensure_fresh(&root)?;
             Ok(impact(&root, target)?)
         }
@@ -1878,9 +1950,7 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
             if target.is_empty() {
                 bail!("Target file or symbol must not be empty");
             }
-            if target.contains('/') || target.contains('\\') || target.contains('.') {
-                validate_workspace_path(&root, target)?;
-            }
+            validate_target_path_if_file_like(&root, target)?;
             let depth = args["depth"].as_u64().unwrap_or(2).clamp(1, 5) as usize;
             let status = crate::knowledge_graph::sync_knowledge_graph(&root, false)?;
             let conn = crate::knowledge_graph::open_graph_db(&root)?;

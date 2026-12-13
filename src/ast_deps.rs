@@ -1905,6 +1905,57 @@ fn is_valid_py_constant_name(name: &str, has_type_annotation: bool) -> bool {
     false
 }
 
+fn is_pascal_case_ident(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        && name.bytes().any(|b| b.is_ascii_lowercase())
+}
+
+fn is_py_const_ident_or_expr(node: Node, src: &[u8], depth: usize) -> bool {
+    match node.kind() {
+        "identifier" => is_upper_snake_case_const(&node_text(node, src)),
+        _ => is_py_constant_expr(node, src, depth + 1),
+    }
+}
+
+fn is_py_const_constructor_call(node: Node, src: &[u8], depth: usize) -> bool {
+    let Some(func) = node.child_by_field_name("function") else {
+        return false;
+    };
+    let callee_ok = match func.kind() {
+        "identifier" => is_pascal_case_ident(&node_text(func, src)),
+        "attribute" => func
+            .child_by_field_name("attribute")
+            .is_some_and(|a| is_pascal_case_ident(&node_text(a, src))),
+        _ => false,
+    };
+    if !callee_ok {
+        return false;
+    }
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return false;
+    };
+    let mut w = args.walk();
+    args.named_children(&mut w)
+        .filter(|c| c.kind() != "comment")
+        .all(|ch| match ch.kind() {
+            "keyword_argument" => ch
+                .child_by_field_name("value")
+                .is_some_and(|v| is_py_const_ident_or_expr(v, src, depth + 1)),
+            _ => is_py_const_ident_or_expr(ch, src, depth + 1),
+        })
+}
+
+fn expr_contains_call_or_class_dict(node: Node) -> bool {
+    if matches!(node.kind(), "call" | "dictionary") {
+        return true;
+    }
+    let mut w = node.walk();
+    node.named_children(&mut w)
+        .any(expr_contains_call_or_class_dict)
+}
+
 fn is_py_constant_expr(node: Node, src: &[u8], depth: usize) -> bool {
     if depth > 16 {
         return false;
@@ -1931,19 +1982,15 @@ fn is_py_constant_expr(node: Node, src: &[u8], depth: usize) -> bool {
                 .filter(|c| c.kind() != "comment")
                 .collect();
             !children.is_empty()
-                && children.into_iter().all(|ch| match ch.kind() {
-                    "identifier" => is_upper_snake_case_const(&node_text(ch, src)),
-                    _ => is_py_constant_expr(ch, src, depth + 1),
-                })
+                && children
+                    .into_iter()
+                    .all(|ch| is_py_const_ident_or_expr(ch, src, depth))
         }
         "list" | "tuple" | "set" => {
             let mut w = node.walk();
             node.named_children(&mut w)
                 .filter(|c| c.kind() != "comment")
-                .all(|ch| match ch.kind() {
-                    "identifier" => is_upper_snake_case_const(&node_text(ch, src)),
-                    _ => is_py_constant_expr(ch, src, depth + 1),
-                })
+                .all(|ch| is_py_const_ident_or_expr(ch, src, depth))
         }
         "dictionary" => {
             let mut w = node.walk();
@@ -1957,11 +2004,15 @@ fn is_py_constant_expr(node: Node, src: &[u8], depth: usize) -> bool {
                         && ch
                             .child_by_field_name("value")
                             .is_some_and(|v| match v.kind() {
-                                "identifier" => is_upper_snake_case_const(&node_text(v, src)),
+                                "identifier" => {
+                                    let txt = node_text(v, src);
+                                    is_upper_snake_case_const(&txt) || is_pascal_case_ident(&txt)
+                                }
                                 _ => is_py_constant_expr(v, src, depth + 1),
                             })
                 })
         }
+        "call" => is_py_const_constructor_call(node, src, depth),
         _ => false,
     }
 }
@@ -2011,12 +2062,13 @@ fn collect_py_constant_targets_in_stmt(
             if !terminal_ok {
                 return Vec::new();
             }
+            let strict_upper = expr_contains_call_or_class_dict(right);
             let sig = normalize_signature(&node_text(stmt, src));
             let line = stmt.start_position().row + 1;
             let end_line = stmt.end_position().row + 1;
             let mut names = Vec::new();
             for (left_node, left_has_type) in lhs_nodes {
-                collect_lhs_ident_names(left_node, left_has_type, src, &mut names);
+                collect_lhs_ident_names(left_node, left_has_type && !strict_upper, src, &mut names);
             }
             return names
                 .into_iter()

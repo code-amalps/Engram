@@ -703,6 +703,7 @@ pub fn compute_impact_cone_with_budget(
                 "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
                  FROM relationships
                  WHERE (source_id = ?1 OR (source_id >= ?2 AND source_id < ?3) OR path = ?1)
+                   AND kind != 'DECLARES_MODULE'
                    AND invalidated_at_revision IS NULL",
             )?;
 
@@ -1000,6 +1001,7 @@ pub fn compute_impact_cone_with_budget(
                         OR target = ?9
                         OR target = ?10
                         OR (?11 != '' AND (kind = 'CALLS' OR (kind = 'REFERENCES' AND evidence = 'PYTHON_CONSTANT_REFERENCE')) AND target = ?11))
+                   AND kind != 'DECLARES_MODULE'
                    AND invalidated_at_revision IS NULL",
             )?;
 

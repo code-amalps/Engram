@@ -1922,6 +1922,15 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         rev,
     );
 
+    if matches!(lang, "rust" | "typescript" | "javascript" | "csharp") {
+        let manifests = crate::ast_deps::load_workspace_manifest_info(root);
+        for r in &mut rels {
+            if r.is_external && manifests.owns_specifier(&r.target, lang) {
+                r.is_external = false;
+            }
+        }
+    }
+
     // If syntax errors occurred, run fallback extraction to catch symbols swallowed by error recovery
     if has_error {
         let mut fallback = Vec::new();

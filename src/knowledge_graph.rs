@@ -882,7 +882,8 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
     let ignore_fp = compute_ignore_fingerprint(&root);
     let manifest_fp = compute_manifest_fingerprint(&root);
     let governance_fp = compute_governance_fingerprint(&root);
-    let rust_crate_name = load_rust_crate_name(&root);
+    let _ = load_rust_crate_name(&root);
+    let manifest_info = crate::ast_deps::load_workspace_manifest_info(&root);
 
     let mut meta_map: BTreeMap<String, String> = BTreeMap::new();
     {
@@ -1684,6 +1685,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
     // Build all_module_declaring_files & global reexport map across ALL current files
     let mut module_to_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut reexport_map: BTreeMap<String, Vec<(Option<String>, String)>> = BTreeMap::new();
+    let mut ns_reexport_map: BTreeMap<(String, String), String> = BTreeMap::new();
 
     for (rel_path, (_, rels)) in &surviving_extractions {
         if !tier1_changed_paths.contains(rel_path) {
@@ -1698,12 +1700,26 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         .entry(rel_path.clone())
                         .or_default()
                         .push((None, r.target.clone()));
+                } else if r.evidence == "TREE_SITTER_REEXPORT_STAR" {
+                    let f = r.target.strip_suffix("::*").unwrap_or(&r.target);
+                    reexport_map
+                        .entry(rel_path.clone())
+                        .or_default()
+                        .push((None, f.to_string()));
                 } else if r.evidence == "TREE_SITTER_REEXPORT_SYMBOL" {
                     if let Some((f, s)) = r.target.split_once("::") {
                         reexport_map
                             .entry(rel_path.clone())
                             .or_default()
                             .push((Some(s.to_string()), f.to_string()));
+                    }
+                } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE" {
+                    if let Some((f, ns)) = r.target.split_once("::") {
+                        ns_reexport_map.insert((rel_path.clone(), ns.to_string()), f.to_string());
+                        reexport_map
+                            .entry(rel_path.clone())
+                            .or_default()
+                            .push((Some(ns.to_string()), f.to_string()));
                     }
                 }
             }
@@ -1721,12 +1737,26 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     .entry(item.rel_path.clone())
                     .or_default()
                     .push((None, r.target.clone()));
+            } else if r.evidence == "TREE_SITTER_REEXPORT_STAR" {
+                let f = r.target.strip_suffix("::*").unwrap_or(&r.target);
+                reexport_map
+                    .entry(item.rel_path.clone())
+                    .or_default()
+                    .push((None, f.to_string()));
             } else if r.evidence == "TREE_SITTER_REEXPORT_SYMBOL" {
                 if let Some((f, s)) = r.target.split_once("::") {
                     reexport_map
                         .entry(item.rel_path.clone())
                         .or_default()
                         .push((Some(s.to_string()), f.to_string()));
+                }
+            } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE" {
+                if let Some((f, ns)) = r.target.split_once("::") {
+                    ns_reexport_map.insert((item.rel_path.clone(), ns.to_string()), f.to_string());
+                    reexport_map
+                        .entry(item.rel_path.clone())
+                        .or_default()
+                        .push((Some(ns.to_string()), f.to_string()));
                 }
             }
         }
@@ -1870,17 +1900,58 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         if current_files.contains_key(&norm) {
             return Some(ResolutionMatch::Unique(norm));
         }
-        // Check stripped crate name (`use my_crate::foo::Bar`)
-        if let Some(ref crate_nm) = rust_crate_name {
+        // Check workspace Rust crates (`use clap_builder::Arg` or root `use my_crate::foo::Bar`)
+        for (crate_nm, crate_dir) in &manifest_info.rust_crate_dirs {
+            let dir_pfx = if crate_dir.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", crate_dir.trim_end_matches('/'))
+            };
+            if norm == *crate_nm {
+                for cand in [
+                    format!("{dir_pfx}src/lib.rs"),
+                    format!("{dir_pfx}src/main.rs"),
+                ] {
+                    if current_files.contains_key(&cand) {
+                        return Some(ResolutionMatch::Unique(cand));
+                    }
+                }
+            }
             let prefix = format!("{crate_nm}::");
             if let Some(rest) = norm.strip_prefix(&prefix) {
                 let segs: Vec<&str> = rest.split("::").collect();
                 for len in (1..=segs.len()).rev() {
                     let sub = segs[..len].join("/");
-                    for cand in [format!("src/{sub}.rs"), format!("src/{sub}/mod.rs")] {
+                    for cand in [
+                        format!("{dir_pfx}src/{sub}.rs"),
+                        format!("{dir_pfx}src/{sub}/mod.rs"),
+                    ] {
                         if current_files.contains_key(&cand) {
                             return Some(ResolutionMatch::Unique(cand));
                         }
+                    }
+                }
+                for cand in [
+                    format!("{dir_pfx}src/lib.rs"),
+                    format!("{dir_pfx}src/main.rs"),
+                ] {
+                    if current_files.contains_key(&cand) {
+                        return Some(ResolutionMatch::Unique(cand));
+                    }
+                }
+            }
+        }
+        // Check workspace JS/TS package entries (`require("express")`, `import ... from "zod"`)
+        for (pkg_nm, entry_opt) in &manifest_info.js_package_entries {
+            if norm == *pkg_nm {
+                if let Some(ent) = entry_opt {
+                    if current_files.contains_key(ent) {
+                        return Some(ResolutionMatch::Unique(ent.clone()));
+                    }
+                }
+                for fallback_ent in ["lib/express.js", "index.js", "src/index.ts", "src/index.js"] {
+                    if current_files.contains_key(fallback_ent) {
+                        return Some(ResolutionMatch::Unique(fallback_ent.to_string()));
                     }
                 }
             }
@@ -1936,6 +2007,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         let mut imported_files: BTreeSet<String> = BTreeSet::new();
         let mut imported_modules: BTreeSet<String> = BTreeSet::new();
         let mut explicit_sym_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut local_ns_aliases: BTreeMap<String, String> = BTreeMap::new();
 
         for r in &info.rels {
             match r.kind.as_str() {
@@ -1949,16 +2021,47 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                 imported_files.insert(mf.clone());
                             }
                         }
+                    } else if lang_str == "csharp" {
+                        let pfx = format!("{}.", r.target.trim());
+                        for (mod_k, mfiles) in &module_to_files {
+                            if mod_k.starts_with(&pfx) {
+                                imported_modules.insert(mod_k.clone());
+                                for mf in mfiles {
+                                    imported_files.insert(mf.clone());
+                                }
+                            }
+                        }
                     }
                 }
                 "IMPORTS_SYMBOL" => {
-                    if let Some((f_or_mod, sym)) = r.target.split_once("::") {
+                    if r.evidence == "TREE_SITTER_NAMESPACE_IMPORT" {
+                        if let Some((f_or_mod, rest)) = r.target.split_once("::") {
+                            if let Some(alias) = rest.strip_prefix("* AS ") {
+                                if let Some(ResolutionMatch::Unique(wf)) =
+                                    resolve_workspace_file(f_or_mod)
+                                {
+                                    imported_files.insert(wf.clone());
+                                    local_ns_aliases.insert(alias.trim().to_string(), wf);
+                                }
+                            }
+                        }
+                    } else if let Some((f_or_mod, sym)) = r.target.split_once("::") {
                         let resolved_file = match resolve_workspace_file(f_or_mod) {
                             Some(ResolutionMatch::Unique(wf)) => Some(wf),
                             _ => None,
                         };
                         if let Some(rf) = resolved_file {
                             imported_files.insert(rf.clone());
+                            if let Some(ns_tgt) =
+                                ns_reexport_map.get(&(rf.clone(), sym.to_string()))
+                            {
+                                if let Some(ResolutionMatch::Unique(nsf)) =
+                                    resolve_workspace_file(ns_tgt)
+                                {
+                                    imported_files.insert(nsf.clone());
+                                    local_ns_aliases.insert(sym.to_string(), nsf);
+                                }
+                            }
                             explicit_sym_imports
                                 .entry(sym.to_string())
                                 .or_default()
@@ -1970,18 +2073,16 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                             if let Some((_, tail)) = r.target.rsplit_once("::") {
                                 explicit_sym_imports.entry(tail.to_string()).or_default();
                             }
-                        } else if let Some(ref crate_nm) = rust_crate_name {
-                            if r.target.starts_with(&format!("{crate_nm}::")) {
-                                if let Some(ResolutionMatch::Unique(wf)) =
-                                    resolve_workspace_file(&r.target)
-                                {
-                                    imported_files.insert(wf.clone());
-                                    if let Some((_, tail)) = r.target.rsplit_once("::") {
-                                        explicit_sym_imports
-                                            .entry(tail.to_string())
-                                            .or_default()
-                                            .insert(wf);
-                                    }
+                        } else if manifest_info.owns_specifier(&r.target, lang_str) {
+                            if let Some(ResolutionMatch::Unique(wf)) =
+                                resolve_workspace_file(&r.target)
+                            {
+                                imported_files.insert(wf.clone());
+                                if let Some((_, tail)) = r.target.rsplit_once("::") {
+                                    explicit_sym_imports
+                                        .entry(tail.to_string())
+                                        .or_default()
+                                        .insert(wf);
                                 }
                             }
                         }
@@ -2073,6 +2174,45 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         let follow_barrel_symbol = |start_file: &str, sym_name: &str| -> BTreeSet<String> {
             follow_python_or_barrel(start_file, sym_name).0
         };
+        let barrel_reachable_files: BTreeSet<String> = {
+            let mut visited_bf: BTreeSet<String> = BTreeSet::new();
+            let mut q: VecDeque<(String, usize)> = VecDeque::new();
+            for imp in &imported_files {
+                if visited_bf.insert(imp.clone()) {
+                    q.push_back((imp.clone(), 0));
+                }
+            }
+            while let Some((cur, d)) = q.pop_front() {
+                if d >= 4 {
+                    continue;
+                }
+                if let Some(reexps) = reexport_map.get(&cur) {
+                    for (opt_sym, next_raw) in reexps {
+                        if opt_sym.is_none() {
+                            if let Some(ResolutionMatch::Unique(nf)) =
+                                resolve_workspace_file(next_raw)
+                            {
+                                if visited_bf.insert(nf.clone()) {
+                                    q.push_back((nf, d + 1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            visited_bf
+        };
+        for (sym_k, src_set) in explicit_sym_imports.iter_mut() {
+            let mut extra = BTreeSet::new();
+            for sf in src_set.iter() {
+                for sid in follow_barrel_symbol(sf, sym_k) {
+                    if let Some(target_wf) = sym_id_to_file.get(&sid) {
+                        extra.insert(target_wf.clone());
+                    }
+                }
+            }
+            src_set.extend(extra);
+        }
         let mut used_py_calls = vec![false; info.python_scope.calls.len()];
         let mut used_py_refs = vec![false; info.python_scope.refs.len()];
         let mut direct_tested_symbols: BTreeMap<String, (String, usize)> = BTreeMap::new();
@@ -2220,8 +2360,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                 Some(target_clean.to_string()),
                             )
                         }
-                    } else if r.is_external
-                        || crate::ast_deps::is_known_external_package(&file_part, lang_str)
+                    } else if (r.is_external
+                        || crate::ast_deps::is_known_external_package(&file_part, lang_str))
+                        && !manifest_info.owns_specifier(&file_part, lang_str)
+                        && !manifest_info.owns_specifier(target_clean, lang_str)
                     {
                         let ext_id = format!("ext:pkg:{target_clean}");
                         insert_placeholder_node(
@@ -2314,6 +2456,30 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                     ResolutionStatus::Resolved,
                                     EvidenceClassification::DirectFact,
                                     0.96,
+                                    Some(target_clean.to_string()),
+                                )
+                            } else if manifest_info.owns_specifier(target_clean, lang_str) {
+                                let ws_mod_id = format!("mod:{lang_str}:{target_clean}");
+                                nodes_to_insert.entry(ws_mod_id.clone()).or_insert_with(|| {
+                                    GraphNode {
+                                        id: ws_mod_id.clone(),
+                                        category: NodeCategory::Module,
+                                        label: target_clean.to_string(),
+                                        relative_path: "".to_string(),
+                                        module_path: Some(target_clean.to_string()),
+                                        start_line: None,
+                                        end_line: None,
+                                        signature: None,
+                                        fingerprint: hash(ws_mod_id.as_bytes()),
+                                        metadata: serde_json::json!({ "language": lang_str, "workspace_owned": true }),
+                                    }
+                                });
+                                (
+                                    info.file_id.clone(),
+                                    ws_mod_id,
+                                    ResolutionStatus::Resolved,
+                                    EvidenceClassification::DirectFact,
+                                    0.94,
                                     Some(target_clean.to_string()),
                                 )
                             } else if r.is_external
@@ -2871,12 +3037,98 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                     }
                                 };
 
+                                // Syntactic-role narrowing when multiple workspace candidates share a symbol name
+                                let role_narrowed: Vec<SymEntry> = if filtered_cands.len() > 1 {
+                                    match edge_cat {
+                                        RelationCategory::Calls => {
+                                            if r.evidence == "AST_CALL_EXPRESSION"
+                                                && qual_opt.is_none()
+                                            {
+                                                let fn_only: Vec<SymEntry> = filtered_cands
+                                                    .iter()
+                                                    .filter(|c| {
+                                                        matches!(
+                                                            c.kind.to_ascii_uppercase().as_str(),
+                                                            "FUNCTION" | "CONSTANT"
+                                                        )
+                                                    })
+                                                    .cloned()
+                                                    .collect();
+                                                if !fn_only.is_empty() {
+                                                    fn_only
+                                                } else {
+                                                    filtered_cands.clone()
+                                                }
+                                            } else if r.evidence == "TS_MEMBER_CALL_EXPRESSION" {
+                                                let m_or_fn: Vec<SymEntry> = filtered_cands
+                                                    .iter()
+                                                    .filter(|c| {
+                                                        matches!(
+                                                            c.kind.to_ascii_uppercase().as_str(),
+                                                            "METHOD" | "FUNCTION"
+                                                        )
+                                                    })
+                                                    .cloned()
+                                                    .collect();
+                                                if !m_or_fn.is_empty() {
+                                                    m_or_fn
+                                                } else {
+                                                    filtered_cands.clone()
+                                                }
+                                            } else {
+                                                filtered_cands.clone()
+                                            }
+                                        }
+                                        RelationCategory::References
+                                        | RelationCategory::Implements
+                                        | RelationCategory::Inherits
+                                        | RelationCategory::Extends => {
+                                            let type_only: Vec<SymEntry> = filtered_cands
+                                                .iter()
+                                                .filter(|c| {
+                                                    matches!(
+                                                        c.kind.to_ascii_uppercase().as_str(),
+                                                        "CLASS"
+                                                            | "STRUCT"
+                                                            | "INTERFACE"
+                                                            | "TRAIT"
+                                                            | "TYPE"
+                                                            | "TYPE_ALIAS"
+                                                            | "ENUM"
+                                                            | "RECORD"
+                                                    )
+                                                })
+                                                .cloned()
+                                                .collect();
+                                            if !type_only.is_empty() {
+                                                type_only
+                                            } else {
+                                                filtered_cands.clone()
+                                            }
+                                        }
+                                        _ => filtered_cands.clone(),
+                                    }
+                                } else {
+                                    filtered_cands.clone()
+                                };
+
                                 // Step 1: check same-file match (with optional qualifier class scope)
-                                let same_file: Vec<SymEntry> = filtered_cands
-                                    .iter()
-                                    .filter(|c| c.rel_path == info.rel_path)
-                                    .cloned()
-                                    .collect();
+                                let same_file: Vec<SymEntry> = {
+                                    let sf_role: Vec<SymEntry> = role_narrowed
+                                        .iter()
+                                        .filter(|c| c.rel_path == info.rel_path)
+                                        .cloned()
+                                        .collect();
+                                    if !sf_role.is_empty() {
+                                        sf_role
+                                    } else {
+                                        filtered_cands
+                                            .iter()
+                                            .filter(|c| c.rel_path == info.rel_path)
+                                            .cloned()
+                                            .collect()
+                                    }
+                                };
 
                                 let pick_result: (
                                     Option<SymEntry>,
@@ -2893,99 +3145,159 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                         0.98,
                                     )
                                 } else {
-                                    // Step 2: check explicit symbol imports or imported files / namespaces
-                                    let imported_scope: Vec<SymEntry> = filtered_cands
+                                    // Step 2: check explicit symbol imports -> directly imported files -> transitive barrels
+                                    let explicit_scope: Vec<SymEntry> = explicit_sym_imports
+                                        .get(&bare_name)
+                                        .filter(|paths| !paths.is_empty())
+                                        .map(|paths| {
+                                            role_narrowed
+                                                .iter()
+                                                .filter(|c| paths.contains(&c.rel_path))
+                                                .cloned()
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let direct_imported_scope: Vec<SymEntry> = role_narrowed
                                         .iter()
                                         .filter(|c| imported_files.contains(&c.rel_path))
                                         .cloned()
                                         .collect();
+                                    let barrel_scope: Vec<SymEntry> = role_narrowed
+                                        .iter()
+                                        .filter(|c| barrel_reachable_files.contains(&c.rel_path))
+                                        .cloned()
+                                        .collect();
+                                    let imported_scope: Vec<SymEntry> =
+                                        if !explicit_scope.is_empty() {
+                                            explicit_scope
+                                        } else if !direct_imported_scope.is_empty() {
+                                            direct_imported_scope
+                                        } else {
+                                            barrel_scope
+                                        };
 
                                     let qualified_scope: Vec<SymEntry> = if let Some(ref qual) =
                                         qual_opt
                                     {
-                                        let full_dotted = format!("{qual}.{bare_name}");
-                                        let direct_label_matches: Vec<SymEntry> = filtered_cands
-                                            .iter()
-                                            .filter(|c| {
-                                                (imported_files.contains(&c.rel_path)
-                                                    || c.rel_path == info.rel_path)
-                                                    && (c.label == target_clean
-                                                        || c.label == full_dotted)
-                                            })
-                                            .cloned()
-                                            .collect();
-                                        let dir_prefix = format!("{}/", qual.trim_end_matches('/'));
-                                        let mod_direct_matches: Vec<SymEntry> =
-                                            if !direct_label_matches.is_empty() {
-                                                direct_label_matches
-                                            } else if let Some(ResolutionMatch::Unique(wf)) =
-                                                resolve_workspace_file(qual)
-                                            {
-                                                filtered_cands
-                                                    .iter()
-                                                    .filter(|c| c.rel_path == wf)
-                                                    .cloned()
-                                                    .collect()
-                                            } else if qual.contains('/') {
-                                                filtered_cands
-                                                    .iter()
-                                                    .filter(|c| {
-                                                        c.rel_path.starts_with(&dir_prefix)
-                                                            && (imported_files
-                                                                .contains(&c.rel_path)
-                                                                || c.rel_path == info.rel_path)
-                                                    })
-                                                    .cloned()
-                                                    .collect()
-                                            } else {
-                                                Vec::new()
-                                            };
-                                        if !mod_direct_matches.is_empty() {
-                                            mod_direct_matches
+                                        let mut ns_hits: Vec<SymEntry> = Vec::new();
+                                        if let Some(ns_file) = local_ns_aliases.get(qual) {
+                                            for sid in follow_barrel_symbol(ns_file, &bare_name) {
+                                                if let Some(found) =
+                                                    role_narrowed.iter().find(|c| c.id == sid)
+                                                {
+                                                    ns_hits.push(found.clone());
+                                                }
+                                            }
                                         } else {
-                                            let q_bare = extract_qualifier_and_bare(qual).1;
-                                            // Match symbol inside class/struct named `q_bare`, or in file whose stem matches `q_bare`
-                                            let type_matches: Vec<SymEntry> = filtered_cands
+                                            for imp in &imported_files {
+                                                if let Some(reexp_f) = ns_reexport_map
+                                                    .get(&(imp.clone(), qual.clone()))
+                                                {
+                                                    if let Some(ResolutionMatch::Unique(wf)) =
+                                                        resolve_workspace_file(reexp_f)
+                                                    {
+                                                        for c in &role_narrowed {
+                                                            if c.rel_path == wf {
+                                                                ns_hits.push(c.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if !ns_hits.is_empty() {
+                                            ns_hits
+                                        } else {
+                                            let full_dotted = format!("{qual}.{bare_name}");
+                                            let direct_label_matches: Vec<SymEntry> = role_narrowed
                                                 .iter()
                                                 .filter(|c| {
-                                                    imported_files.contains(&c.rel_path)
-                                                        || c.rel_path == info.rel_path
-                                                })
-                                                .filter(|c| {
-                                                    file_symbols_map
-                                                        .get(&c.rel_path)
-                                                        .map(|f_syms| {
-                                                            f_syms.iter().any(|p| {
-                                                                p.label == q_bare
-                                                                    && matches!(
-                                                                        p.kind
-                                                                            .to_ascii_uppercase()
-                                                                            .as_str(),
-                                                                        "CLASS"
-                                                                            | "STRUCT"
-                                                                            | "INTERFACE"
-                                                                            | "TRAIT"
-                                                                            | "MODULE"
-                                                                    )
-                                                                    && c.line >= p.line
-                                                                    && c.end_line <= p.end_line
-                                                            })
-                                                        })
-                                                        .unwrap_or(false)
-                                                        || strip_ext(
-                                                            Path::new(&c.rel_path)
-                                                                .file_name()
-                                                                .and_then(|s| s.to_str())
-                                                                .unwrap_or(""),
-                                                        )
-                                                        .eq_ignore_ascii_case(&q_bare)
+                                                    (imported_files.contains(&c.rel_path)
+                                                        || barrel_reachable_files
+                                                            .contains(&c.rel_path)
+                                                        || c.rel_path == info.rel_path)
+                                                        && (c.label == target_clean
+                                                            || c.label == full_dotted)
                                                 })
                                                 .cloned()
                                                 .collect();
-                                            if !type_matches.is_empty() {
-                                                type_matches
+                                            let dir_prefix =
+                                                format!("{}/", qual.trim_end_matches('/'));
+                                            let mod_direct_matches: Vec<SymEntry> =
+                                                if !direct_label_matches.is_empty() {
+                                                    direct_label_matches
+                                                } else if let Some(ResolutionMatch::Unique(wf)) =
+                                                    resolve_workspace_file(qual)
+                                                {
+                                                    role_narrowed
+                                                        .iter()
+                                                        .filter(|c| c.rel_path == wf)
+                                                        .cloned()
+                                                        .collect()
+                                                } else if qual.contains('/') {
+                                                    role_narrowed
+                                                        .iter()
+                                                        .filter(|c| {
+                                                            c.rel_path.starts_with(&dir_prefix)
+                                                                && (imported_files
+                                                                    .contains(&c.rel_path)
+                                                                    || c.rel_path == info.rel_path)
+                                                        })
+                                                        .cloned()
+                                                        .collect()
+                                                } else {
+                                                    Vec::new()
+                                                };
+                                            if !mod_direct_matches.is_empty() {
+                                                mod_direct_matches
                                             } else {
-                                                imported_scope.clone()
+                                                let q_bare = extract_qualifier_and_bare(qual).1;
+                                                // Match symbol inside class/struct named `q_bare`, or in file whose stem matches `q_bare`
+                                                let type_matches: Vec<SymEntry> = role_narrowed
+                                                    .iter()
+                                                    .filter(|c| {
+                                                        imported_files.contains(&c.rel_path)
+                                                            || barrel_reachable_files
+                                                                .contains(&c.rel_path)
+                                                            || c.rel_path == info.rel_path
+                                                    })
+                                                    .filter(|c| {
+                                                        file_symbols_map
+                                                            .get(&c.rel_path)
+                                                            .map(|f_syms| {
+                                                                f_syms.iter().any(|p| {
+                                                                    p.label == q_bare
+                                                                        && matches!(
+                                                                            p.kind
+                                                                                .to_ascii_uppercase(
+                                                                                )
+                                                                                .as_str(),
+                                                                            "CLASS"
+                                                                                | "STRUCT"
+                                                                                | "INTERFACE"
+                                                                                | "TRAIT"
+                                                                                | "MODULE"
+                                                                        )
+                                                                        && c.line >= p.line
+                                                                        && c.end_line <= p.end_line
+                                                                })
+                                                            })
+                                                            .unwrap_or(false)
+                                                            || strip_ext(
+                                                                Path::new(&c.rel_path)
+                                                                    .file_name()
+                                                                    .and_then(|s| s.to_str())
+                                                                    .unwrap_or(""),
+                                                            )
+                                                            .eq_ignore_ascii_case(&q_bare)
+                                                    })
+                                                    .cloned()
+                                                    .collect();
+                                                if !type_matches.is_empty() {
+                                                    type_matches
+                                                } else {
+                                                    imported_scope.clone()
+                                                }
                                             }
                                         }
                                     } else {
@@ -3028,29 +3340,92 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                             EvidenceClassification::DirectFact,
                                             0.95,
                                         )
-                                    } else if filtered_cands.len() == 1 && !r.is_external {
-                                        // Single unique workspace candidate across un-imported files
+                                    } else if role_narrowed.len() == 1 && !r.is_external {
+                                        // Single syntactic-role-consistent workspace candidate across files
                                         (
-                                            Some(filtered_cands[0].clone()),
+                                            Some(role_narrowed[0].clone()),
                                             1,
                                             ResolutionStatus::Resolved,
                                             EvidenceClassification::DerivedFact,
                                             0.78,
                                         )
-                                    } else if filtered_cands.len() > 1 && !r.is_external {
+                                    } else if r.evidence == "TS_MEMBER_CALL_EXPRESSION"
+                                        && qual_opt.is_none()
+                                        && imported_scope.is_empty()
+                                        && matches!(
+                                            bare_name.as_str(),
+                                            "map"
+                                                | "filter"
+                                                | "reduce"
+                                                | "forEach"
+                                                | "push"
+                                                | "pop"
+                                                | "slice"
+                                                | "splice"
+                                                | "concat"
+                                                | "join"
+                                                | "split"
+                                                | "trim"
+                                                | "replace"
+                                                | "match"
+                                                | "search"
+                                                | "startsWith"
+                                                | "endsWith"
+                                                | "includes"
+                                                | "indexOf"
+                                                | "find"
+                                                | "findIndex"
+                                                | "some"
+                                                | "every"
+                                                | "flat"
+                                                | "flatMap"
+                                                | "keys"
+                                                | "values"
+                                                | "entries"
+                                                | "get"
+                                                | "set"
+                                                | "has"
+                                                | "delete"
+                                                | "clear"
+                                                | "add"
+                                                | "toString"
+                                                | "valueOf"
+                                                | "then"
+                                                | "catch"
+                                                | "finally"
+                                                | "bind"
+                                                | "call"
+                                                | "apply"
+                                                | "sort"
+                                                | "reverse"
+                                                | "shift"
+                                                | "unshift"
+                                                | "freeze"
+                                                | "assign"
+                                        )
+                                    {
+                                        (
+                                            None,
+                                            0,
+                                            ResolutionStatus::External,
+                                            EvidenceClassification::DerivedFact,
+                                            0.85,
+                                        )
+                                    } else if role_narrowed.len() > 1 && !r.is_external {
                                         // Ambiguous across multiple workspace files — never pick candidates[0]!
                                         (
                                             None,
-                                            filtered_cands.len(),
+                                            role_narrowed.len(),
                                             ResolutionStatus::Ambiguous,
                                             EvidenceClassification::Inferred,
                                             0.40,
                                         )
-                                    } else if r.is_external
+                                    } else if (r.is_external
                                         || crate::ast_deps::is_known_external_package(
                                             target_clean,
                                             lang_str,
-                                        )
+                                        ))
+                                        && !manifest_info.owns_specifier(target_clean, lang_str)
                                     {
                                         (
                                             None,

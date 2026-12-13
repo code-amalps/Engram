@@ -287,12 +287,36 @@ pub fn classify_dependency(
     kind: &str,
     workspace_files: &HashSet<String>,
 ) -> DependencyClassification {
+    classify_dependency_with_ctx(node, rel_is_ext, kind, workspace_files, None, None)
+}
+
+fn classify_dependency_with_ctx(
+    node: &str,
+    rel_is_ext: bool,
+    kind: &str,
+    workspace_files: &HashSet<String>,
+    declared_modules: Option<&HashSet<String>>,
+    manifests: Option<&crate::ast_deps::WorkspaceManifestInfo>,
+) -> DependencyClassification {
     let clean = node.trim().replace('\\', "/");
     if clean.is_empty() {
         return DependencyClassification::Unresolved;
     }
 
     let file_part = clean.split("::").next().unwrap_or(&clean);
+
+    // 0. Workspace-owned packages, crates, or declared internal namespaces (e.g., C#, Cargo, npm)
+    if let Some(m) = manifests {
+        if m.owns_specifier(&clean, "") || m.owns_specifier(file_part, "") {
+            return DependencyClassification::Workspace;
+        }
+    }
+    if let Some(mods) = declared_modules {
+        let mod_prefix = format!("{file_part}.");
+        if mods.contains(file_part) || mods.iter().any(|dm| dm.starts_with(&mod_prefix)) {
+            return DependencyClassification::Workspace;
+        }
+    }
 
     // 1. Direct third-party or standard library specifiers on node or file_part
     if clean.starts_with('@')
@@ -470,6 +494,19 @@ pub fn compute_impact_cone_with_budget(
                 .push(r.1.replace('\\', "/"));
         }
     }
+    let mut declared_modules: HashSet<String> = HashSet::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT DISTINCT target FROM relationships WHERE kind = 'DECLARES_MODULE' AND invalidated_at_revision IS NULL",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                if !r.trim().is_empty() {
+                    declared_modules.insert(r.trim().to_string());
+                }
+            }
+        }
+    }
+    let workspace_manifests = crate::ast_deps::load_workspace_manifest_info(root);
 
     // 1. Locate Direct Target Entities in SQLite
     let mut direct_entities = Vec::new();
@@ -742,7 +779,14 @@ pub fn compute_impact_cone_with_budget(
                 } else if resolved_sym_file.is_some() {
                     DependencyClassification::Workspace
                 } else {
-                    classify_dependency(target_clean, rel_is_ext_int != 0, &kind, &workspace_files)
+                    classify_dependency_with_ctx(
+                        target_clean,
+                        rel_is_ext_int != 0,
+                        &kind,
+                        &workspace_files,
+                        Some(&declared_modules),
+                        Some(&workspace_manifests),
+                    )
                 };
                 let is_ext = classification == DependencyClassification::External;
                 let is_unresolved = classification == DependencyClassification::Unresolved;
@@ -1041,8 +1085,14 @@ pub fn compute_impact_cone_with_budget(
                 let source_clean = source_id.trim();
                 let source_file_part = source_clean.split("::").next().unwrap_or(source_clean);
 
-                let classification =
-                    classify_dependency(source_clean, rel_is_ext_int != 0, &kind, &workspace_files);
+                let classification = classify_dependency_with_ctx(
+                    source_clean,
+                    rel_is_ext_int != 0,
+                    &kind,
+                    &workspace_files,
+                    Some(&declared_modules),
+                    Some(&workspace_manifests),
+                );
                 let is_ext = classification == DependencyClassification::External;
                 let is_unresolved = classification == DependencyClassification::Unresolved;
 

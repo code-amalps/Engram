@@ -5,7 +5,7 @@
 **Development Branch:** `feature/phase2-stage5-remediation`  
 **Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `P4 — Graph Resolution & Repository Ownership` (P0–P3 verified)  
+**Current Phase:** `P5 — Retrieval & Context Quality + Performance` (P0–P4 verified)  
 **Last Verified Date:** `2026-12-13`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -24,8 +24,8 @@
 | **P1** | MCP & Symbol Lookup Reliability | `VERIFIED` | Unified `entity_versions` + `kg_nodes` lookup, dotted names, Go method suffix, Python constants |
 | **P2** | Test-Impact Correctness | `VERIFIED` | Wire `classify_test_impact` into `impact()`, test `Function`/`Method` ownership, Rust macro calls |
 | **P3** | Go, JavaScript & TypeScript Extraction | `VERIFIED` | Go body calls/selectors/pkg, JS CommonJS exports, TS member qualifiers, barrels, `export const` |
-| **P4** | Graph Resolution & Repository Ownership | `IN_PROGRESS` | `Cargo.toml`/`package.json`/C# ownership (`0` false externals), TS/Rust multi-candidate disambiguation |
-| **P5** | Retrieval & Context Quality | `NOT_STARTED` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
+| **P4** | Graph Resolution & Repository Ownership | `VERIFIED` | `Cargo.toml`/`package.json`/C# ownership (`0` false externals), TS/Rust multi-candidate disambiguation |
+| **P5** | Retrieval & Context Quality | `IN_PROGRESS` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
 | **P6** | Full Regression, Performance & Validation | `NOT_STARTED` | `cargo test`, `clippy`, `fmt`, release build, full 50+10 Stage C corpus re-eval vs frozen R10.5 |
 | **P7** | Documentation & README | `NOT_STARTED` | Update `README.md` and docs solely to verified capabilities, latency, and limits |
 | **P8** | Release Readiness & Git Integration | `NOT_STARTED` | Atomic commits, push branch, safe merge to `main`, verify tree & remote |
@@ -68,11 +68,12 @@
   - *Tests Required / Results (P3):* `r11_x_p3_language_extraction_test` (`3/3`), `ast_extraction_test` (`13/13`), `go_dependency_test` (`9/9`), `impact_test` (`24/24`), `r10_3_test_impact_and_python_constants_test` (`7/7`) — all `56/56` passed.
 
 ### Phase P4 — Graph Resolution & Repository Ownership
-- **`P4-01`** (`IN_PROGRESS` | P4): Disambiguate multi-candidate TS/Rust calls/refs via syntactic kind (`Calls -> FUNCTION/METHOD`, `Refs -> CLASS/INTERFACE/TYPE`) + explicit `IMPORTS`/barrel reachability while keeping genuinely ambiguous edges `Ambiguous`. (`RC-4`, `src/knowledge_graph.rs`)
-- **`P4-02`** (`IN_PROGRESS` | P4): Parse root `Cargo.toml` workspace crates & `package.json` `"name"` in `ast_deps.rs` / `knowledge_graph.rs` and fix C# internal namespace `is_external` (`clap_09`, `exp_09`, `TokenGate` -> target `0` false externals). (`RC-7`)
+- **`P4-01`** (`VERIFIED` | P4): Disambiguated multi-candidate TS/Rust calls/refs via syntactic role narrowing (`AST_CALL_EXPRESSION` vs `TS_MEMBER_CALL_EXPRESSION` vs `CLASS`/`TYPE`), explicit `IMPORTS_SYMBOL` / `ns_reexport_map` / transitive `barrel_reachable_files`, and separated unimported ES built-in methods while preserving true ambiguity. (`RC-4`, `src/knowledge_graph.rs`)
+- **`P4-02`** (`VERIFIED` | P4): Added `WorkspaceManifestInfo` parsing root & member `Cargo.toml`, `package.json` `"name"`/workspaces, and `.csproj` `<RootNamespace>` plus `DECLARES_MODULE` internal namespace ownership across `ast_deps.rs`, `analyzer.rs`, `impact.rs`, and `knowledge_graph.rs`. (`RC-7`)  
+  - *Tests Required / Results (P4):* `r11_x_p4_graph_ownership_test` (`3/3`), `r11_x_p3_language_extraction_test` (`3/3`), `impact_test` (`24/24`), `r10_3_test_impact_and_python_constants_test` (`7/7`) — all `37/37` passed.
 
 ### Phase P5 — Retrieval & Context Quality + Performance
-- **`P5-01`** (`NOT_STARTED` | P5): Profile TS analysis latency (`zod` `299.8s`), separate unresolved outgoing calls out of `impact_cone.caller_entities`, and bring `engram_get_context` ranking to bounded graph parity (`RC-9`, `src/compiler.rs`, `src/impact.rs`, `src/mcp.rs`).
+- **`P5-01`** (`IN_PROGRESS` | P5): Profile TS analysis latency (`zod` `299.8s`), separate unresolved outgoing calls out of `impact_cone.caller_entities`, and bring `engram_get_context` ranking to bounded graph parity (`RC-9`, `src/compiler.rs`, `src/impact.rs`, `src/mcp.rs`, `src/knowledge_graph.rs`).
 
 ### Phase P6 — Full Regression & Validation
 - **`P6-01`** (`NOT_STARTED` | P6): Run `cargo test`, `cargo fmt --check`, `cargo clippy --no-deps`, `cargo build --release`, synthetic parity, and fresh R11.2 validation across `50` primary + `10` TokenGate tasks against `r11_1_acceptance_criteria.json` (preserving R10.5/R11.0 evidence).

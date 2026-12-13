@@ -433,6 +433,274 @@ pub fn is_known_external_package(spec: &str, lang: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceManifestInfo {
+    /// Rust workspace crate name (hyphen normalized to `_`) -> relative dir (`""` for root)
+    pub rust_crate_dirs: std::collections::BTreeMap<String, String>,
+    /// JS/TS workspace package name -> optional relative main/entry file
+    pub js_package_entries: std::collections::BTreeMap<String, Option<String>>,
+    /// Internal C# root/project namespaces from `.csproj` files
+    pub csharp_namespaces: std::collections::BTreeSet<String>,
+}
+
+impl WorkspaceManifestInfo {
+    /// Returns true when `spec` refers to a package, crate, or namespace owned by this repository.
+    pub fn owns_specifier(&self, spec: &str, lang: &str) -> bool {
+        let clean = spec.trim().replace('\\', "/");
+        if clean.is_empty() {
+            return false;
+        }
+        let head = clean.split("::").next().unwrap_or(&clean);
+        match lang {
+            "rust" => self.rust_crate_dirs.contains_key(&head.replace('-', "_")),
+            "typescript" | "javascript" => self.js_package_matches(head),
+            "csharp" => self.csharp_ns_matches(head),
+            "" => {
+                self.rust_crate_dirs.contains_key(&head.replace('-', "_"))
+                    || self.js_package_matches(head)
+                    || self.csharp_ns_matches(head)
+            }
+            _ => false,
+        }
+    }
+
+    fn js_package_matches(&self, spec: &str) -> bool {
+        if self.js_package_entries.contains_key(spec) {
+            return true;
+        }
+        self.js_package_entries
+            .keys()
+            .any(|pkg| spec.starts_with(&format!("{pkg}/")))
+    }
+
+    fn csharp_ns_matches(&self, ns: &str) -> bool {
+        self.csharp_namespaces
+            .iter()
+            .any(|root| ns == root || ns.starts_with(&format!("{root}.")))
+    }
+}
+
+fn parse_cargo_package_name(text: &str) -> Option<String> {
+    let mut in_pkg = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or(raw).trim();
+        if line.starts_with('[') {
+            in_pkg = line == "[package]";
+            continue;
+        }
+        if in_pkg {
+            if let Some(rest) = line.strip_prefix("name") {
+                if let Some(val) = rest.trim().strip_prefix('=') {
+                    let clean = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if !clean.is_empty() {
+                        return Some(clean.replace('-', "_"));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_cargo_workspace_members(text: &str) -> Vec<String> {
+    let mut members = Vec::new();
+    let mut in_ws = false;
+    let mut collecting = false;
+    let mut buf = String::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or(raw).trim();
+        if line.starts_with('[') && !collecting {
+            in_ws = line == "[workspace]";
+            continue;
+        }
+        if !in_ws {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("members") {
+            if let Some(val) = rest.trim().strip_prefix('=') {
+                collecting = true;
+                buf.push_str(val.trim());
+            }
+        } else if collecting {
+            buf.push(' ');
+            buf.push_str(line);
+        }
+        if collecting && buf.contains(']') {
+            break;
+        }
+    }
+    for part in buf.split(&['[', ']', ','][..]) {
+        let m = part.trim().trim_matches(|c| c == '"' || c == '\'');
+        if !m.is_empty() {
+            members.push(m.replace('\\', "/"));
+        }
+    }
+    members
+}
+
+fn parse_package_json_manifest(
+    root: &Path,
+    rel_dir: &str,
+    info: &mut WorkspaceManifestInfo,
+    workspaces_out: &mut Vec<String>,
+) {
+    let pkg_path = if rel_dir.is_empty() {
+        root.join("package.json")
+    } else {
+        root.join(rel_dir).join("package.json")
+    };
+    let Ok(text) = std::fs::read_to_string(pkg_path) else {
+        return;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    if let Some(name) = val.get("name").and_then(|v| v.as_str()) {
+        let entry = val.get("main").and_then(|v| v.as_str()).map(|m| {
+            let clean = m.trim().trim_start_matches("./").replace('\\', "/");
+            if rel_dir.is_empty() {
+                clean
+            } else {
+                format!("{}/{}", rel_dir.trim_end_matches('/'), clean)
+            }
+        });
+        info.js_package_entries.insert(name.to_string(), entry);
+    }
+    if let Some(ws) = val.get("workspaces") {
+        let arr = ws
+            .as_array()
+            .or_else(|| ws.get("packages").and_then(|p| p.as_array()));
+        if let Some(items) = arr {
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    workspaces_out.push(s.replace('\\', "/"));
+                }
+            }
+        }
+    }
+}
+
+fn expand_dir_glob(root: &Path, pattern: &str) -> Vec<String> {
+    let pat = pattern.trim().trim_matches('/').replace('\\', "/");
+    if let Some(prefix) = pat.strip_suffix("/*") {
+        let dir = if prefix.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(prefix)
+        };
+        let mut out = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for ent in entries.flatten() {
+                if ent.path().is_dir() {
+                    if let Some(name) = ent.file_name().to_str() {
+                        let rel = if prefix.is_empty() {
+                            name.to_string()
+                        } else {
+                            format!("{prefix}/{name}")
+                        };
+                        out.push(rel);
+                    }
+                }
+            }
+        }
+        out
+    } else if !pat.contains('*') && !pat.is_empty() {
+        vec![pat]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Inspects `Cargo.toml`, `package.json`, and `.csproj` manifests under `root` to determine
+/// crates, npm/TS workspace packages, and internal C# project namespaces owned by this repository.
+pub fn load_workspace_manifest_info(root: &Path) -> WorkspaceManifestInfo {
+    let mut info = WorkspaceManifestInfo::default();
+
+    // 1. Rust Cargo.toml & workspace members
+    if let Ok(cargo_text) = std::fs::read_to_string(root.join("Cargo.toml")) {
+        if let Some(name) = parse_cargo_package_name(&cargo_text) {
+            info.rust_crate_dirs.insert(name, String::new());
+        }
+        for member in parse_cargo_workspace_members(&cargo_text) {
+            for rel_dir in expand_dir_glob(root, &member) {
+                if let Ok(sub_toml) =
+                    std::fs::read_to_string(root.join(&rel_dir).join("Cargo.toml"))
+                {
+                    if let Some(sub_name) = parse_cargo_package_name(&sub_toml) {
+                        info.rust_crate_dirs.insert(sub_name, rel_dir);
+                    }
+                }
+            }
+        }
+        // Also inspect top-level crates/ or sibling path deps
+        for sub_root in ["crates", "packages"] {
+            if root.join(sub_root).is_dir() {
+                for rel_dir in expand_dir_glob(root, &format!("{sub_root}/*")) {
+                    if let Ok(sub_toml) =
+                        std::fs::read_to_string(root.join(&rel_dir).join("Cargo.toml"))
+                    {
+                        if let Some(sub_name) = parse_cargo_package_name(&sub_toml) {
+                            info.rust_crate_dirs.entry(sub_name).or_insert(rel_dir);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Node/TypeScript package.json & workspaces
+    let mut js_workspaces = Vec::new();
+    parse_package_json_manifest(root, "", &mut info, &mut js_workspaces);
+    for ws in js_workspaces {
+        for rel_dir in expand_dir_glob(root, &ws) {
+            let mut nested = Vec::new();
+            parse_package_json_manifest(root, &rel_dir, &mut info, &mut nested);
+        }
+    }
+
+    // 3. C# .csproj RootNamespace / stem discovery (bounded walk depth <= 3)
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 3 {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if p.is_dir() {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if !matches!(
+                    name.as_str(),
+                    ".git" | ".engram" | "bin" | "obj" | "node_modules" | "target"
+                ) {
+                    stack.push((p, depth + 1));
+                }
+            } else if p.extension().and_then(|e| e.to_str()) == Some("csproj") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    info.csharp_namespaces.insert(stem.to_string());
+                }
+                if let Ok(xml) = std::fs::read_to_string(&p) {
+                    for line in xml.lines() {
+                        let t = line.trim();
+                        if let Some(rest) = t.strip_prefix("<RootNamespace>") {
+                            if let Some(ns) = rest.strip_suffix("</RootNamespace>") {
+                                let ns_t = ns.trim();
+                                if !ns_t.is_empty() {
+                                    info.csharp_namespaces.insert(ns_t.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    info
+}
+
 fn extract_simple_type_name(n: Node, src: &[u8]) -> Option<String> {
     match n.kind() {
         "identifier" | "type_identifier" | "predefined_type" => {

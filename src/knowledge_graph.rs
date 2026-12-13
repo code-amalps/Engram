@@ -2889,8 +2889,24 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                         .cloned()
                                         .collect();
 
-                                    let qualified_scope: Vec<SymEntry> =
-                                        if let Some(ref qual) = qual_opt {
+                                    let qualified_scope: Vec<SymEntry> = if let Some(ref qual) =
+                                        qual_opt
+                                    {
+                                        let mod_direct_matches: Vec<SymEntry> =
+                                            if let Some(ResolutionMatch::Unique(wf)) =
+                                                resolve_workspace_file(qual)
+                                            {
+                                                filtered_cands
+                                                    .iter()
+                                                    .filter(|c| c.rel_path == wf)
+                                                    .cloned()
+                                                    .collect()
+                                            } else {
+                                                Vec::new()
+                                            };
+                                        if !mod_direct_matches.is_empty() {
+                                            mod_direct_matches
+                                        } else {
                                             let q_bare = extract_qualifier_and_bare(qual).1;
                                             // Match symbol inside class/struct named `q_bare`, or in file whose stem matches `q_bare`
                                             let type_matches: Vec<SymEntry> = filtered_cands
@@ -2935,9 +2951,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                             } else {
                                                 imported_scope.clone()
                                             }
-                                        } else {
-                                            imported_scope.clone()
-                                        };
+                                        }
+                                    } else {
+                                        imported_scope.clone()
+                                    };
 
                                     if qualified_scope.len() == 1 {
                                         let conf = if explicit_sym_imports.contains_key(&bare_name)
@@ -3902,6 +3919,14 @@ pub struct ImpactReport {
     pub affected_files: Vec<String>,
     pub affected_symbols: Vec<String>,
     pub exercised_tests: Vec<String>,
+    #[serde(default)]
+    pub direct_tests: Vec<String>,
+    #[serde(default)]
+    pub indirect_tests: Vec<String>,
+    #[serde(default)]
+    pub shared_integration_tests: Vec<String>,
+    #[serde(default)]
+    pub weak_naming_tests: Vec<String>,
     pub governing_contracts: Vec<String>,
     pub findings: Vec<ImpactFinding>,
 }
@@ -4406,9 +4431,9 @@ impl KnowledgeGraphIndex {
     /// Evaluates change blast-radius impact: callers, dependents, tests exercising target, and contracts.
     pub fn impact(&self, target: &str, max_depth: usize) -> ImpactReport {
         let start_nodes = self.resolve_node_ids(target);
+        let test_report = self.classify_test_impact(target, max_depth);
         let mut affected_files = HashSet::new();
         let mut affected_symbols = HashSet::new();
-        let mut exercised_tests = HashSet::new();
         let mut governing_contracts = HashSet::new();
         let mut findings = Vec::new();
 
@@ -4431,9 +4456,6 @@ impl KnowledgeGraphIndex {
                     | NodeCategory::Type
                     | NodeCategory::Symbol => {
                         affected_symbols.insert(node.label.clone());
-                    }
-                    NodeCategory::Test => {
-                        exercised_tests.insert(node.relative_path.clone());
                     }
                     NodeCategory::Contract => {
                         governing_contracts.insert(node.label.clone());
@@ -4519,8 +4541,6 @@ impl KnowledgeGraphIndex {
         sorted_files.sort();
         let mut sorted_symbols: Vec<String> = affected_symbols.into_iter().collect();
         sorted_symbols.sort();
-        let mut sorted_tests: Vec<String> = exercised_tests.into_iter().collect();
-        sorted_tests.sort();
         let mut sorted_contracts: Vec<String> = governing_contracts.into_iter().collect();
         sorted_contracts.sort();
 
@@ -4528,7 +4548,11 @@ impl KnowledgeGraphIndex {
             target: target.to_string(),
             affected_files: sorted_files,
             affected_symbols: sorted_symbols,
-            exercised_tests: sorted_tests,
+            exercised_tests: test_report.direct_tests.clone(),
+            direct_tests: test_report.direct_tests,
+            indirect_tests: test_report.indirect_tests,
+            shared_integration_tests: test_report.shared_integration_tests,
+            weak_naming_tests: test_report.weak_naming_tests,
             governing_contracts: sorted_contracts,
             findings,
         }
@@ -4606,18 +4630,29 @@ impl KnowledgeGraphIndex {
                 let Some(src_node) = self.nodes_by_id.get(&e.source_id) else {
                     continue;
                 };
-                if e.category == RelationCategory::Imports
-                    && src_node.category == NodeCategory::Test
-                    && !curr_is_helper
-                {
-                    continue;
-                }
-
+                let src_role = if src_node.relative_path.is_empty() {
+                    crate::ast_deps::TestFileRole::Production
+                } else {
+                    crate::ast_deps::classify_test_role(&src_node.relative_path)
+                };
                 let src_is_helper = src_node
                     .metadata
                     .get("is_test_helper")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                    || matches!(
+                        src_role,
+                        crate::ast_deps::TestFileRole::SharedFixtureOrHelper
+                    );
+                let src_is_test_entity = !src_is_helper
+                    && (src_node.category == NodeCategory::Test
+                        || matches!(src_role, crate::ast_deps::TestFileRole::TestSuite));
+
+                if e.category == RelationCategory::Imports && src_is_test_entity && !curr_is_helper
+                {
+                    continue;
+                }
+
                 let next_shared = via_shared
                     || curr_is_helper
                     || src_is_helper
@@ -4643,7 +4678,7 @@ impl KnowledgeGraphIndex {
                 };
                 next_path.push(step_lbl);
 
-                if src_node.category == NodeCategory::Test {
+                if src_is_test_entity {
                     let tier = if is_naming {
                         TestImpactTier::WeakNamingHeuristic
                     } else if next_shared {

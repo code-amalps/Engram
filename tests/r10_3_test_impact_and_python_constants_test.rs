@@ -648,13 +648,23 @@ def test_issue():
             rep
         );
         assert!(
-            rep.exercised_tests
+            rep.indirect_tests
                 .contains(&"tests/test_auth.py".to_string()),
-            "impact must propagate to tests/test_auth.py: {:?}",
+            "2-hop impact must propagate from constant via issue_token to tests/test_auth.py indirect_tests: {:?}",
             rep
         );
         assert!(
             !rep.exercised_tests
+                .contains(&"tests/test_auth.py".to_string()),
+            "indirect caller test must not be mislabeled as direct exercised_tests: {:?}",
+            rep
+        );
+        assert!(
+            !rep.exercised_tests
+                .contains(&"tests/test_other.py".to_string())
+        );
+        assert!(
+            !rep.indirect_tests
                 .contains(&"tests/test_other.py".to_string())
         );
     }

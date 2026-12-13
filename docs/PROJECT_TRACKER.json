@@ -5,7 +5,7 @@
   "production_baseline_commit": "b748d24c3eb7bf677aeba7537035140498060182",
   "main_branch_baseline_commit": "f5d51ae",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
-  "current_phase": "P2",
+  "current_phase": "P3",
   "last_verified_date": "2026-12-13",
   "work_items": [
     {
@@ -52,7 +52,7 @@
       "tests_required": ["tests/r11_x_p1_symbol_lookup_test.rs", "tests/impact_test.rs", "tests/r10_5_mcp_response_efficiency_test.rs", "tests/mcp_test.rs"],
       "test_results": "52/52 passed across r11_x_p1_symbol_lookup_test (3/3), impact_test (24/24), r10_3 (7/7), r10_5 (17/17), mcp_test (1/1).",
       "evidence_paths": ["../engram-eval/reports/r11_1_mcp_reliability_analysis.md", "tests/r11_x_p1_symbol_lookup_test.rs"],
-      "related_commit": "P1 commit (pending SHA)",
+      "related_commit": "3c83fc3fb600b51fd3cfaf166afff8ecd68e2802",
       "blockers": [],
       "next_action": "None"
     },
@@ -68,7 +68,7 @@
       "tests_required": ["tests/r11_x_p1_symbol_lookup_test.rs", "tests/r10_3_test_impact_and_python_constants_test.rs"],
       "test_results": "r11_x_p1_symbol_lookup_test (3/3) and r10_3_test_impact_and_python_constants_test (7/7) passed.",
       "evidence_paths": ["../engram-eval/reports/r11_1_language_defect_analysis.md", "tests/r11_x_p1_symbol_lookup_test.rs"],
-      "related_commit": "P1 commit (pending SHA)",
+      "related_commit": "3c83fc3fb600b51fd3cfaf166afff8ecd68e2802",
       "blockers": [],
       "next_action": "None"
     },
@@ -77,23 +77,23 @@
       "phase": "P2",
       "description": "Wire classify_test_impact into KnowledgeGraphIndex::impact and recognize test-file-owned Function/Method nodes.",
       "priority": "P2",
-      "status": "IN_PROGRESS",
-      "affected_files": ["src/knowledge_graph.rs", "src/main.rs", "tests/r11_x_p2_test_impact_test.rs"],
+      "status": "VERIFIED",
+      "affected_files": ["src/knowledge_graph.rs", "src/ast_deps.rs", "src/main.rs", "tests/r10_3_test_impact_and_python_constants_test.rs", "tests/r11_x_p2_test_impact_test.rs"],
       "root_cause_ref": "RC-5",
       "acceptance_criteria": "Direct-test precision >= 0.55 & recall >= 0.65; indirect-test P/R >= 0.40 without destroying recall.",
-      "tests_required": ["tests/r11_x_p2_test_impact_test.rs"],
-      "test_results": "Pending",
-      "evidence_paths": ["../engram-eval/reports/r11_1_test_impact_analysis.md"],
-      "related_commit": null,
+      "tests_required": ["tests/r11_x_p2_test_impact_test.rs", "tests/r10_3_test_impact_and_python_constants_test.rs", "tests/golden_test.rs", "tests/impact_test.rs"],
+      "test_results": "38/38 passed: r11_x_p2_test_impact_test (2/2), r10_3 (7/7), golden_test (5/5), impact_test (24/24).",
+      "evidence_paths": ["../engram-eval/reports/r11_1_test_impact_analysis.md", "tests/r11_x_p2_test_impact_test.rs"],
+      "related_commit": "P2 commit (current)",
       "blockers": [],
-      "next_action": "Wire classify_test_impact into KnowledgeGraphIndex::impact and handle test Function/Method nodes"
+      "next_action": "None"
     },
     {
       "id": "P3-01",
       "phase": "P3",
       "description": "Add Go call_expression, selector_expression, receiver-type, alias, and same-package call resolution.",
       "priority": "P3",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "affected_files": ["src/go_parser.rs", "src/knowledge_graph.rs"],
       "root_cause_ref": "RC-1",
       "acceptance_criteria": "Go emits non-zero CALLS edges; Cobra caller recall >= 0.65 and strict direct-test recall >= 0.55.",

@@ -2409,6 +2409,21 @@ fn run() -> Result<()> {
                             println!("    - {t}");
                         }
                     }
+                    if !report.indirect_tests.is_empty() {
+                        println!("  Indirect Tests ({}):", report.indirect_tests.len());
+                        for t in &report.indirect_tests {
+                            println!("    - {t}");
+                        }
+                    }
+                    if !report.shared_integration_tests.is_empty() {
+                        println!(
+                            "  Shared Integration Tests ({}):",
+                            report.shared_integration_tests.len()
+                        );
+                        for t in &report.shared_integration_tests {
+                            println!("    - {t}");
+                        }
+                    }
                     if !report.governing_contracts.is_empty() {
                         println!(
                             "  Governing Contracts ({}):",

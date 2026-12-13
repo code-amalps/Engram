@@ -1310,6 +1310,50 @@ fn extract_rust_node(
                 push_type_refs(ret, src, path, "rust", "RUST_RETURN_TYPE", line, rels);
             }
         }
+        "macro_invocation" => {
+            let mut mw = n.walk();
+            let tt_opt = n.named_children(&mut mw).find(|c| c.kind() == "token_tree");
+            if let Some(tt) = tt_opt {
+                static MACRO_CALL_RE: std::sync::OnceLock<regex::Regex> =
+                    std::sync::OnceLock::new();
+                let re = MACRO_CALL_RE.get_or_init(|| {
+                    regex::Regex::new(r"([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(")
+                        .expect("valid macro call regex")
+                });
+                let tt_text = node_text(tt, src);
+                let mut seen_targets: HashSet<String> = HashSet::new();
+                for cap in re.captures_iter(&tt_text) {
+                    let target = cap[1].trim();
+                    if target.is_empty()
+                        || is_primitive_or_builtin(target, "rust")
+                        || matches!(
+                            target,
+                            "if" | "for"
+                                | "while"
+                                | "match"
+                                | "loop"
+                                | "return"
+                                | "Some"
+                                | "Ok"
+                                | "Err"
+                        )
+                    {
+                        continue;
+                    }
+                    if seen_targets.insert(target.to_string()) {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: target.to_string(),
+                            kind: "CALLS".into(),
+                            evidence: "RUST_MACRO_CALL".into(),
+                            confidence: 0.88,
+                            line: tt.start_position().row + 1,
+                            is_external: is_known_external_package(target, "rust"),
+                        });
+                    }
+                }
+            }
+        }
         _ => {}
     }
     false

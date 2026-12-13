@@ -5,7 +5,7 @@
 **Development Branch:** `feature/phase2-stage5-remediation`  
 **Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `P2 — Test-Impact Correctness` (P0/P0.1/P1 verified)  
+**Current Phase:** `P3 — Go, JavaScript & TypeScript Extraction` (P0–P2 verified)  
 **Last Verified Date:** `2026-12-13`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -22,8 +22,8 @@
 |---|---|---|---|
 | **P0 / P0.1** | Repository Reconstruction & Canonical Tracker | `VERIFIED` | Baseline audit + `PROJECT_TRACKER.md/.json` |
 | **P1** | MCP & Symbol Lookup Reliability | `VERIFIED` | Unified `entity_versions` + `kg_nodes` lookup, dotted names, Go method suffix, Python constants |
-| **P2** | Test-Impact Correctness | `IN_PROGRESS` | Wire `classify_test_impact` into `impact()`, test `Function`/`Method` ownership |
-| **P3** | Go, JavaScript & TypeScript Extraction | `NOT_STARTED` | Go body calls/selectors, JS CommonJS exports, TS member qualifiers, barrels, `export const` |
+| **P2** | Test-Impact Correctness | `VERIFIED` | Wire `classify_test_impact` into `impact()`, test `Function`/`Method` ownership, Rust macro calls |
+| **P3** | Go, JavaScript & TypeScript Extraction | `IN_PROGRESS` | Go body calls/selectors, JS CommonJS exports, TS member qualifiers, barrels, `export const` |
 | **P4** | Graph Resolution & Repository Ownership | `NOT_STARTED` | `Cargo.toml`/`package.json`/C# ownership (`0` false externals), TS/Rust multi-candidate disambiguation |
 | **P5** | Retrieval & Context Quality | `NOT_STARTED` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
 | **P6** | Full Regression, Performance & Validation | `NOT_STARTED` | `cargo test`, `clippy`, `fmt`, release build, full 50+10 Stage C corpus re-eval vs frozen R10.5 |
@@ -56,14 +56,15 @@
   - *Next Action:* Complete; proceed to `P2-01`.
 
 ### Phase P2 — Test-Impact Correctness
-- **`P2-01`** (`IN_PROGRESS` | P2): Wire `classify_test_impact()` into `KnowledgeGraphIndex::impact()` & `ImpactReport` (`exercised_tests` = `Direct`, additive `indirect_tests` & `shared_integration_tests`), and recognize test-owned `Function`/`Method` nodes (`httpx`, `TokenGate`) while preserving `SharedIntegration` helper separation.  
+- **`P2-01`** (`VERIFIED` | P2): Wired `classify_test_impact()` into `KnowledgeGraphIndex::impact()` & `ImpactReport` (`exercised_tests` = `Direct`, additive `direct_tests`, `indirect_tests`, `shared_integration_tests`, `weak_naming_tests`), recognized test-owned `Function`/`Method` nodes while isolating `SharedFixtureOrHelper`, and added Rust `macro_invocation` token-tree call extraction (`assert_eq!`).  
   - *Root Cause:* `RC-5` (`4.69%` P, `31.25%` R, `0/10` indirect R)  
-  - *Affected:* `src/knowledge_graph.rs`
+  - *Affected:* `src/knowledge_graph.rs`, `src/ast_deps.rs`, `src/main.rs`, `tests/r10_3_test_impact_and_python_constants_test.rs`, `tests/r11_x_p2_test_impact_test.rs`  
+  - *Tests Required / Results:* `r11_x_p2_test_impact_test` (`2/2`), `r10_3_test_impact_and_python_constants_test` (`7/7`), `golden_test` (`5/5`), `impact_test` (`24/24`) — all `38/38` passed.
 
 ### Phase P3 — Language Extraction (Go, JavaScript, TypeScript)
-- **`P3-01`** (`NOT_STARTED` | P3): Extract Go `call_expression`, `selector_expression`, receiver/package calls, aliases, and same-package directory resolution (`0 CALLS ->` Go parity). (`RC-1`, `src/go_parser.rs`, `src/knowledge_graph.rs`)
-- **`P3-02`** (`NOT_STARTED` | P3): Extract JavaScript CommonJS (`exports.fn = ...`, `module.exports.fn = ...`, `module.exports = function/{...}`, `app.fn = function`) + arrow functions. (`RC-3`, `src/analyzer.rs`)
-- **`P3-03`** (`NOT_STARTED` | P3): Preserve TS member call qualifiers (`ast_deps.rs:27-36`), parse `import * as` / `export *` / `export * as` barrels, and index `export const` declarations (`globalRegistry`). (`RC-3`, `RC-4`, `src/ast_deps.rs`, `src/analyzer.rs`)
+- **`P3-01`** (`IN_PROGRESS` | P3): Extract Go `call_expression`, `selector_expression`, receiver/package calls, aliases, and same-package directory resolution (`0 CALLS ->` Go parity). (`RC-1`, `src/go_parser.rs`, `src/knowledge_graph.rs`)
+- **`P3-02`** (`IN_PROGRESS` | P3): Extract JavaScript CommonJS (`exports.fn = ...`, `module.exports.fn = ...`, `module.exports = function/{...}`, `app.fn = function`) + arrow functions. (`RC-3`, `src/analyzer.rs`)
+- **`P3-03`** (`IN_PROGRESS` | P3): Preserve TS member call qualifiers (`ast_deps.rs`), parse `import * as` / `export *` / `export * as` barrels, and index `export const` declarations (`globalRegistry`). (`RC-3`, `RC-4`, `src/ast_deps.rs`, `src/analyzer.rs`)
 
 ### Phase P4 — Graph Resolution & Repository Ownership
 - **`P4-01`** (`NOT_STARTED` | P4): Disambiguate multi-candidate TS/Rust calls/refs via syntactic kind (`Calls -> FUNCTION/METHOD`, `Refs -> CLASS/INTERFACE/TYPE`) + explicit `IMPORTS`/barrel reachability while keeping genuinely ambiguous edges `Ambiguous`. (`RC-4`, `src/knowledge_graph.rs`)

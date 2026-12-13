@@ -1823,6 +1823,16 @@ pub fn visit(
 }
 
 pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result<ParsedFile> {
+    parse_file_ast_with_manifests(root, rel, bytes, rev, None)
+}
+
+fn parse_file_ast_with_manifests(
+    root: &Path,
+    rel: &str,
+    bytes: &[u8],
+    rev: &str,
+    manifests_opt: Option<&crate::ast_deps::WorkspaceManifestInfo>,
+) -> Result<ParsedFile> {
     let path = Path::new(rel);
     let lang = match language(path) {
         Some(l) => l,
@@ -1923,7 +1933,14 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
     );
 
     if matches!(lang, "rust" | "typescript" | "javascript" | "csharp") {
-        let manifests = crate::ast_deps::load_workspace_manifest_info(root);
+        let owned_manifests;
+        let manifests = match manifests_opt {
+            Some(m) => m,
+            None => {
+                owned_manifests = crate::ast_deps::load_workspace_manifest_info(root);
+                &owned_manifests
+            }
+        };
         for r in &mut rels {
             if r.is_external && manifests.owns_specifier(&r.target, lang) {
                 r.is_external = false;
@@ -2036,68 +2053,136 @@ pub fn parse_file(
     Ok((parsed.file, parsed.symbols, parsed.relationships))
 }
 
-pub fn reconcile_symbol_ids(
-    tx: &Transaction<'_>,
-    symbols: &mut [Symbol],
-    current_paths: &HashSet<String>,
-    assigned_ids: &mut HashSet<String>,
-) -> Result<()> {
-    let previous: Vec<(String, String, String, String, usize, String)> = {
+struct SymbolReconcileIndex {
+    exact_name: HashMap<(String, String, String), Vec<(String, usize)>>,
+    same_file_shape: HashMap<(String, String, String), Vec<String>>,
+    global_shape: HashMap<(String, String), Vec<(String, String)>>,
+    is_empty: bool,
+}
+
+impl SymbolReconcileIndex {
+    fn from_tx(tx: &Transaction<'_>) -> Result<Self> {
+        let has_rows: i64 = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entity_versions WHERE invalidated_at_revision IS NULL LIMIT 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_rows == 0 {
+            return Ok(Self {
+                exact_name: HashMap::new(),
+                same_file_shape: HashMap::new(),
+                global_shape: HashMap::new(),
+                is_empty: true,
+            });
+        }
+        let mut exact_name: HashMap<(String, String, String), Vec<(String, usize)>> =
+            HashMap::new();
+        let mut same_file_shape: HashMap<(String, String, String), Vec<String>> = HashMap::new();
+        let mut global_shape: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
         let mut stmt = tx.prepare(
             "SELECT entity_id, path, name, kind, start_line, ast_fingerprint
              FROM entity_versions WHERE invalidated_at_revision IS NULL",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
                 r.get::<_, usize>(4)?,
-                r.get(5)?,
+                r.get::<_, String>(5)?,
             ))
         })?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for symbol in symbols {
-        let mut exact_name: Vec<_> = previous
-            .iter()
-            .filter(|(id, path, name, kind, _, _)| {
-                path == &symbol.path
-                    && name == &symbol.name
-                    && kind == &symbol.kind
-                    && !assigned_ids.contains(id)
-            })
-            .collect();
-        exact_name.sort_by_key(|(_, _, _, _, line, _)| line.abs_diff(symbol.line));
-        let same_file_shape: Vec<_> = previous
-            .iter()
-            .filter(|(id, path, _, kind, _, fingerprint)| {
-                path == &symbol.path
-                    && kind == &symbol.kind
-                    && !assigned_ids.contains(id)
-                    && fingerprint == &symbol.fingerprint
-            })
-            .collect();
-        let global_shape: Vec<_> = previous
-            .iter()
-            .filter(|(id, old_path, _, kind, _, fingerprint)| {
-                kind == &symbol.kind
-                    && !current_paths.contains(old_path)
-                    && !assigned_ids.contains(id)
-                    && fingerprint == &symbol.fingerprint
-            })
-            .collect();
-        let chosen = exact_name
-            .first()
-            .map(|entry| entry.0.clone())
-            .or_else(|| (same_file_shape.len() == 1).then(|| same_file_shape[0].0.clone()))
-            .or_else(|| (global_shape.len() == 1).then(|| global_shape[0].0.clone()));
-        if let Some(id) = chosen {
-            assigned_ids.insert(id.clone());
-            symbol.id = id;
+        for row in rows {
+            let (id, path, name, kind, start_line, fp) = row?;
+            exact_name
+                .entry((path.clone(), name, kind.clone()))
+                .or_default()
+                .push((id.clone(), start_line));
+            same_file_shape
+                .entry((path.clone(), kind.clone(), fp.clone()))
+                .or_default()
+                .push(id.clone());
+            global_shape.entry((kind, fp)).or_default().push((id, path));
+        }
+        Ok(Self {
+            exact_name,
+            same_file_shape,
+            global_shape,
+            is_empty: false,
+        })
+    }
+
+    fn reconcile(
+        &self,
+        symbols: &mut [Symbol],
+        current_paths: &HashSet<String>,
+        assigned_ids: &mut HashSet<String>,
+    ) {
+        if self.is_empty || symbols.is_empty() {
+            return;
+        }
+        for symbol in symbols {
+            let exact_choice = self
+                .exact_name
+                .get(&(
+                    symbol.path.clone(),
+                    symbol.name.clone(),
+                    symbol.kind.clone(),
+                ))
+                .and_then(|cands| {
+                    cands
+                        .iter()
+                        .filter(|(id, _)| !assigned_ids.contains(id))
+                        .min_by_key(|(_, line)| line.abs_diff(symbol.line))
+                        .map(|(id, _)| id.clone())
+                });
+            let chosen = exact_choice
+                .or_else(|| {
+                    self.same_file_shape
+                        .get(&(
+                            symbol.path.clone(),
+                            symbol.kind.clone(),
+                            symbol.fingerprint.clone(),
+                        ))
+                        .and_then(|cands| {
+                            let avail: Vec<&String> = cands
+                                .iter()
+                                .filter(|id| !assigned_ids.contains(*id))
+                                .collect();
+                            (avail.len() == 1).then(|| avail[0].clone())
+                        })
+                })
+                .or_else(|| {
+                    self.global_shape
+                        .get(&(symbol.kind.clone(), symbol.fingerprint.clone()))
+                        .and_then(|cands| {
+                            let avail: Vec<&String> = cands
+                                .iter()
+                                .filter(|(id, old_path)| {
+                                    !current_paths.contains(old_path) && !assigned_ids.contains(id)
+                                })
+                                .map(|(id, _)| id)
+                                .collect();
+                            (avail.len() == 1).then(|| avail[0].clone())
+                        })
+                });
+            if let Some(id) = chosen {
+                assigned_ids.insert(id.clone());
+                symbol.id = id;
+            }
         }
     }
+}
+
+pub fn reconcile_symbol_ids(
+    tx: &Transaction<'_>,
+    symbols: &mut [Symbol],
+    current_paths: &HashSet<String>,
+    assigned_ids: &mut HashSet<String>,
+) -> Result<()> {
+    let index = SymbolReconcileIndex::from_tx(tx)?;
+    index.reconcile(symbols, current_paths, assigned_ids);
     Ok(())
 }
 
@@ -2229,6 +2314,9 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
     let mut seen = HashSet::new();
     let current_paths: HashSet<String> = files.iter().map(|(_, path)| path.clone()).collect();
     let mut assigned_entity_ids = HashSet::new();
+    let reconcile_index = SymbolReconcileIndex::from_tx(&tx)?;
+    let workspace_manifests = crate::ast_deps::load_workspace_manifest_info(&root);
+    let ts_now = now();
     let mut changed_files_list: Vec<String> = Vec::new();
     let mut changed_symbols_list: Vec<String> = Vec::new();
     for (abs, rel) in &files {
@@ -2277,7 +2365,8 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         } else {
             bytes
         };
-        let parsed = parse_file_ast(&root, rel, &bytes, &rev)?;
+        let parsed =
+            parse_file_ast_with_manifests(&root, rel, &bytes, &rev, Some(&workspace_manifests))?;
         let file = parsed.file;
         let mut symbols = parsed.symbols;
         let rels = parsed.relationships;
@@ -2285,7 +2374,7 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         let parse_status = parsed.parse_status;
 
         let old_ids: Vec<String> = symbols.iter().map(|s| s.id.clone()).collect();
-        reconcile_symbol_ids(&tx, &mut symbols, &current_paths, &mut assigned_entity_ids)?;
+        reconcile_index.reconcile(&mut symbols, &current_paths, &mut assigned_entity_ids);
         let id_map: HashMap<String, String> = old_ids
             .into_iter()
             .zip(symbols.iter().map(|s| s.id.clone()))
@@ -2306,72 +2395,153 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         for s in &symbols {
             changed_symbols_list.push(s.name.clone());
         }
-        tx.execute(
-            "INSERT INTO files(path, content_hash, analysis_key, language, excerpt, revision, analyzed_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash, analysis_key=excluded.analysis_key, language=excluded.language, excerpt=excluded.excerpt, revision=excluded.revision, analyzed_at=excluded.analyzed_at",
-            params![file.path, file.hash, file_analysis_key, file.language, file.excerpt, rev, now()]
-        )?;
-        tx.execute("UPDATE entities SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL", params![rev, rel])?;
-        tx.execute("UPDATE entity_versions SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL", params![rev, rel])?;
-        tx.execute("UPDATE relationships SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL", params![rev, rel])?;
-        tx.execute("DELETE FROM entity_members WHERE entity_id IN (SELECT entity_id FROM entities WHERE path = ?1)", [&rel])?;
+        {
+            let mut stmt_files = tx.prepare_cached(
+                "INSERT INTO files(path, content_hash, analysis_key, language, excerpt, revision, analyzed_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash, analysis_key=excluded.analysis_key, language=excluded.language, excerpt=excluded.excerpt, revision=excluded.revision, analyzed_at=excluded.analyzed_at",
+            )?;
+            stmt_files.execute(params![
+                file.path,
+                file.hash,
+                file_analysis_key,
+                file.language,
+                file.excerpt,
+                rev,
+                &ts_now
+            ])?;
+            tx.prepare_cached("UPDATE entities SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL")?
+                .execute(params![rev, rel])?;
+            tx.prepare_cached("UPDATE entity_versions SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL")?
+                .execute(params![rev, rel])?;
+            tx.prepare_cached("UPDATE relationships SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL")?
+                .execute(params![rev, rel])?;
+            tx.prepare_cached("DELETE FROM entity_members WHERE entity_id IN (SELECT entity_id FROM entities WHERE path = ?1)")?
+                .execute([&rel])?;
+        }
 
-        for s in symbols {
-            tx.execute("INSERT OR IGNORE INTO entity_identity(entity_id, kind, created_at_revision) VALUES(?1,?2,?3)", params![s.id, s.kind, rev])?;
-            tx.execute(
+        if !symbols.is_empty() {
+            let mut stmt_ident = tx.prepare_cached(
+                "INSERT OR IGNORE INTO entity_identity(entity_id, kind, created_at_revision) VALUES(?1,?2,?3)",
+            )?;
+            let mut stmt_ver = tx.prepare_cached(
                 "INSERT OR REPLACE INTO entity_versions(version_id, entity_id, path, name, kind, start_line, end_line, signature, ast_fingerprint, created_at_revision, invalidated_at_revision, status)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,'OBSERVED')",
-                params![Uuid::new_v4().to_string(), s.id, s.path, s.name, s.kind, s.line as i64, s.end_line as i64, s.signature, s.fingerprint, rev]
             )?;
-            tx.execute(
+            let mut stmt_ent = tx.prepare_cached(
                 "INSERT OR REPLACE INTO entities(entity_id, path, name, kind, start_line, end_line, signature, ast_fingerprint, created_at_revision, invalidated_at_revision, status, parse_status, is_external)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,'OBSERVED',?10,0)",
-                params![s.id, s.path, s.name, s.kind, s.line as i64, s.end_line as i64, s.signature, s.fingerprint, rev, parse_status.as_str()]
             )?;
-            let properties = json!({
-                "name": &s.name,
-                "kind": &s.kind,
-                "signature": &s.signature,
-                "path": &s.path,
-                "start_line": s.line,
-                "end_line": s.end_line,
-                "ast_fingerprint": &s.fingerprint
-            });
-            tx.execute(
+            let mut stmt_obs = tx.prepare_cached(
                 "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
                  VALUES(?1,?2,?3,'STATIC_SYMBOL',?4,?5)",
-                params![Uuid::new_v4().to_string(), s.id, rev, properties.to_string(), now()]
             )?;
-            tx.execute(
+            let mut stmt_ev = tx.prepare_cached(
                 "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
                  VALUES(?1,?2,'ENTITY','EXTRACTED',0.99,'TREE_SITTER',?3,?4,?5,NULL,'UNCONTESTED',?6)",
-                params![Uuid::new_v4().to_string(), s.id, s.path, s.line as i64, now(), json!({"parser":"tree-sitter","fingerprint":s.fingerprint}).to_string()]
             )?;
+            for s in symbols {
+                stmt_ident.execute(params![s.id, s.kind, rev])?;
+                stmt_ver.execute(params![
+                    Uuid::new_v4().to_string(),
+                    s.id,
+                    s.path,
+                    s.name,
+                    s.kind,
+                    s.line as i64,
+                    s.end_line as i64,
+                    s.signature,
+                    s.fingerprint,
+                    rev
+                ])?;
+                stmt_ent.execute(params![
+                    s.id,
+                    s.path,
+                    s.name,
+                    s.kind,
+                    s.line as i64,
+                    s.end_line as i64,
+                    s.signature,
+                    s.fingerprint,
+                    rev,
+                    parse_status.as_str()
+                ])?;
+                let properties = json!({
+                    "name": &s.name,
+                    "kind": &s.kind,
+                    "signature": &s.signature,
+                    "path": &s.path,
+                    "start_line": s.line,
+                    "end_line": s.end_line,
+                    "ast_fingerprint": &s.fingerprint
+                });
+                stmt_obs.execute(params![
+                    Uuid::new_v4().to_string(),
+                    s.id,
+                    rev,
+                    properties.to_string(),
+                    &ts_now
+                ])?;
+                stmt_ev.execute(params![
+                    Uuid::new_v4().to_string(),
+                    s.id,
+                    s.path,
+                    s.line as i64,
+                    &ts_now,
+                    json!({"parser":"tree-sitter","fingerprint":s.fingerprint}).to_string()
+                ])?;
+            }
         }
         insert_entity_members(&tx, &members)?;
 
-        for r in rels {
-            let relationship_id = format!(
-                "rel_{}",
-                &hash(format!("{}\0{}\0{}\0{}", rel, r.kind, r.target, r.line).as_bytes())[..24]
-            );
-            let is_ext = if r.is_external { 1 } else { 0 };
-            tx.execute(
+        if !rels.is_empty() {
+            let mut stmt_rel = tx.prepare_cached(
                 "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![r.source, r.target, r.kind, r.evidence, r.confidence, rel, r.line as i64, rev, is_ext]
             )?;
-            tx.execute(
+            let mut stmt_obs_r = tx.prepare_cached(
                 "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
                  VALUES(?1,?2,?3,'STATIC_RELATIONSHIP',?4,?5)",
-                params![Uuid::new_v4().to_string(), relationship_id, rev, json!({"type":&r.kind,"target":&r.target,"path":rel,"line":r.line}).to_string(), now()]
             )?;
-            tx.execute(
+            let mut stmt_ev_r = tx.prepare_cached(
                 "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
                  VALUES(?1,?2,'RELATIONSHIP','EXTRACTED',?3,'TREE_SITTER',?4,?5,?6,NULL,'UNCONTESTED',?7)",
-                params![Uuid::new_v4().to_string(), relationship_id, r.confidence, rel, r.line as i64, now(), json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()]
             )?;
+            for r in rels {
+                let relationship_id = format!(
+                    "rel_{}",
+                    &hash(format!("{}\0{}\0{}\0{}", rel, r.kind, r.target, r.line).as_bytes())
+                        [..24]
+                );
+                let is_ext = if r.is_external { 1 } else { 0 };
+                stmt_rel.execute(params![
+                    r.source,
+                    r.target,
+                    r.kind,
+                    r.evidence,
+                    r.confidence,
+                    rel,
+                    r.line as i64,
+                    rev,
+                    is_ext
+                ])?;
+                stmt_obs_r.execute(params![
+                    Uuid::new_v4().to_string(),
+                    relationship_id,
+                    rev,
+                    json!({"type":&r.kind,"target":&r.target,"path":rel,"line":r.line}).to_string(),
+                    &ts_now
+                ])?;
+                stmt_ev_r.execute(params![
+                    Uuid::new_v4().to_string(),
+                    relationship_id,
+                    r.confidence,
+                    rel,
+                    r.line as i64,
+                    &ts_now,
+                    json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()
+                ])?;
+            }
         }
     }
 

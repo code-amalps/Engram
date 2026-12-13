@@ -5,7 +5,7 @@
 **Development Branch:** `feature/phase2-stage5-remediation`  
 **Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `P5 — Retrieval & Context Quality + Performance` (P0–P4 verified)  
+**Current Phase:** `P6 — Full Regression, Performance & Validation` (P0–P5 verified)  
 **Last Verified Date:** `2026-12-13`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -25,8 +25,8 @@
 | **P2** | Test-Impact Correctness | `VERIFIED` | Wire `classify_test_impact` into `impact()`, test `Function`/`Method` ownership, Rust macro calls |
 | **P3** | Go, JavaScript & TypeScript Extraction | `VERIFIED` | Go body calls/selectors/pkg, JS CommonJS exports, TS member qualifiers, barrels, `export const` |
 | **P4** | Graph Resolution & Repository Ownership | `VERIFIED` | `Cargo.toml`/`package.json`/C# ownership (`0` false externals), TS/Rust multi-candidate disambiguation |
-| **P5** | Retrieval & Context Quality | `IN_PROGRESS` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
-| **P6** | Full Regression, Performance & Validation | `NOT_STARTED` | `cargo test`, `clippy`, `fmt`, release build, full 50+10 Stage C corpus re-eval vs frozen R10.5 |
+| **P5** | Retrieval & Context Quality | `VERIFIED` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
+| **P6** | Full Regression, Performance & Validation | `IN_PROGRESS` | `cargo test`, `clippy`, `fmt`, release build, full 50+10 Stage C corpus re-eval vs frozen R10.5 |
 | **P7** | Documentation & README | `NOT_STARTED` | Update `README.md` and docs solely to verified capabilities, latency, and limits |
 | **P8** | Release Readiness & Git Integration | `NOT_STARTED` | Atomic commits, push branch, safe merge to `main`, verify tree & remote |
 | **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after P6–P8 |
@@ -73,10 +73,12 @@
   - *Tests Required / Results (P4):* `r11_x_p4_graph_ownership_test` (`3/3`), `r11_x_p3_language_extraction_test` (`3/3`), `impact_test` (`24/24`), `r10_3_test_impact_and_python_constants_test` (`7/7`) — all `37/37` passed.
 
 ### Phase P5 — Retrieval & Context Quality + Performance
-- **`P5-01`** (`IN_PROGRESS` | P5): Profile TS analysis latency (`zod` `299.8s`), separate unresolved outgoing calls out of `impact_cone.caller_entities`, and bring `engram_get_context` ranking to bounded graph parity (`RC-9`, `src/compiler.rs`, `src/impact.rs`, `src/mcp.rs`, `src/knowledge_graph.rs`).
+- **`P5-01`** (`VERIFIED` | P5): Eliminated `O(F*S^2)` `reconcile_symbol_ids` + manifest walks in `analyzer.rs`, replaced repeated `index.impact(&node.id, 1)` BFS inside `rank_context_with_graph` with O(degree) 1-hop adjacency, added bounded KG label boost + lightweight `reverse_findings` to `compiler.rs`, and separated unresolved outgoing `CALLS` + test suite calls out of `impact_cone.caller_entities` (`impact.rs`). (`RC-9`)  
+  - *Affected:* `src/knowledge_graph.rs`, `src/impact.rs`, `src/compiler.rs`, `src/analyzer.rs`, `tests/r11_x_p5_retrieval_perf_test.rs`  
+  - *Tests Required / Results:* `r11_x_p5_retrieval_perf_test` (`3/3` in `10.86s`), `context_budget_test` (`20/20`), `golden_test` (`5/5`), `impact_test` (`24/24`), `r10_2` (`6/6`), `r10_5` (`17/17`) — all `75/75` passed.
 
 ### Phase P6 — Full Regression & Validation
-- **`P6-01`** (`NOT_STARTED` | P6): Run `cargo test`, `cargo fmt --check`, `cargo clippy --no-deps`, `cargo build --release`, synthetic parity, and fresh R11.2 validation across `50` primary + `10` TokenGate tasks against `r11_1_acceptance_criteria.json` (preserving R10.5/R11.0 evidence).
+- **`P6-01`** (`IN_PROGRESS` | P6): Run `cargo test`, `cargo fmt --check`, `cargo clippy --no-deps`, `cargo build --release`, synthetic parity, and fresh R11.2 validation across `50` primary + `10` TokenGate tasks against `r11_1_acceptance_criteria.json` (preserving R10.5/R11.0 evidence).
 
 ### Phase P7 & P8 — Documentation & Git Integration
 - **`P7-01`** (`NOT_STARTED` | P7): Update `README.md` and docs to reflect strictly verified capabilities, languages, limits, and R11.2 validation results.

@@ -4841,8 +4841,35 @@ impl KnowledgeGraphIndex {
 
     /// Evaluates change blast-radius impact: callers, dependents, tests exercising target, and contracts.
     pub fn impact(&self, target: &str, max_depth: usize) -> ImpactReport {
-        let start_nodes = self.resolve_node_ids(target);
         let test_report = self.classify_test_impact(target, max_depth);
+        let (sorted_files, sorted_symbols, sorted_contracts, findings) =
+            self.collect_impact_bfs(target, max_depth);
+
+        ImpactReport {
+            target: target.to_string(),
+            affected_files: sorted_files,
+            affected_symbols: sorted_symbols,
+            exercised_tests: test_report.direct_tests.clone(),
+            direct_tests: test_report.direct_tests,
+            indirect_tests: test_report.indirect_tests,
+            shared_integration_tests: test_report.shared_integration_tests,
+            weak_naming_tests: test_report.weak_naming_tests,
+            governing_contracts: sorted_contracts,
+            findings,
+        }
+    }
+
+    /// Computes multi-hop reverse blast-radius findings without running full tiered test classification.
+    pub fn reverse_findings(&self, target: &str, max_depth: usize) -> Vec<ImpactFinding> {
+        self.collect_impact_bfs(target, max_depth).3
+    }
+
+    fn collect_impact_bfs(
+        &self,
+        target: &str,
+        max_depth: usize,
+    ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<ImpactFinding>) {
+        let start_nodes = self.resolve_node_ids(target);
         let mut affected_files = HashSet::new();
         let mut affected_symbols = HashSet::new();
         let mut governing_contracts = HashSet::new();
@@ -4955,18 +4982,7 @@ impl KnowledgeGraphIndex {
         let mut sorted_contracts: Vec<String> = governing_contracts.into_iter().collect();
         sorted_contracts.sort();
 
-        ImpactReport {
-            target: target.to_string(),
-            affected_files: sorted_files,
-            affected_symbols: sorted_symbols,
-            exercised_tests: test_report.direct_tests.clone(),
-            direct_tests: test_report.direct_tests,
-            indirect_tests: test_report.indirect_tests,
-            shared_integration_tests: test_report.shared_integration_tests,
-            weak_naming_tests: test_report.weak_naming_tests,
-            governing_contracts: sorted_contracts,
-            findings,
-        }
+        (sorted_files, sorted_symbols, sorted_contracts, findings)
     }
 
     /// Classifies impacted test suites into Direct, Indirect, SharedIntegration, and WeakNamingHeuristic tiers.
@@ -5297,25 +5313,65 @@ pub fn rank_context_with_graph(
         .map(|w| w.to_ascii_lowercase())
         .collect();
 
-    // Direct matching from graph labels
+    // Direct matching from graph labels using O(degree) 1-hop adjacency instead of repeated full BFS
+    let mut visited_label_nodes: HashSet<String> = HashSet::new();
+    let mut test_seed_candidates: Vec<String> = Vec::new();
     for term in &query_terms {
         if let Some(node_ids) = index.label_to_nodes.get(term) {
-            for nid in node_ids {
+            for nid in node_ids.iter().take(24) {
+                if !visited_label_nodes.insert(nid.clone()) {
+                    continue;
+                }
                 if let Some(node) = index.nodes_by_id.get(nid) {
-                    *scored_files
-                        .entry(node.relative_path.clone())
-                        .or_insert(0.0) += 5.0;
+                    if !node.relative_path.is_empty() {
+                        *scored_files
+                            .entry(node.relative_path.clone())
+                            .or_insert(0.0) += 5.0;
+                    }
+                    if test_seed_candidates.len() < 5
+                        && !matches!(
+                            node.category,
+                            NodeCategory::Test
+                                | NodeCategory::Documentation
+                                | NodeCategory::Configuration
+                        )
+                    {
+                        test_seed_candidates.push(nid.clone());
+                    }
 
-                    // Expand 1-hop impact for relevant symbols
-                    let imp = index.impact(&node.id, 1);
-                    for aff_file in imp.affected_files {
-                        *scored_files.entry(aff_file).or_insert(0.0) += 2.0;
+                    if let Some(edges) = index.incoming.get(&node.id) {
+                        for e in edges {
+                            if let Some(src) = index.nodes_by_id.get(&e.source_id) {
+                                if !src.relative_path.is_empty() {
+                                    *scored_files
+                                        .entry(src.relative_path.clone())
+                                        .or_insert(0.0) += 2.0;
+                                    if matches!(src.category, NodeCategory::Test)
+                                        || matches!(
+                                            crate::ast_deps::classify_test_role(&src.relative_path),
+                                            crate::ast_deps::TestFileRole::TestSuite
+                                        )
+                                    {
+                                        discovered_tests.insert(src.relative_path.clone());
+                                    }
+                                }
+                            }
+                        }
                     }
-                    for t in imp.exercised_tests {
-                        discovered_tests.insert(t);
-                    }
-                    for c in imp.governing_contracts {
-                        discovered_contracts.insert(c);
+                    if let Some(edges) = index.outgoing.get(&node.id) {
+                        for e in edges {
+                            if e.category == RelationCategory::GovernedBy {
+                                if let Some(tgt) = index.nodes_by_id.get(&e.target_id) {
+                                    discovered_contracts.insert(tgt.label.clone());
+                                }
+                            } else if let Some(tgt) = index.nodes_by_id.get(&e.target_id) {
+                                if !tgt.relative_path.is_empty() {
+                                    *scored_files
+                                        .entry(tgt.relative_path.clone())
+                                        .or_insert(0.0) += 1.5;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -5326,6 +5382,12 @@ pub fn rank_context_with_graph(
             if f.to_ascii_lowercase().contains(term) {
                 *scored_files.entry(f.clone()).or_insert(0.0) += 4.0;
             }
+        }
+    }
+    for seed_id in test_seed_candidates {
+        let rep = index.classify_test_impact(&seed_id, 1);
+        for t in rep.direct_tests {
+            discovered_tests.insert(t);
         }
     }
 

@@ -831,7 +831,11 @@ pub fn compute_impact_cone_with_budget(
                         },
                     ),
                     "CALLS" => (
-                        ImpactCategory::Caller,
+                        if classification == DependencyClassification::Workspace {
+                            ImpactCategory::Caller
+                        } else {
+                            ImpactCategory::ImportDependent
+                        },
                         match classification {
                             DependencyClassification::External => {
                                 format!(
@@ -1144,7 +1148,14 @@ pub fn compute_impact_cone_with_budget(
                         },
                     ),
                     "CALLS" => (
-                        ImpactCategory::Caller,
+                        if matches!(
+                            crate::ast_deps::classify_test_role(source_file_part),
+                            crate::ast_deps::TestFileRole::TestSuite
+                        ) {
+                            ImpactCategory::Test
+                        } else {
+                            ImpactCategory::Caller
+                        },
                         match classification {
                             DependencyClassification::External => {
                                 format!(
@@ -1334,12 +1345,14 @@ pub fn compute_impact_cone_with_budget(
 
     // Sort entities within each category by hop distance, then path, then symbol name for deterministic outputs
     let sort_fn = |a: &ImpactEntity, b: &ImpactEntity| {
-        let ext_cmp = if opts.prioritize_workspace {
-            a.is_external.cmp(&b.is_external)
+        let cls_cmp = if opts.prioritize_workspace {
+            (a.classification != DependencyClassification::Workspace)
+                .cmp(&(b.classification != DependencyClassification::Workspace))
+                .then_with(|| a.is_external.cmp(&b.is_external))
         } else {
             std::cmp::Ordering::Equal
         };
-        ext_cmp
+        cls_cmp
             .then_with(|| a.hop_distance.cmp(&b.hop_distance))
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.symbol_name.cmp(&b.symbol_name))

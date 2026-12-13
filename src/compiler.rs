@@ -962,10 +962,76 @@ pub fn context_scoped_optimized(
         }
     }
 
-    let kg_conn_opt = crate::knowledge_graph::open_graph_db(&root).ok();
+    let kg_conn_opt = if crate::knowledge_graph::graph_db_path(&root)
+        .map(|p| p.exists())
+        .unwrap_or(false)
+    {
+        crate::knowledge_graph::open_graph_db(&root).ok()
+    } else {
+        None
+    };
     let kg_index_opt = kg_conn_opt
         .as_ref()
         .and_then(|c| crate::knowledge_graph::KnowledgeGraphIndex::load_from_db(c).ok());
+
+    // 4.4b Bounded KG label & 1-hop graph rerank signal (parity with engram_engage)
+    if let Some(ref kg_index) = kg_index_opt {
+        if !kg_index.nodes_by_id.is_empty() {
+            let mut visited_label_nodes: HashSet<String> = HashSet::new();
+            let mut graph_seed_candidates: Vec<String> = Vec::new();
+            for term in &terms {
+                if term.len() < 3 {
+                    continue;
+                }
+                if let Some(node_ids) = kg_index.label_to_nodes.get(term.as_str()) {
+                    for nid in node_ids.iter().take(24) {
+                        if !visited_label_nodes.insert(nid.clone()) {
+                            continue;
+                        }
+                        if let Some(node) = kg_index.nodes_by_id.get(nid) {
+                            let clean_p = node.relative_path.replace('\\', "/");
+                            if !clean_p.is_empty() && doc_map.contains_key(&clean_p) {
+                                *composite_scores.entry(clean_p.clone()).or_insert(0.0) += 6.0;
+                                let prov =
+                                    format!("KG label match '{}' in {}", node.label, clean_p);
+                                let list = provenance_map.entry(clean_p.clone()).or_default();
+                                if !list.contains(&prov) {
+                                    list.push(prov);
+                                }
+                                if graph_seed_candidates.len() < 3
+                                    && !is_container_module(&clean_p)
+                                    && !expansion_seeds.contains(&clean_p)
+                                    && !graph_seed_candidates.contains(&clean_p)
+                                {
+                                    graph_seed_candidates.push(clean_p);
+                                }
+                            }
+                            if let Some(edges) = kg_index.incoming.get(&node.id) {
+                                for e in edges.iter().take(16) {
+                                    if matches!(
+                                        e.provenance.resolution_status,
+                                        crate::knowledge_graph::ResolutionStatus::External
+                                            | crate::knowledge_graph::ResolutionStatus::Unresolved
+                                    ) {
+                                        continue;
+                                    }
+                                    if let Some(src) = kg_index.nodes_by_id.get(&e.source_id) {
+                                        let np = src.relative_path.replace('\\', "/");
+                                        if !np.is_empty() && doc_map.contains_key(&np) {
+                                            *composite_scores.entry(np).or_insert(0.0) += 2.0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for gp in graph_seed_candidates {
+                expansion_seeds.push(gp);
+            }
+        }
+    }
 
     for seed_path in &expansion_seeds {
         // A. Framework SPI Companion Expansion
@@ -1173,8 +1239,8 @@ pub fn context_scoped_optimized(
                 }
 
                 // Multi-hop reverse impact (callers, implementors, subclasses, tests)
-                let impact_rep = kg_index.impact(seed_path, 2);
-                for finding in impact_rep.findings {
+                let rev_findings = kg_index.reverse_findings(seed_path, 2);
+                for finding in rev_findings {
                     let clean_tf = finding.relative_path.replace('\\', "/");
                     if !clean_tf.is_empty()
                         && doc_map.contains_key(&clean_tf)

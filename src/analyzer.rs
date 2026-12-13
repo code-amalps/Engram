@@ -1330,6 +1330,14 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
         let iface_re = Regex::new(r#"(?m)^\s*(?:export\s+)?interface\s+([A-Za-z0-9_$]+)"#).ok();
         let fn_re =
             Regex::new(r#"(?m)^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_$]+)"#).ok();
+        let cjs_fn_re = Regex::new(
+            r#"(?m)^\s*(?:module\.)?exports\.([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?function\b"#,
+        )
+        .ok();
+        let const_fn_re = Regex::new(
+            r#"(?m)^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z0-9_$]+\s*=>)"#,
+        )
+        .ok();
 
         for (line_idx, line) in source.lines().enumerate() {
             let row = line_idx + 1;
@@ -1385,6 +1393,26 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
                         signature: sig,
                         fingerprint: fp,
                     });
+                }
+            }
+            for fn_like_re in [&cjs_fn_re, &const_fn_re] {
+                if let Some(re) = fn_like_re {
+                    if let Some(caps) = re.captures(line) {
+                        let name = caps[1].to_string();
+                        let sig = normalize_signature(line);
+                        let fp = hash(sig.as_bytes());
+                        let stable = hash(format!("{path}\0FUNCTION\0{name}\0{fp}").as_bytes());
+                        out.push(Symbol {
+                            id: format!("ent_{}", &stable[..24]),
+                            path: path.into(),
+                            name,
+                            kind: "FUNCTION".into(),
+                            line: row,
+                            end_line: row,
+                            signature: sig,
+                            fingerprint: fp,
+                        });
+                    }
                 }
             }
         }
@@ -1499,6 +1527,199 @@ pub fn extract_call_target(n: Node, src: &[u8], lang: &str) -> Option<String> {
     crate::ast_deps::extract_call_target_v2(n, src, lang)
 }
 
+fn is_js_ts_callable_node(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "function_expression" | "function" | "arrow_function" | "generator_function"
+    )
+}
+
+fn push_js_ts_sym(
+    out: &mut Vec<Symbol>,
+    path: &str,
+    name: String,
+    kind: &str,
+    span_node: Node,
+    src: &[u8],
+) {
+    if name.is_empty()
+        || out
+            .iter()
+            .any(|s| s.path == path && s.name == name && s.kind == kind)
+    {
+        return;
+    }
+    let full = node_text(span_node, src);
+    let first_line = full.lines().next().unwrap_or(&full);
+    let decl_sig = normalize_signature(first_line);
+    let signature = if decl_sig.is_empty() {
+        full.chars().take(300).collect::<String>()
+    } else {
+        decl_sig
+    };
+    let skeleton = span_node.to_sexp();
+    let fingerprint = hash(skeleton.as_bytes());
+    let stable = hash(format!("{path}\0{kind}\0{name}\0{fingerprint}").as_bytes());
+    out.push(Symbol {
+        id: format!("ent_{}", &stable[..24]),
+        path: path.into(),
+        name,
+        kind: kind.into(),
+        line: span_node.start_position().row + 1,
+        end_line: span_node.end_position().row + 1,
+        signature,
+        fingerprint,
+    });
+}
+
+fn extract_js_ts_value_symbols(n: Node, src: &[u8], path: &str, out: &mut Vec<Symbol>) {
+    let parent_kind = n.parent().map(|p| p.kind());
+    let is_top_level = parent_kind == Some("program")
+        || n.parent()
+            .filter(|p| p.kind() == "export_statement")
+            .and_then(|p| p.parent())
+            .map(|gp| gp.kind() == "program")
+            .unwrap_or(false);
+
+    match n.kind() {
+        "expression_statement" => {
+            let mut w = n.walk();
+            let Some(mut assign) = n
+                .named_children(&mut w)
+                .find(|c| c.kind() == "assignment_expression")
+            else {
+                return;
+            };
+            let mut left_nodes = Vec::new();
+            let mut depth = 0usize;
+            let rhs = loop {
+                let Some(left) = assign.child_by_field_name("left") else {
+                    return;
+                };
+                left_nodes.push(left);
+                let Some(right) = assign.child_by_field_name("right") else {
+                    return;
+                };
+                if right.kind() == "assignment_expression" && depth < 8 {
+                    assign = right;
+                    depth += 1;
+                } else {
+                    break right;
+                }
+            };
+            let rhs_callable = is_js_ts_callable_node(rhs);
+
+            for left in left_nodes {
+                if left.kind() != "member_expression" {
+                    continue;
+                }
+                let Some(obj_node) = left.child_by_field_name("object") else {
+                    continue;
+                };
+                let Some(prop_node) = left.child_by_field_name("property") else {
+                    continue;
+                };
+                let obj = node_text(obj_node, src).trim().to_string();
+                let prop = node_text(prop_node, src).trim().to_string();
+                if obj.is_empty() || prop.is_empty() {
+                    continue;
+                }
+
+                if obj == "exports" || obj == "module.exports" {
+                    let kind = if rhs_callable { "FUNCTION" } else { "CONSTANT" };
+                    push_js_ts_sym(out, path, prop, kind, n, src);
+                } else if obj == "module" && prop == "exports" {
+                    if rhs_callable {
+                        let fn_name = rhs
+                            .child_by_field_name("name")
+                            .map(|nm| node_text(nm, src).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                Path::new(path)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("default")
+                                    .to_string()
+                            });
+                        push_js_ts_sym(out, path, fn_name, "FUNCTION", n, src);
+                    } else if rhs.kind() == "object" {
+                        let mut ow = rhs.walk();
+                        for ch in rhs.named_children(&mut ow) {
+                            match ch.kind() {
+                                "shorthand_property_identifier" => {
+                                    let name = node_text(ch, src).trim().to_string();
+                                    if !name.is_empty()
+                                        && !out.iter().any(|s| s.path == path && s.name == name)
+                                    {
+                                        push_js_ts_sym(out, path, name, "FUNCTION", ch, src);
+                                    }
+                                }
+                                "pair" => {
+                                    if let (Some(k), Some(v)) = (
+                                        ch.child_by_field_name("key"),
+                                        ch.child_by_field_name("value"),
+                                    ) {
+                                        let key = node_text(k, src)
+                                            .trim()
+                                            .trim_matches(|c| c == '"' || c == '\'')
+                                            .to_string();
+                                        let val_callable = is_js_ts_callable_node(v);
+                                        if !key.is_empty()
+                                            && (val_callable
+                                                || !out
+                                                    .iter()
+                                                    .any(|s| s.path == path && s.name == key))
+                                        {
+                                            let kind =
+                                                if val_callable { "FUNCTION" } else { "CONSTANT" };
+                                            push_js_ts_sym(out, path, key, kind, ch, src);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                } else if is_top_level && rhs_callable && obj != "this" {
+                    if let Some(cls) = obj.strip_suffix(".prototype") {
+                        push_js_ts_sym(out, path, format!("{cls}.{prop}"), "METHOD", n, src);
+                    } else {
+                        push_js_ts_sym(out, path, format!("{obj}.{prop}"), "FUNCTION", n, src);
+                    }
+                }
+            }
+        }
+        "lexical_declaration" | "variable_declaration" if is_top_level => {
+            let is_exported = parent_kind == Some("export_statement");
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                if ch.kind() != "variable_declarator" {
+                    continue;
+                }
+                let Some(name_node) = ch.child_by_field_name("name") else {
+                    continue;
+                };
+                if name_node.kind() != "identifier" {
+                    continue;
+                }
+                let name = node_text(name_node, src).trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let val_callable = ch
+                    .child_by_field_name("value")
+                    .is_some_and(is_js_ts_callable_node);
+                if val_callable {
+                    push_js_ts_sym(out, path, name, "FUNCTION", ch, src);
+                } else if is_exported {
+                    push_js_ts_sym(out, path, name, "CONSTANT", ch, src);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn visit_ast(
     n: Node,
     src: &[u8],
@@ -1548,6 +1769,8 @@ pub fn visit_ast(
                 extract_rust_members(n, src, &sym_id, members);
             }
         }
+    } else if lang == "javascript" || lang == "typescript" {
+        extract_js_ts_value_symbols(n, src, path, out);
     }
 
     let skip_children_imports =
@@ -1555,11 +1778,20 @@ pub fn visit_ast(
 
     if let Some(target) = extract_call_target(n, src, lang) {
         if !target.is_empty() && target.len() < 120 {
+            let evidence = if (lang == "typescript" || lang == "javascript")
+                && n.kind() == "call_expression"
+                && n.child_by_field_name("function")
+                    .is_some_and(|f| f.kind() == "member_expression")
+            {
+                "TS_MEMBER_CALL_EXPRESSION"
+            } else {
+                "AST_CALL_EXPRESSION"
+            };
             rels.push(Relationship {
                 source: path.into(),
                 target,
                 kind: "CALLS".into(),
-                evidence: "AST_CALL_EXPRESSION".into(),
+                evidence: evidence.into(),
                 confidence: 0.95,
                 line: n.start_position().row + 1,
                 is_external: false,

@@ -32,6 +32,17 @@ pub fn extract_call_target_v2(n: Node, src: &[u8], lang: &str) -> Option<String>
                         if prop.is_empty() {
                             return None;
                         }
+                        if let Some(obj) = func.child_by_field_name("object") {
+                            if obj.kind() == "member_expression" {
+                                if let Some(q) = obj
+                                    .child_by_field_name("property")
+                                    .map(|p| node_text(p, src))
+                                    .filter(|p| !p.is_empty() && p != "this" && p != "super")
+                                {
+                                    return Some(format!("{q}.{prop}"));
+                                }
+                            }
+                        }
                         return Some(prop);
                     }
                 }
@@ -810,6 +821,26 @@ fn extract_ts_node(
                                             is_external: is_ext,
                                         });
                                     }
+                                } else if ic_child.kind() == "namespace_import" {
+                                    let mut nsc = ic_child.walk();
+                                    let alias_opt = ic_child
+                                        .children(&mut nsc)
+                                        .filter(|c| c.kind() == "identifier")
+                                        .last()
+                                        .map(|c| node_text(c, src));
+                                    if let Some(ns_alias) = alias_opt {
+                                        if !ns_alias.is_empty() {
+                                            rels.push(Relationship {
+                                                source: path.into(),
+                                                target: format!("{target}::* AS {ns_alias}"),
+                                                kind: "IMPORTS_SYMBOL".into(),
+                                                evidence: "TREE_SITTER_NAMESPACE_IMPORT".into(),
+                                                confidence: 0.96,
+                                                line: ic_child.start_position().row + 1,
+                                                is_external: is_ext,
+                                            });
+                                        }
+                                    }
                                 } else if ic_child.kind() == "named_imports" {
                                     let mut ni_cursor = ic_child.walk();
                                     for spec_node in ic_child.children(&mut ni_cursor) {
@@ -856,8 +887,10 @@ fn extract_ts_node(
                         is_external: is_ext,
                     });
                     let mut c = n.walk();
+                    let mut has_clause = false;
                     for ch in n.children(&mut c) {
                         if ch.kind() == "export_clause" {
+                            has_clause = true;
                             let mut ec = ch.walk();
                             for es in ch.children(&mut ec) {
                                 if es.kind() == "export_specifier" {
@@ -878,7 +911,37 @@ fn extract_ts_node(
                                     }
                                 }
                             }
+                        } else if ch.kind() == "namespace_export" {
+                            has_clause = true;
+                            let mut nsc = ch.walk();
+                            if let Some(ns_id) =
+                                ch.children(&mut nsc).find(|x| x.kind() == "identifier")
+                            {
+                                let ns_name = node_text(ns_id, src);
+                                if !ns_name.is_empty() {
+                                    rels.push(Relationship {
+                                        source: path.into(),
+                                        target: format!("{target}::{ns_name}"),
+                                        kind: "IMPORTS_SYMBOL".into(),
+                                        evidence: "TREE_SITTER_REEXPORT_NAMESPACE".into(),
+                                        confidence: 0.98,
+                                        line: ch.start_position().row + 1,
+                                        is_external: is_ext,
+                                    });
+                                }
+                            }
                         }
+                    }
+                    if !has_clause {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: format!("{target}::*"),
+                            kind: "IMPORTS_SYMBOL".into(),
+                            evidence: "TREE_SITTER_REEXPORT_STAR".into(),
+                            confidence: 0.96,
+                            line,
+                            is_external: is_ext,
+                        });
                     }
                 }
             }

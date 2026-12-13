@@ -1496,39 +1496,50 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
     let mut symbol_lower_to_entries: BTreeMap<String, Vec<SymEntry>> = BTreeMap::new();
     let mut file_symbols_map: BTreeMap<String, Vec<SymEntry>> = BTreeMap::new();
 
+    let mut register_sym = |s: &SymEntry| {
+        symbol_name_to_entries
+            .entry(s.label.clone())
+            .or_default()
+            .push(s.clone());
+        symbol_lower_to_entries
+            .entry(s.label.to_ascii_lowercase())
+            .or_default()
+            .push(s.clone());
+        if let Some((_, dotted_bare)) = s.label.rsplit_once('.') {
+            if !dotted_bare.is_empty() {
+                symbol_name_to_entries
+                    .entry(dotted_bare.to_string())
+                    .or_default()
+                    .push(s.clone());
+                symbol_lower_to_entries
+                    .entry(dotted_bare.to_ascii_lowercase())
+                    .or_default()
+                    .push(s.clone());
+            }
+        }
+    };
+
     for (rel_path, syms) in &surviving_symbols_by_file {
         if current_files.contains_key(rel_path) && !tier1_changed_paths.contains(rel_path) {
             file_symbols_map.insert(rel_path.clone(), syms.clone());
             for s in syms {
-                symbol_name_to_entries
-                    .entry(s.label.clone())
-                    .or_default()
-                    .push(s.clone());
-                symbol_lower_to_entries
-                    .entry(s.label.to_ascii_lowercase())
-                    .or_default()
-                    .push(s.clone());
+                register_sym(s);
             }
         }
     }
     for item in &tier1_items {
         file_symbols_map.insert(item.rel_path.clone(), item.symbols.clone());
         for s in &item.symbols {
-            symbol_name_to_entries
-                .entry(s.label.clone())
-                .or_default()
-                .push(s.clone());
-            symbol_lower_to_entries
-                .entry(s.label.to_ascii_lowercase())
-                .or_default()
-                .push(s.clone());
+            register_sym(s);
         }
     }
     for list in symbol_name_to_entries.values_mut() {
         list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.dedup_by(|a, b| a.id == b.id);
     }
     for list in symbol_lower_to_entries.values_mut() {
         list.sort_by(|a, b| a.id.cmp(&b.id));
+        list.dedup_by(|a, b| a.id == b.id);
     }
 
     let all_changed_sym_names: BTreeSet<String> = old_changed_symbol_names
@@ -2892,13 +2903,38 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                     let qualified_scope: Vec<SymEntry> = if let Some(ref qual) =
                                         qual_opt
                                     {
+                                        let full_dotted = format!("{qual}.{bare_name}");
+                                        let direct_label_matches: Vec<SymEntry> = filtered_cands
+                                            .iter()
+                                            .filter(|c| {
+                                                (imported_files.contains(&c.rel_path)
+                                                    || c.rel_path == info.rel_path)
+                                                    && (c.label == target_clean
+                                                        || c.label == full_dotted)
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        let dir_prefix = format!("{}/", qual.trim_end_matches('/'));
                                         let mod_direct_matches: Vec<SymEntry> =
-                                            if let Some(ResolutionMatch::Unique(wf)) =
+                                            if !direct_label_matches.is_empty() {
+                                                direct_label_matches
+                                            } else if let Some(ResolutionMatch::Unique(wf)) =
                                                 resolve_workspace_file(qual)
                                             {
                                                 filtered_cands
                                                     .iter()
                                                     .filter(|c| c.rel_path == wf)
+                                                    .cloned()
+                                                    .collect()
+                                            } else if qual.contains('/') {
+                                                filtered_cands
+                                                    .iter()
+                                                    .filter(|c| {
+                                                        c.rel_path.starts_with(&dir_prefix)
+                                                            && (imported_files
+                                                                .contains(&c.rel_path)
+                                                                || c.rel_path == info.rel_path)
+                                                    })
                                                     .cloned()
                                                     .collect()
                                             } else {

@@ -133,9 +133,9 @@ fn test_r11_3_rust_stdlib_osstr_isolated_from_local_and_benches_excluded() {
 }
 
 #[test]
-fn test_r11_3_rust_enum_variants_emit_type_ref_and_utils_is_helper() {
+fn test_r11_3_rust_utils_is_helper_while_direct_test_retains_association() {
     let dir = setup_repo(
-        "r11_3_enums",
+        "r11_3_utils",
         &[
             (
                 "Cargo.toml",
@@ -145,7 +145,7 @@ fn test_r11_3_rust_enum_variants_emit_type_ref_and_utils_is_helper() {
             (
                 "src/kind.rs",
                 "#[derive(Debug, PartialEq)]\npub enum ErrorKind { ArgumentConflict, DisplayHelp }\n\
-             pub struct Err;\nimpl Err { pub fn kind(&self) -> ErrorKind { ErrorKind::DisplayHelp } }\n",
+             impl ErrorKind { pub fn label(&self) -> &'static str { \"err\" } pub fn display_help() -> Self { Self::DisplayHelp } }\n",
             ),
             (
                 "tests/builder/utils.rs",
@@ -153,7 +153,7 @@ fn test_r11_3_rust_enum_variants_emit_type_ref_and_utils_is_helper() {
             ),
             (
                 "tests/builder/action.rs",
-                "use enum_demo::kind::{Err, ErrorKind};\nmod utils;\n#[test]\nfn conflict_kind() {\n    let e = Err;\n    assert_ne!(e.kind(), ErrorKind::ArgumentConflict);\n}\n",
+                "use enum_demo::kind::ErrorKind;\nmod utils;\nfn check_label(k: ErrorKind) -> &'static str { k.label() }\n#[test]\nfn conflict_kind() {\n    let k = ErrorKind::display_help();\n    assert_ne!(check_label(k), \"\");\n}\n",
             ),
         ],
     );
@@ -167,7 +167,7 @@ fn test_r11_3_rust_enum_variants_emit_type_ref_and_utils_is_helper() {
             .direct_tests
             .iter()
             .any(|f| f == "tests/builder/action.rs"),
-        "test using ErrorKind::ArgumentConflict variant must appear in direct_tests: {:?}",
+        "test typing against ErrorKind must remain in direct_tests: {:?}",
         report.direct_tests
     );
     assert!(

@@ -1794,27 +1794,20 @@ fn extract_rust_node(
             }
         }
         "scoped_identifier" => {
-            let skip_parent = n.parent().is_some_and(|p| {
-                matches!(
-                    p.kind(),
-                    "scoped_identifier"
-                        | "use_declaration"
-                        | "scoped_use_list"
-                        | "use_as_clause"
-                        | "use_wildcard"
-                ) || (p.kind() == "call_expression"
-                    && p.child_by_field_name("function")
-                        .is_some_and(|f| f.id() == n.id()))
-            });
-            if !skip_parent {
+            if n.parent().is_some_and(|p| p.kind() == "arguments") {
                 let full = node_text(n, src);
                 if !is_rust_stdlib_path(&full) {
-                    if let Some((qual, _item)) = full.rsplit_once("::") {
+                    if let Some((qual, item)) = full.rsplit_once("::") {
+                        let item_trim = item.trim();
                         let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                        if type_seg
+                        if item_trim
                             .chars()
                             .next()
-                            .is_some_and(|c| c.is_ascii_uppercase())
+                            .is_some_and(|c| c.is_ascii_lowercase())
+                            && type_seg
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase())
                             && !is_primitive_or_builtin(type_seg, "rust")
                             && !matches!(
                                 type_seg,
@@ -1827,8 +1820,6 @@ fn extract_rust_node(
                                     | "TryInto"
                                     | "AsRef"
                                     | "Deref"
-                                    | "Option"
-                                    | "Result"
                             )
                         {
                             rels.push(Relationship {
@@ -1956,53 +1947,6 @@ fn extract_rust_node(
                             line: tt.start_position().row + 1,
                             is_external: is_known_external_package(target, "rust"),
                         });
-                    }
-                }
-                static MACRO_TYPE_REF_RE: std::sync::OnceLock<regex::Regex> =
-                    std::sync::OnceLock::new();
-                let type_re = MACRO_TYPE_REF_RE.get_or_init(|| {
-                    regex::Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)")
-                        .expect("valid macro type ref regex")
-                });
-                let mut seen_types: HashSet<String> = HashSet::new();
-                for cap in type_re.captures_iter(&tt_text) {
-                    let full = cap[1].trim();
-                    if is_rust_stdlib_path(full) {
-                        continue;
-                    }
-                    if let Some((qual, _item)) = full.rsplit_once("::") {
-                        let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                        if type_seg
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_uppercase())
-                            && !is_primitive_or_builtin(type_seg, "rust")
-                            && !matches!(
-                                type_seg,
-                                "Self"
-                                    | "Default"
-                                    | "Clone"
-                                    | "From"
-                                    | "Into"
-                                    | "TryFrom"
-                                    | "TryInto"
-                                    | "AsRef"
-                                    | "Deref"
-                                    | "Option"
-                                    | "Result"
-                            )
-                            && seen_types.insert(type_seg.to_string())
-                        {
-                            rels.push(Relationship {
-                                source: path.into(),
-                                target: type_seg.to_string(),
-                                kind: "REFERENCES".into(),
-                                evidence: "RUST_TYPE_REF".into(),
-                                confidence: 0.88,
-                                line: tt.start_position().row + 1,
-                                is_external: false,
-                            });
-                        }
                     }
                 }
             }

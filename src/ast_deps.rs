@@ -774,6 +774,16 @@ fn extract_simple_type_name(n: Node, src: &[u8]) -> Option<String> {
     }
 }
 
+fn is_rust_stdlib_path(raw: &str) -> bool {
+    let clean = raw
+        .trim()
+        .trim_start_matches('&')
+        .trim_start_matches("mut")
+        .trim()
+        .trim_start_matches("::");
+    clean.starts_with("std::") || clean.starts_with("core::") || clean.starts_with("alloc::")
+}
+
 fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<String>) {
     match n.kind() {
         "identifier" | "type_identifier" => {
@@ -798,12 +808,13 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             return;
         }
         "generic_type" => {
-            if let Some(base) = n
-                .child_by_field_name("name")
-                .and_then(|x| extract_simple_type_name(x, src))
-            {
-                if !is_primitive_or_builtin(&base, lang) {
-                    out.push(base);
+            if let Some(nm) = n.child_by_field_name("name") {
+                if !(lang == "rust" && is_rust_stdlib_path(&node_text(nm, src))) {
+                    if let Some(base) = extract_simple_type_name(nm, src) {
+                        if !is_primitive_or_builtin(&base, lang) {
+                            out.push(base);
+                        }
+                    }
                 }
             }
             if let Some(ta) = n.child_by_field_name("type_arguments") {
@@ -812,6 +823,9 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             return;
         }
         "scoped_type_identifier" | "nested_type_identifier" | "qualified_name" => {
+            if lang == "rust" && is_rust_stdlib_path(&node_text(n, src)) {
+                return;
+            }
             if let Some(base) = extract_simple_type_name(n, src) {
                 if !is_primitive_or_builtin(&base, lang) {
                     out.push(base);
@@ -1743,7 +1757,59 @@ fn extract_rust_node(
             if let Some(func) = n.child_by_field_name("function") {
                 if func.kind() == "scoped_identifier" {
                     let full = node_text(func, src);
-                    if let Some((qual, _method)) = full.rsplit_once("::") {
+                    if !is_rust_stdlib_path(&full) {
+                        if let Some((qual, _method)) = full.rsplit_once("::") {
+                            let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                            if type_seg
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase())
+                                && !is_primitive_or_builtin(type_seg, "rust")
+                                && !matches!(
+                                    type_seg,
+                                    "Self"
+                                        | "Default"
+                                        | "Clone"
+                                        | "From"
+                                        | "Into"
+                                        | "TryFrom"
+                                        | "TryInto"
+                                        | "AsRef"
+                                        | "Deref"
+                                )
+                            {
+                                rels.push(Relationship {
+                                    source: path.into(),
+                                    target: type_seg.to_string(),
+                                    kind: "REFERENCES".into(),
+                                    evidence: "RUST_TYPE_REF".into(),
+                                    confidence: 0.92,
+                                    line,
+                                    is_external: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "scoped_identifier" => {
+            let skip_parent = n.parent().is_some_and(|p| {
+                matches!(
+                    p.kind(),
+                    "scoped_identifier"
+                        | "use_declaration"
+                        | "scoped_use_list"
+                        | "use_as_clause"
+                        | "use_wildcard"
+                ) || (p.kind() == "call_expression"
+                    && p.child_by_field_name("function")
+                        .is_some_and(|f| f.id() == n.id()))
+            });
+            if !skip_parent {
+                let full = node_text(n, src);
+                if !is_rust_stdlib_path(&full) {
+                    if let Some((qual, _item)) = full.rsplit_once("::") {
                         let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
                         if type_seg
                             .chars()
@@ -1761,6 +1827,8 @@ fn extract_rust_node(
                                     | "TryInto"
                                     | "AsRef"
                                     | "Deref"
+                                    | "Option"
+                                    | "Result"
                             )
                         {
                             rels.push(Relationship {
@@ -1768,52 +1836,11 @@ fn extract_rust_node(
                                 target: type_seg.to_string(),
                                 kind: "REFERENCES".into(),
                                 evidence: "RUST_TYPE_REF".into(),
-                                confidence: 0.92,
+                                confidence: 0.90,
                                 line,
                                 is_external: false,
                             });
                         }
-                    }
-                }
-            }
-        }
-        "scoped_identifier" => {
-            if n.parent().is_some_and(|p| p.kind() == "arguments") {
-                let full = node_text(n, src);
-                if let Some((qual, item)) = full.rsplit_once("::") {
-                    let item_trim = item.trim();
-                    let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                    if item_trim
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_lowercase())
-                        && type_seg
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_uppercase())
-                        && !is_primitive_or_builtin(type_seg, "rust")
-                        && !matches!(
-                            type_seg,
-                            "Self"
-                                | "Default"
-                                | "Clone"
-                                | "From"
-                                | "Into"
-                                | "TryFrom"
-                                | "TryInto"
-                                | "AsRef"
-                                | "Deref"
-                        )
-                    {
-                        rels.push(Relationship {
-                            source: path.into(),
-                            target: type_seg.to_string(),
-                            kind: "REFERENCES".into(),
-                            evidence: "RUST_TYPE_REF".into(),
-                            confidence: 0.90,
-                            line,
-                            is_external: false,
-                        });
                     }
                 }
             }
@@ -1919,7 +1946,7 @@ fn extract_rust_node(
                     {
                         continue;
                     }
-                    if seen_targets.insert(target.to_string()) {
+                    if !is_rust_stdlib_path(target) && seen_targets.insert(target.to_string()) {
                         rels.push(Relationship {
                             source: path.into(),
                             target: target.to_string(),
@@ -1929,6 +1956,53 @@ fn extract_rust_node(
                             line: tt.start_position().row + 1,
                             is_external: is_known_external_package(target, "rust"),
                         });
+                    }
+                }
+                static MACRO_TYPE_REF_RE: std::sync::OnceLock<regex::Regex> =
+                    std::sync::OnceLock::new();
+                let type_re = MACRO_TYPE_REF_RE.get_or_init(|| {
+                    regex::Regex::new(r"\b([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)")
+                        .expect("valid macro type ref regex")
+                });
+                let mut seen_types: HashSet<String> = HashSet::new();
+                for cap in type_re.captures_iter(&tt_text) {
+                    let full = cap[1].trim();
+                    if is_rust_stdlib_path(full) {
+                        continue;
+                    }
+                    if let Some((qual, _item)) = full.rsplit_once("::") {
+                        let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                        if type_seg
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                            && !is_primitive_or_builtin(type_seg, "rust")
+                            && !matches!(
+                                type_seg,
+                                "Self"
+                                    | "Default"
+                                    | "Clone"
+                                    | "From"
+                                    | "Into"
+                                    | "TryFrom"
+                                    | "TryInto"
+                                    | "AsRef"
+                                    | "Deref"
+                                    | "Option"
+                                    | "Result"
+                            )
+                            && seen_types.insert(type_seg.to_string())
+                        {
+                            rels.push(Relationship {
+                                source: path.into(),
+                                target: type_seg.to_string(),
+                                kind: "REFERENCES".into(),
+                                evidence: "RUST_TYPE_REF".into(),
+                                confidence: 0.88,
+                                line: tt.start_position().row + 1,
+                                is_external: false,
+                            });
+                        }
                     }
                 }
             }
@@ -1997,6 +2071,8 @@ pub fn classify_test_role(rel_path: &str) -> TestFileRole {
             }
             if file_name == "mod.rs"
                 || file_name == "common.rs"
+                || file_name == "utils.rs"
+                || file_name == "util.rs"
                 || file_name.starts_with("common.")
                 || file_name.starts_with("helper")
                 || file_name.starts_with("fixture")

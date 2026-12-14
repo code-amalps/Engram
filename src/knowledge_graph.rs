@@ -6086,8 +6086,14 @@ fn is_demo_or_bench_rel(path: &str) -> bool {
     let lp = path.replace('\\', "/").to_ascii_lowercase();
     lp.starts_with("examples/")
         || lp.contains("/examples/")
+        || lp.starts_with("example/")
+        || lp.contains("/example/")
         || lp.starts_with("bench/")
         || lp.contains("/bench/")
+        || lp.starts_with("benches/")
+        || lp.contains("/benches/")
+        || lp.starts_with("benchmarks/")
+        || lp.contains("/benchmarks/")
 }
 
 fn split_identifier_tokens_lower(s: &str) -> Vec<String> {

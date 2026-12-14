@@ -51,6 +51,59 @@ pub struct Relationship {
     pub is_external: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonAliasRecord {
+    pub local_name: String,
+    pub target_module: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_symbol: Option<String>,
+    #[serde(default)]
+    pub is_external: bool,
+    #[serde(default)]
+    pub is_module_level: bool,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonCallSite {
+    pub line: usize,
+    pub callee_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    #[serde(default)]
+    pub is_locally_shadowed: bool,
+    #[serde(default)]
+    pub local_def_same_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_symbol: Option<String>,
+    #[serde(default)]
+    pub resolved_is_external: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PythonRefSite {
+    pub line: usize,
+    pub ref_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    #[serde(default)]
+    pub is_locally_shadowed: bool,
+    #[serde(default)]
+    pub local_def_same_file: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_module: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_target_symbol: Option<String>,
+    #[serde(default)]
+    pub resolved_is_external: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedFile {
     pub file: FileRecord,
@@ -58,6 +111,9 @@ pub struct ParsedFile {
     pub relationships: Vec<Relationship>,
     pub members: Vec<EntityMember>,
     pub parse_status: ParseStatus,
+    pub python_aliases: Vec<PythonAliasRecord>,
+    pub python_calls: Vec<PythonCallSite>,
+    pub python_refs: Vec<PythonRefSite>,
 }
 
 #[derive(Debug, Serialize)]
@@ -215,16 +271,24 @@ pub fn resolve_import_path(current_file: &str, spec: &str) -> String {
         let parent = Path::new(current_file).parent().unwrap_or(Path::new(""));
         let joined = parent.join(spec);
         let normalized = normalize_rel_path(&joined);
+        let default_ext = if current_file.ends_with(".js") || current_file.ends_with(".jsx") {
+            "js"
+        } else {
+            "ts"
+        };
+        if normalized.is_empty() || normalized == "." {
+            return format!("index.{default_ext}");
+        }
         let ext = Path::new(&normalized)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
         let is_code_ext = matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "json");
         if !is_code_ext {
-            if current_file.ends_with(".js") || current_file.ends_with(".jsx") {
-                format!("{normalized}.js")
+            if spec.ends_with('/') || spec == ".." || spec == "." {
+                format!("{normalized}/index.{default_ext}")
             } else {
-                format!("{normalized}.ts")
+                format!("{normalized}.{default_ext}")
             }
         } else {
             normalized
@@ -764,13 +828,21 @@ pub fn generate_bounded_excerpt(
     contracted.push(header_line.to_string());
 
     let mut added_members = 0;
+    let is_python = lang == "python";
+    let is_brace_lang = !matches!(lang, "python" | "unknown");
     for m in members {
         if m.member_kind == "constructor" {
-            contracted.push(format!("  {} {{ /* ... */ }}", m.signature));
+            if is_python {
+                contracted.push(format!("    {}: ...", m.signature));
+            } else {
+                contracted.push(format!("  {} {{ /* ... */ }}", m.signature));
+            }
             added_members += 1;
         } else if m.member_kind == "method" || m.member_kind == "overload_signature" {
             if m.visibility == "public" || m.visibility == "pub" {
-                if m.member_kind == "overload_signature" {
+                if is_python {
+                    contracted.push(format!("    {}: ...", m.signature));
+                } else if m.member_kind == "overload_signature" {
                     contracted.push(format!("  {};", m.signature));
                 } else {
                     contracted.push(format!("  {} {{ /* ... */ }}", m.signature));
@@ -779,7 +851,9 @@ pub fn generate_bounded_excerpt(
             }
         } else if m.member_kind == "field" {
             if m.visibility == "public" || m.visibility == "pub" {
-                if lang == "rust" {
+                if is_python {
+                    contracted.push(format!("    {}", m.signature));
+                } else if lang == "rust" {
                     contracted.push(format!("  {},", m.signature));
                 } else {
                     contracted.push(format!("  {};", m.signature));
@@ -793,10 +867,15 @@ pub fn generate_bounded_excerpt(
         for line in raw_slice.iter().take(30) {
             contracted.push(line.to_string());
         }
-        contracted.push("  // ... [remaining body elided]".to_string());
+        let elided = match lang {
+            "python" => "  # ... [remaining body elided]",
+            "unknown" => "  ... [remaining body elided]",
+            _ => "  // ... [remaining body elided]",
+        };
+        contracted.push(elided.to_string());
     }
 
-    if !contracted.last().map(|l| l.trim() == "}").unwrap_or(false) {
+    if is_brace_lang && !contracted.last().map(|l| l.trim() == "}").unwrap_or(false) {
         contracted.push("}".to_string());
     }
 
@@ -1259,6 +1338,14 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
         let iface_re = Regex::new(r#"(?m)^\s*(?:export\s+)?interface\s+([A-Za-z0-9_$]+)"#).ok();
         let fn_re =
             Regex::new(r#"(?m)^\s*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z0-9_$]+)"#).ok();
+        let cjs_fn_re = Regex::new(
+            r#"(?m)^\s*(?:module\.)?exports\.([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?function\b"#,
+        )
+        .ok();
+        let const_fn_re = Regex::new(
+            r#"(?m)^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z0-9_$]+)\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z0-9_$]+\s*=>)"#,
+        )
+        .ok();
 
         for (line_idx, line) in source.lines().enumerate() {
             let row = line_idx + 1;
@@ -1314,6 +1401,26 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
                         signature: sig,
                         fingerprint: fp,
                     });
+                }
+            }
+            for fn_like_re in [&cjs_fn_re, &const_fn_re] {
+                if let Some(re) = fn_like_re {
+                    if let Some(caps) = re.captures(line) {
+                        let name = caps[1].to_string();
+                        let sig = normalize_signature(line);
+                        let fp = hash(sig.as_bytes());
+                        let stable = hash(format!("{path}\0FUNCTION\0{name}\0{fp}").as_bytes());
+                        out.push(Symbol {
+                            id: format!("ent_{}", &stable[..24]),
+                            path: path.into(),
+                            name,
+                            kind: "FUNCTION".into(),
+                            line: row,
+                            end_line: row,
+                            signature: sig,
+                            fingerprint: fp,
+                        });
+                    }
                 }
             }
         }
@@ -1428,6 +1535,199 @@ pub fn extract_call_target(n: Node, src: &[u8], lang: &str) -> Option<String> {
     crate::ast_deps::extract_call_target_v2(n, src, lang)
 }
 
+fn is_js_ts_callable_node(node: Node) -> bool {
+    matches!(
+        node.kind(),
+        "function_expression" | "function" | "arrow_function" | "generator_function"
+    )
+}
+
+fn push_js_ts_sym(
+    out: &mut Vec<Symbol>,
+    path: &str,
+    name: String,
+    kind: &str,
+    span_node: Node,
+    src: &[u8],
+) {
+    if name.is_empty()
+        || out
+            .iter()
+            .any(|s| s.path == path && s.name == name && s.kind == kind)
+    {
+        return;
+    }
+    let full = node_text(span_node, src);
+    let first_line = full.lines().next().unwrap_or(&full);
+    let decl_sig = normalize_signature(first_line);
+    let signature = if decl_sig.is_empty() {
+        full.chars().take(300).collect::<String>()
+    } else {
+        decl_sig
+    };
+    let skeleton = span_node.to_sexp();
+    let fingerprint = hash(skeleton.as_bytes());
+    let stable = hash(format!("{path}\0{kind}\0{name}\0{fingerprint}").as_bytes());
+    out.push(Symbol {
+        id: format!("ent_{}", &stable[..24]),
+        path: path.into(),
+        name,
+        kind: kind.into(),
+        line: span_node.start_position().row + 1,
+        end_line: span_node.end_position().row + 1,
+        signature,
+        fingerprint,
+    });
+}
+
+fn extract_js_ts_value_symbols(n: Node, src: &[u8], path: &str, out: &mut Vec<Symbol>) {
+    let parent_kind = n.parent().map(|p| p.kind());
+    let is_top_level = parent_kind == Some("program")
+        || n.parent()
+            .filter(|p| p.kind() == "export_statement")
+            .and_then(|p| p.parent())
+            .map(|gp| gp.kind() == "program")
+            .unwrap_or(false);
+
+    match n.kind() {
+        "expression_statement" => {
+            let mut w = n.walk();
+            let Some(mut assign) = n
+                .named_children(&mut w)
+                .find(|c| c.kind() == "assignment_expression")
+            else {
+                return;
+            };
+            let mut left_nodes = Vec::new();
+            let mut depth = 0usize;
+            let rhs = loop {
+                let Some(left) = assign.child_by_field_name("left") else {
+                    return;
+                };
+                left_nodes.push(left);
+                let Some(right) = assign.child_by_field_name("right") else {
+                    return;
+                };
+                if right.kind() == "assignment_expression" && depth < 8 {
+                    assign = right;
+                    depth += 1;
+                } else {
+                    break right;
+                }
+            };
+            let rhs_callable = is_js_ts_callable_node(rhs);
+
+            for left in left_nodes {
+                if left.kind() != "member_expression" {
+                    continue;
+                }
+                let Some(obj_node) = left.child_by_field_name("object") else {
+                    continue;
+                };
+                let Some(prop_node) = left.child_by_field_name("property") else {
+                    continue;
+                };
+                let obj = node_text(obj_node, src).trim().to_string();
+                let prop = node_text(prop_node, src).trim().to_string();
+                if obj.is_empty() || prop.is_empty() {
+                    continue;
+                }
+
+                if obj == "exports" || obj == "module.exports" {
+                    let kind = if rhs_callable { "FUNCTION" } else { "CONSTANT" };
+                    push_js_ts_sym(out, path, prop, kind, n, src);
+                } else if obj == "module" && prop == "exports" {
+                    if rhs_callable {
+                        let fn_name = rhs
+                            .child_by_field_name("name")
+                            .map(|nm| node_text(nm, src).trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| {
+                                Path::new(path)
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("default")
+                                    .to_string()
+                            });
+                        push_js_ts_sym(out, path, fn_name, "FUNCTION", n, src);
+                    } else if rhs.kind() == "object" {
+                        let mut ow = rhs.walk();
+                        for ch in rhs.named_children(&mut ow) {
+                            match ch.kind() {
+                                "shorthand_property_identifier" => {
+                                    let name = node_text(ch, src).trim().to_string();
+                                    if !name.is_empty()
+                                        && !out.iter().any(|s| s.path == path && s.name == name)
+                                    {
+                                        push_js_ts_sym(out, path, name, "FUNCTION", ch, src);
+                                    }
+                                }
+                                "pair" => {
+                                    if let (Some(k), Some(v)) = (
+                                        ch.child_by_field_name("key"),
+                                        ch.child_by_field_name("value"),
+                                    ) {
+                                        let key = node_text(k, src)
+                                            .trim()
+                                            .trim_matches(|c| c == '"' || c == '\'')
+                                            .to_string();
+                                        let val_callable = is_js_ts_callable_node(v);
+                                        if !key.is_empty()
+                                            && (val_callable
+                                                || !out
+                                                    .iter()
+                                                    .any(|s| s.path == path && s.name == key))
+                                        {
+                                            let kind =
+                                                if val_callable { "FUNCTION" } else { "CONSTANT" };
+                                            push_js_ts_sym(out, path, key, kind, ch, src);
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                } else if is_top_level && rhs_callable && obj != "this" {
+                    if let Some(cls) = obj.strip_suffix(".prototype") {
+                        push_js_ts_sym(out, path, format!("{cls}.{prop}"), "METHOD", n, src);
+                    } else {
+                        push_js_ts_sym(out, path, format!("{obj}.{prop}"), "FUNCTION", n, src);
+                    }
+                }
+            }
+        }
+        "lexical_declaration" | "variable_declaration" if is_top_level => {
+            let is_exported = parent_kind == Some("export_statement");
+            let mut w = n.walk();
+            for ch in n.named_children(&mut w) {
+                if ch.kind() != "variable_declarator" {
+                    continue;
+                }
+                let Some(name_node) = ch.child_by_field_name("name") else {
+                    continue;
+                };
+                if name_node.kind() != "identifier" {
+                    continue;
+                }
+                let name = node_text(name_node, src).trim().to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let val_callable = ch
+                    .child_by_field_name("value")
+                    .is_some_and(is_js_ts_callable_node);
+                if val_callable {
+                    push_js_ts_sym(out, path, name, "FUNCTION", ch, src);
+                } else if is_exported {
+                    push_js_ts_sym(out, path, name, "CONSTANT", ch, src);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn visit_ast(
     n: Node,
     src: &[u8],
@@ -1477,18 +1777,51 @@ pub fn visit_ast(
                 extract_rust_members(n, src, &sym_id, members);
             }
         }
+    } else if lang == "javascript" || lang == "typescript" {
+        extract_js_ts_value_symbols(n, src, path, out);
     }
 
     let skip_children_imports =
         crate::ast_deps::extract_node_relationships(n, src, path, lang, rels);
 
-    if let Some(target) = extract_call_target(n, src, lang) {
+    if let Some(mut target) = extract_call_target(n, src, lang) {
         if !target.is_empty() && target.len() < 120 {
+            let evidence = if (lang == "typescript" || lang == "javascript")
+                && n.kind() == "call_expression"
+                && n.child_by_field_name("function")
+                    .is_some_and(|f| f.kind() == "member_expression")
+            {
+                if !target.contains('.') {
+                    if let Some(obj) = n
+                        .child_by_field_name("function")
+                        .and_then(|f| f.child_by_field_name("object"))
+                    {
+                        if obj.kind() == "identifier" {
+                            let q = node_text(obj, src);
+                            let ns_suffix = format!("::* AS {q}");
+                            if !q.is_empty()
+                                && rels.iter().any(|r| {
+                                    r.evidence == "TREE_SITTER_NAMESPACE_IMPORT"
+                                        && r.target.ends_with(&ns_suffix)
+                                })
+                            {
+                                let prefixed = format!("{q}.{target}");
+                                if prefixed.len() < 120 {
+                                    target = prefixed;
+                                }
+                            }
+                        }
+                    }
+                }
+                "TS_MEMBER_CALL_EXPRESSION"
+            } else {
+                "AST_CALL_EXPRESSION"
+            };
             rels.push(Relationship {
                 source: path.into(),
                 target,
                 kind: "CALLS".into(),
-                evidence: "AST_CALL_EXPRESSION".into(),
+                evidence: evidence.into(),
                 confidence: 0.95,
                 line: n.start_position().row + 1,
                 is_external: false,
@@ -1520,6 +1853,16 @@ pub fn visit(
 }
 
 pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result<ParsedFile> {
+    parse_file_ast_with_manifests(root, rel, bytes, rev, None)
+}
+
+fn parse_file_ast_with_manifests(
+    root: &Path,
+    rel: &str,
+    bytes: &[u8],
+    rev: &str,
+    manifests_opt: Option<&crate::ast_deps::WorkspaceManifestInfo>,
+) -> Result<ParsedFile> {
     let path = Path::new(rel);
     let lang = match language(path) {
         Some(l) => l,
@@ -1536,6 +1879,9 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
                 relationships: Vec::new(),
                 members: Vec::new(),
                 parse_status: ParseStatus::NotAvailable,
+                python_aliases: Vec::new(),
+                python_calls: Vec::new(),
+                python_refs: Vec::new(),
             });
         }
     };
@@ -1559,6 +1905,9 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
             relationships: rels,
             members: Vec::new(),
             parse_status: ParseStatus::Complete,
+            python_aliases: Vec::new(),
+            python_calls: Vec::new(),
+            python_refs: Vec::new(),
         });
     }
 
@@ -1579,6 +1928,9 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
             relationships: rels,
             members: Vec::new(),
             parse_status: ParseStatus::Complete,
+            python_aliases: Vec::new(),
+            python_calls: Vec::new(),
+            python_refs: Vec::new(),
         });
     }
 
@@ -1609,6 +1961,22 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         &mut members,
         rev,
     );
+
+    if matches!(lang, "rust" | "typescript" | "javascript" | "csharp") {
+        let owned_manifests;
+        let manifests = match manifests_opt {
+            Some(m) => m,
+            None => {
+                owned_manifests = crate::ast_deps::load_workspace_manifest_info(root);
+                &owned_manifests
+            }
+        };
+        for r in &mut rels {
+            if r.is_external && manifests.owns_specifier(&r.target, lang) {
+                r.is_external = false;
+            }
+        }
+    }
 
     // If syntax errors occurred, run fallback extraction to catch symbols swallowed by error recovery
     if has_error {
@@ -1660,8 +2028,31 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         }
     }
 
+    if lang == "python" {
+        crate::ast_deps::extract_python_module_constants(
+            tree.root_node(),
+            source.as_bytes(),
+            rel,
+            &mut symbols,
+        );
+    }
+
     // Enrich cross-file paths on disk & resolve test-to-target relationships cleanly
     crate::ast_deps::enrich_paths_with_root(root, rel, lang, &mut rels, &symbols);
+
+    let (python_aliases, python_calls, python_refs) = if lang == "python" {
+        let (aliases, calls, refs) = crate::ast_deps::extract_python_scope_calls_and_refs(
+            root,
+            tree.root_node(),
+            source.as_bytes(),
+            rel,
+        );
+        crate::ast_deps::apply_python_call_resolutions(&calls, &mut rels);
+        crate::ast_deps::append_python_constant_ref_relationships(&refs, rel, &mut rels);
+        (aliases, calls, refs)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
 
     let display = redact(&source);
     let record = FileRecord {
@@ -1676,6 +2067,9 @@ pub fn parse_file_ast(root: &Path, rel: &str, bytes: &[u8], rev: &str) -> Result
         relationships: rels,
         members,
         parse_status,
+        python_aliases,
+        python_calls,
+        python_refs,
     })
 }
 
@@ -1689,68 +2083,136 @@ pub fn parse_file(
     Ok((parsed.file, parsed.symbols, parsed.relationships))
 }
 
-pub fn reconcile_symbol_ids(
-    tx: &Transaction<'_>,
-    symbols: &mut [Symbol],
-    current_paths: &HashSet<String>,
-    assigned_ids: &mut HashSet<String>,
-) -> Result<()> {
-    let previous: Vec<(String, String, String, String, usize, String)> = {
+struct SymbolReconcileIndex {
+    exact_name: HashMap<(String, String, String), Vec<(String, usize)>>,
+    same_file_shape: HashMap<(String, String, String), Vec<String>>,
+    global_shape: HashMap<(String, String), Vec<(String, String)>>,
+    is_empty: bool,
+}
+
+impl SymbolReconcileIndex {
+    fn from_tx(tx: &Transaction<'_>) -> Result<Self> {
+        let has_rows: i64 = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM entity_versions WHERE invalidated_at_revision IS NULL LIMIT 1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if has_rows == 0 {
+            return Ok(Self {
+                exact_name: HashMap::new(),
+                same_file_shape: HashMap::new(),
+                global_shape: HashMap::new(),
+                is_empty: true,
+            });
+        }
+        let mut exact_name: HashMap<(String, String, String), Vec<(String, usize)>> =
+            HashMap::new();
+        let mut same_file_shape: HashMap<(String, String, String), Vec<String>> = HashMap::new();
+        let mut global_shape: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
         let mut stmt = tx.prepare(
             "SELECT entity_id, path, name, kind, start_line, ast_fingerprint
              FROM entity_versions WHERE invalidated_at_revision IS NULL",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
                 r.get::<_, usize>(4)?,
-                r.get(5)?,
+                r.get::<_, String>(5)?,
             ))
         })?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    for symbol in symbols {
-        let mut exact_name: Vec<_> = previous
-            .iter()
-            .filter(|(id, path, name, kind, _, _)| {
-                path == &symbol.path
-                    && name == &symbol.name
-                    && kind == &symbol.kind
-                    && !assigned_ids.contains(id)
-            })
-            .collect();
-        exact_name.sort_by_key(|(_, _, _, _, line, _)| line.abs_diff(symbol.line));
-        let same_file_shape: Vec<_> = previous
-            .iter()
-            .filter(|(id, path, _, kind, _, fingerprint)| {
-                path == &symbol.path
-                    && kind == &symbol.kind
-                    && !assigned_ids.contains(id)
-                    && fingerprint == &symbol.fingerprint
-            })
-            .collect();
-        let global_shape: Vec<_> = previous
-            .iter()
-            .filter(|(id, old_path, _, kind, _, fingerprint)| {
-                kind == &symbol.kind
-                    && !current_paths.contains(old_path)
-                    && !assigned_ids.contains(id)
-                    && fingerprint == &symbol.fingerprint
-            })
-            .collect();
-        let chosen = exact_name
-            .first()
-            .map(|entry| entry.0.clone())
-            .or_else(|| (same_file_shape.len() == 1).then(|| same_file_shape[0].0.clone()))
-            .or_else(|| (global_shape.len() == 1).then(|| global_shape[0].0.clone()));
-        if let Some(id) = chosen {
-            assigned_ids.insert(id.clone());
-            symbol.id = id;
+        for row in rows {
+            let (id, path, name, kind, start_line, fp) = row?;
+            exact_name
+                .entry((path.clone(), name, kind.clone()))
+                .or_default()
+                .push((id.clone(), start_line));
+            same_file_shape
+                .entry((path.clone(), kind.clone(), fp.clone()))
+                .or_default()
+                .push(id.clone());
+            global_shape.entry((kind, fp)).or_default().push((id, path));
+        }
+        Ok(Self {
+            exact_name,
+            same_file_shape,
+            global_shape,
+            is_empty: false,
+        })
+    }
+
+    fn reconcile(
+        &self,
+        symbols: &mut [Symbol],
+        current_paths: &HashSet<String>,
+        assigned_ids: &mut HashSet<String>,
+    ) {
+        if self.is_empty || symbols.is_empty() {
+            return;
+        }
+        for symbol in symbols {
+            let exact_choice = self
+                .exact_name
+                .get(&(
+                    symbol.path.clone(),
+                    symbol.name.clone(),
+                    symbol.kind.clone(),
+                ))
+                .and_then(|cands| {
+                    cands
+                        .iter()
+                        .filter(|(id, _)| !assigned_ids.contains(id))
+                        .min_by_key(|(_, line)| line.abs_diff(symbol.line))
+                        .map(|(id, _)| id.clone())
+                });
+            let chosen = exact_choice
+                .or_else(|| {
+                    self.same_file_shape
+                        .get(&(
+                            symbol.path.clone(),
+                            symbol.kind.clone(),
+                            symbol.fingerprint.clone(),
+                        ))
+                        .and_then(|cands| {
+                            let avail: Vec<&String> = cands
+                                .iter()
+                                .filter(|id| !assigned_ids.contains(*id))
+                                .collect();
+                            (avail.len() == 1).then(|| avail[0].clone())
+                        })
+                })
+                .or_else(|| {
+                    self.global_shape
+                        .get(&(symbol.kind.clone(), symbol.fingerprint.clone()))
+                        .and_then(|cands| {
+                            let avail: Vec<&String> = cands
+                                .iter()
+                                .filter(|(id, old_path)| {
+                                    !current_paths.contains(old_path) && !assigned_ids.contains(id)
+                                })
+                                .map(|(id, _)| id)
+                                .collect();
+                            (avail.len() == 1).then(|| avail[0].clone())
+                        })
+                });
+            if let Some(id) = chosen {
+                assigned_ids.insert(id.clone());
+                symbol.id = id;
+            }
         }
     }
+}
+
+pub fn reconcile_symbol_ids(
+    tx: &Transaction<'_>,
+    symbols: &mut [Symbol],
+    current_paths: &HashSet<String>,
+    assigned_ids: &mut HashSet<String>,
+) -> Result<()> {
+    let index = SymbolReconcileIndex::from_tx(tx)?;
+    index.reconcile(symbols, current_paths, assigned_ids);
     Ok(())
 }
 
@@ -1882,6 +2344,9 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
     let mut seen = HashSet::new();
     let current_paths: HashSet<String> = files.iter().map(|(_, path)| path.clone()).collect();
     let mut assigned_entity_ids = HashSet::new();
+    let reconcile_index = SymbolReconcileIndex::from_tx(&tx)?;
+    let workspace_manifests = crate::ast_deps::load_workspace_manifest_info(&root);
+    let ts_now = now();
     let mut changed_files_list: Vec<String> = Vec::new();
     let mut changed_symbols_list: Vec<String> = Vec::new();
     for (abs, rel) in &files {
@@ -1930,7 +2395,8 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         } else {
             bytes
         };
-        let parsed = parse_file_ast(&root, rel, &bytes, &rev)?;
+        let parsed =
+            parse_file_ast_with_manifests(&root, rel, &bytes, &rev, Some(&workspace_manifests))?;
         let file = parsed.file;
         let mut symbols = parsed.symbols;
         let rels = parsed.relationships;
@@ -1938,7 +2404,7 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         let parse_status = parsed.parse_status;
 
         let old_ids: Vec<String> = symbols.iter().map(|s| s.id.clone()).collect();
-        reconcile_symbol_ids(&tx, &mut symbols, &current_paths, &mut assigned_entity_ids)?;
+        reconcile_index.reconcile(&mut symbols, &current_paths, &mut assigned_entity_ids);
         let id_map: HashMap<String, String> = old_ids
             .into_iter()
             .zip(symbols.iter().map(|s| s.id.clone()))
@@ -1959,72 +2425,153 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         for s in &symbols {
             changed_symbols_list.push(s.name.clone());
         }
-        tx.execute(
-            "INSERT INTO files(path, content_hash, analysis_key, language, excerpt, revision, analyzed_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?7)
-             ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash, analysis_key=excluded.analysis_key, language=excluded.language, excerpt=excluded.excerpt, revision=excluded.revision, analyzed_at=excluded.analyzed_at",
-            params![file.path, file.hash, file_analysis_key, file.language, file.excerpt, rev, now()]
-        )?;
-        tx.execute("UPDATE entities SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL", params![rev, rel])?;
-        tx.execute("UPDATE entity_versions SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL", params![rev, rel])?;
-        tx.execute("UPDATE relationships SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL", params![rev, rel])?;
-        tx.execute("DELETE FROM entity_members WHERE entity_id IN (SELECT entity_id FROM entities WHERE path = ?1)", [&rel])?;
+        {
+            let mut stmt_files = tx.prepare_cached(
+                "INSERT INTO files(path, content_hash, analysis_key, language, excerpt, revision, analyzed_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(path) DO UPDATE SET content_hash=excluded.content_hash, analysis_key=excluded.analysis_key, language=excluded.language, excerpt=excluded.excerpt, revision=excluded.revision, analyzed_at=excluded.analyzed_at",
+            )?;
+            stmt_files.execute(params![
+                file.path,
+                file.hash,
+                file_analysis_key,
+                file.language,
+                file.excerpt,
+                rev,
+                &ts_now
+            ])?;
+            tx.prepare_cached("UPDATE entities SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL")?
+                .execute(params![rev, rel])?;
+            tx.prepare_cached("UPDATE entity_versions SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL")?
+                .execute(params![rev, rel])?;
+            tx.prepare_cached("UPDATE relationships SET invalidated_at_revision=?1 WHERE path=?2 AND invalidated_at_revision IS NULL")?
+                .execute(params![rev, rel])?;
+            tx.prepare_cached("DELETE FROM entity_members WHERE entity_id IN (SELECT entity_id FROM entities WHERE path = ?1)")?
+                .execute([&rel])?;
+        }
 
-        for s in symbols {
-            tx.execute("INSERT OR IGNORE INTO entity_identity(entity_id, kind, created_at_revision) VALUES(?1,?2,?3)", params![s.id, s.kind, rev])?;
-            tx.execute(
+        if !symbols.is_empty() {
+            let mut stmt_ident = tx.prepare_cached(
+                "INSERT OR IGNORE INTO entity_identity(entity_id, kind, created_at_revision) VALUES(?1,?2,?3)",
+            )?;
+            let mut stmt_ver = tx.prepare_cached(
                 "INSERT OR REPLACE INTO entity_versions(version_id, entity_id, path, name, kind, start_line, end_line, signature, ast_fingerprint, created_at_revision, invalidated_at_revision, status)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,NULL,'OBSERVED')",
-                params![Uuid::new_v4().to_string(), s.id, s.path, s.name, s.kind, s.line as i64, s.end_line as i64, s.signature, s.fingerprint, rev]
             )?;
-            tx.execute(
+            let mut stmt_ent = tx.prepare_cached(
                 "INSERT OR REPLACE INTO entities(entity_id, path, name, kind, start_line, end_line, signature, ast_fingerprint, created_at_revision, invalidated_at_revision, status, parse_status, is_external)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,NULL,'OBSERVED',?10,0)",
-                params![s.id, s.path, s.name, s.kind, s.line as i64, s.end_line as i64, s.signature, s.fingerprint, rev, parse_status.as_str()]
             )?;
-            let properties = json!({
-                "name": &s.name,
-                "kind": &s.kind,
-                "signature": &s.signature,
-                "path": &s.path,
-                "start_line": s.line,
-                "end_line": s.end_line,
-                "ast_fingerprint": &s.fingerprint
-            });
-            tx.execute(
+            let mut stmt_obs = tx.prepare_cached(
                 "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
                  VALUES(?1,?2,?3,'STATIC_SYMBOL',?4,?5)",
-                params![Uuid::new_v4().to_string(), s.id, rev, properties.to_string(), now()]
             )?;
-            tx.execute(
+            let mut stmt_ev = tx.prepare_cached(
                 "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
                  VALUES(?1,?2,'ENTITY','EXTRACTED',0.99,'TREE_SITTER',?3,?4,?5,NULL,'UNCONTESTED',?6)",
-                params![Uuid::new_v4().to_string(), s.id, s.path, s.line as i64, now(), json!({"parser":"tree-sitter","fingerprint":s.fingerprint}).to_string()]
             )?;
+            for s in symbols {
+                stmt_ident.execute(params![s.id, s.kind, rev])?;
+                stmt_ver.execute(params![
+                    Uuid::new_v4().to_string(),
+                    s.id,
+                    s.path,
+                    s.name,
+                    s.kind,
+                    s.line as i64,
+                    s.end_line as i64,
+                    s.signature,
+                    s.fingerprint,
+                    rev
+                ])?;
+                stmt_ent.execute(params![
+                    s.id,
+                    s.path,
+                    s.name,
+                    s.kind,
+                    s.line as i64,
+                    s.end_line as i64,
+                    s.signature,
+                    s.fingerprint,
+                    rev,
+                    parse_status.as_str()
+                ])?;
+                let properties = json!({
+                    "name": &s.name,
+                    "kind": &s.kind,
+                    "signature": &s.signature,
+                    "path": &s.path,
+                    "start_line": s.line,
+                    "end_line": s.end_line,
+                    "ast_fingerprint": &s.fingerprint
+                });
+                stmt_obs.execute(params![
+                    Uuid::new_v4().to_string(),
+                    s.id,
+                    rev,
+                    properties.to_string(),
+                    &ts_now
+                ])?;
+                stmt_ev.execute(params![
+                    Uuid::new_v4().to_string(),
+                    s.id,
+                    s.path,
+                    s.line as i64,
+                    &ts_now,
+                    json!({"parser":"tree-sitter","fingerprint":s.fingerprint}).to_string()
+                ])?;
+            }
         }
         insert_entity_members(&tx, &members)?;
 
-        for r in rels {
-            let relationship_id = format!(
-                "rel_{}",
-                &hash(format!("{}\0{}\0{}\0{}", rel, r.kind, r.target, r.line).as_bytes())[..24]
-            );
-            let is_ext = if r.is_external { 1 } else { 0 };
-            tx.execute(
+        if !rels.is_empty() {
+            let mut stmt_rel = tx.prepare_cached(
                 "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
                  VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![r.source, r.target, r.kind, r.evidence, r.confidence, rel, r.line as i64, rev, is_ext]
             )?;
-            tx.execute(
+            let mut stmt_obs_r = tx.prepare_cached(
                 "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
                  VALUES(?1,?2,?3,'STATIC_RELATIONSHIP',?4,?5)",
-                params![Uuid::new_v4().to_string(), relationship_id, rev, json!({"type":&r.kind,"target":&r.target,"path":rel,"line":r.line}).to_string(), now()]
             )?;
-            tx.execute(
+            let mut stmt_ev_r = tx.prepare_cached(
                 "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
                  VALUES(?1,?2,'RELATIONSHIP','EXTRACTED',?3,'TREE_SITTER',?4,?5,?6,NULL,'UNCONTESTED',?7)",
-                params![Uuid::new_v4().to_string(), relationship_id, r.confidence, rel, r.line as i64, now(), json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()]
             )?;
+            for r in rels {
+                let relationship_id = format!(
+                    "rel_{}",
+                    &hash(format!("{}\0{}\0{}\0{}", rel, r.kind, r.target, r.line).as_bytes())
+                        [..24]
+                );
+                let is_ext = if r.is_external { 1 } else { 0 };
+                stmt_rel.execute(params![
+                    r.source,
+                    r.target,
+                    r.kind,
+                    r.evidence,
+                    r.confidence,
+                    rel,
+                    r.line as i64,
+                    rev,
+                    is_ext
+                ])?;
+                stmt_obs_r.execute(params![
+                    Uuid::new_v4().to_string(),
+                    relationship_id,
+                    rev,
+                    json!({"type":&r.kind,"target":&r.target,"path":rel,"line":r.line}).to_string(),
+                    &ts_now
+                ])?;
+                stmt_ev_r.execute(params![
+                    Uuid::new_v4().to_string(),
+                    relationship_id,
+                    r.confidence,
+                    rel,
+                    r.line as i64,
+                    &ts_now,
+                    json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()
+                ])?;
+            }
         }
     }
 
@@ -2043,6 +2590,18 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         let go_refs: Vec<(&str, &crate::go_parser::GoFileAst)> =
             go_file_asts.iter().map(|(p, a)| (p.as_str(), a)).collect();
         let cross_iface_rels = crate::go_parser::infer_cross_file_go_interfaces(&go_refs);
+        let mut stmt_go_rel = tx.prepare_cached(
+            "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )?;
+        let mut stmt_go_obs = tx.prepare_cached(
+            "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
+             VALUES(?1,?2,?3,'STATIC_RELATIONSHIP',?4,?5)",
+        )?;
+        let mut stmt_go_ev = tx.prepare_cached(
+            "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
+             VALUES(?1,?2,'RELATIONSHIP','EXTRACTED',?3,'TREE_SITTER',?4,?5,?6,NULL,'UNCONTESTED',?7)",
+        )?;
         for r in cross_iface_rels {
             let path = r.source.split("::").next().unwrap_or(&r.source);
             let relationship_id = format!(
@@ -2050,21 +2609,33 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
                 &hash(format!("{}\0{}\0{}\0{}", path, r.kind, r.target, r.line).as_bytes())[..24]
             );
             let is_ext = if r.is_external { 1 } else { 0 };
-            tx.execute(
-                "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![r.source, r.target, r.kind, r.evidence, r.confidence, path, r.line as i64, rev, is_ext]
-            )?;
-            tx.execute(
-                "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
-                 VALUES(?1,?2,?3,'STATIC_RELATIONSHIP',?4,?5)",
-                params![Uuid::new_v4().to_string(), relationship_id, rev, json!({"type":&r.kind,"target":&r.target,"path":path,"line":r.line}).to_string(), now()]
-            )?;
-            tx.execute(
-                "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
-                 VALUES(?1,?2,'RELATIONSHIP','EXTRACTED',?3,'TREE_SITTER',?4,?5,?6,NULL,'UNCONTESTED',?7)",
-                params![Uuid::new_v4().to_string(), relationship_id, r.confidence, path, r.line as i64, now(), json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()]
-            )?;
+            stmt_go_rel.execute(params![
+                r.source,
+                r.target,
+                r.kind,
+                r.evidence,
+                r.confidence,
+                path,
+                r.line as i64,
+                rev,
+                is_ext
+            ])?;
+            stmt_go_obs.execute(params![
+                Uuid::new_v4().to_string(),
+                relationship_id,
+                rev,
+                json!({"type":&r.kind,"target":&r.target,"path":path,"line":r.line}).to_string(),
+                now()
+            ])?;
+            stmt_go_ev.execute(params![
+                Uuid::new_v4().to_string(),
+                relationship_id,
+                r.confidence,
+                path,
+                r.line as i64,
+                now(),
+                json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()
+            ])?;
         }
     }
 
@@ -2083,7 +2654,7 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
             removed += 1;
         }
     }
-    if !changed_files_list.is_empty() {
+    if !changed_files_list.is_empty() && changed_files_list.len() < seen.len() {
         if let Ok(dependents) = crate::incremental::find_tier2_relational_dependents(
             &tx,
             &changed_files_list,
@@ -2101,6 +2672,11 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         "INSERT INTO metadata(key, value) VALUES('head_revision', ?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [&rev],
+    )?;
+    tx.execute(
+        "INSERT INTO metadata(key, value) VALUES('config_hash', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [&project_config_hash],
     )?;
     tx.execute(
         "INSERT INTO metadata(key, value) VALUES('index_generation', '1')
@@ -2150,6 +2726,23 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
             hashes.insert(k, v);
         }
     }
+    let mut meta_cache: HashMap<String, (i64, i64, String)> = HashMap::new();
+    if let Ok(mut ms) =
+        conn.prepare("SELECT path, mtime_ns, size_bytes, content_hash FROM file_meta_cache")
+    {
+        if let Ok(rows) = ms.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) {
+            for (p, mt, sz, h) in rows.flatten() {
+                meta_cache.insert(p, (mt, sz, h));
+            }
+        }
+    }
     let mut stale = stored_cfg.as_deref() != Some(cur_cfg.as_str());
     let mut scanned = HashSet::new();
     let engine = crate::discovery::DiscoveryEngine::new_shared(&root);
@@ -2163,10 +2756,6 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
             if language(p).is_none() {
                 continue;
             }
-            let Ok(b) = fs::read(p) else { continue };
-            if b.len() > 2_000_000 || b.contains(&0) {
-                continue;
-            }
             let p_norm = crate::discovery::normalize_path(p);
             let Ok(rel) = p_norm
                 .strip_prefix(engine.root())
@@ -2175,6 +2764,32 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
                 continue;
             };
             let rel = rel.to_string_lossy().replace('\\', "/");
+            if let Ok(meta) = fs::metadata(p) {
+                let sz = meta.len();
+                if sz > 2_000_000 {
+                    continue;
+                }
+                let mt = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                if let Some((c_mt, c_sz, c_hash)) = meta_cache.get(&rel) {
+                    if *c_mt == mt && *c_sz == sz as i64 {
+                        scanned.insert(rel.clone());
+                        if hashes.get(&rel) != Some(c_hash) {
+                            stale = true;
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Ok(b) = fs::read(p) else { continue };
+            if b.len() > 2_000_000 || b.contains(&0) {
+                continue;
+            }
             scanned.insert(rel.clone());
             if hashes.get(&rel) != Some(&hash(&b)) {
                 stale = true;

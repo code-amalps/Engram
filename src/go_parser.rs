@@ -118,6 +118,20 @@ pub struct GoMethod {
     pub signature: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoCallSite {
+    pub target: String,
+    pub qualifier: Option<String>,
+    pub bare_name: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoTypeRef {
+    pub target: String,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct GoFileAst {
     pub package: Option<GoPackage>,
@@ -126,6 +140,8 @@ pub struct GoFileAst {
     pub interfaces: Vec<GoInterfaceDef>,
     pub functions: Vec<GoFunction>,
     pub methods: Vec<GoMethod>,
+    pub calls: Vec<GoCallSite>,
+    pub type_refs: Vec<GoTypeRef>,
 }
 
 /// Parse full `go.mod` document including module, require, replace, exclude, and toolchain.
@@ -536,6 +552,7 @@ pub fn extract_go_ast(source: &str) -> Result<GoFileAst> {
     let mut ast = GoFileAst::default();
 
     visit_go_node(root, src, &mut ast);
+    extract_go_calls_and_refs(root, src, &mut ast);
     Ok(ast)
 }
 
@@ -933,6 +950,120 @@ pub fn convert_go_ast_to_engram_with_root(
         }
     }
 
+    // Emit same-directory package module declaration so sibling `.go` files in the same package
+    // resolve intra-package calls and white-box `*_test.go` references without fake `IMPORTS`.
+    if let Some(ref pkg) = ast.package {
+        let dir = Path::new(rel_path)
+            .parent()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let pkg_key = if dir.is_empty() {
+            format!("go_pkg::{}", pkg.name)
+        } else {
+            format!("go_pkg:{}::{}", dir, pkg.name)
+        };
+        rels.push(Relationship {
+            source: rel_path.to_string(),
+            target: pkg_key,
+            kind: "DECLARES_MODULE".to_string(),
+            evidence: "GO_PACKAGE_CLAUSE".to_string(),
+            confidence: 0.99,
+            line: pkg.line,
+            is_external: false,
+        });
+    }
+
+    let mut import_alias_info: std::collections::HashMap<
+        String,
+        (PackageOrigin, String, Vec<String>),
+    > = std::collections::HashMap::new();
+    for imp in &ast.imports {
+        let local_name = imp
+            .alias
+            .as_deref()
+            .filter(|a| !a.is_empty() && *a != "_" && *a != ".")
+            .unwrap_or_else(|| imp.path.rsplit('/').next().unwrap_or(&imp.path));
+        if !local_name.is_empty() {
+            let (origin, targets) =
+                resolve_go_dependency_origin(root, rel_path, &imp.path, go_mod_doc);
+            import_alias_info.insert(local_name.to_string(), (origin, imp.path.clone(), targets));
+        }
+    }
+
+    let resolve_go_alias_target = |alias: &str, sym: &str| -> Option<(String, bool)> {
+        let (origin, imp_path, targets) = import_alias_info.get(alias)?;
+        if matches!(
+            origin,
+            PackageOrigin::Local | PackageOrigin::ReplacedLocal | PackageOrigin::Vendored
+        ) {
+            if targets.len() == 1 {
+                Some((format!("{}::{}", targets[0], sym), false))
+            } else if let Some(first) = targets.first() {
+                let dir = Path::new(first)
+                    .parent()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                if dir.is_empty() {
+                    Some((sym.to_string(), false))
+                } else {
+                    Some((format!("{dir}::{sym}"), false))
+                }
+            } else {
+                Some((sym.to_string(), false))
+            }
+        } else {
+            Some((format!("{imp_path}.{sym}"), true))
+        }
+    };
+
+    for call in &ast.calls {
+        let (target, is_external, evidence) = if let Some(ref q) = call.qualifier {
+            if let Some((tgt, ext)) = resolve_go_alias_target(q, &call.bare_name) {
+                (tgt, ext, "GO_PACKAGE_CALL")
+            } else if q.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) {
+                (call.target.clone(), false, "GO_RECEIVER_CALL")
+            } else {
+                (call.bare_name.clone(), false, "GO_SELECTOR_CALL")
+            }
+        } else {
+            (call.bare_name.clone(), false, "GO_CALL_EXPRESSION")
+        };
+        if target.is_empty() {
+            continue;
+        }
+        rels.push(Relationship {
+            source: rel_path.to_string(),
+            target,
+            kind: "CALLS".to_string(),
+            evidence: evidence.to_string(),
+            confidence: 0.94,
+            line: call.line,
+            is_external,
+        });
+    }
+
+    for tref in &ast.type_refs {
+        let (target, is_external) =
+            if let Some((pkg_alias, type_name)) = tref.target.split_once('.') {
+                resolve_go_alias_target(pkg_alias, type_name)
+                    .unwrap_or_else(|| (tref.target.clone(), false))
+            } else {
+                (tref.target.clone(), false)
+            };
+        if target.is_empty() {
+            continue;
+        }
+        rels.push(Relationship {
+            source: rel_path.to_string(),
+            target,
+            kind: "REFERENCES".to_string(),
+            evidence: "GO_TYPE_REF".to_string(),
+            confidence: 0.92,
+            line: tref.line,
+            is_external,
+        });
+    }
+
     // 7. Test file conventions (*_test.go -> target *.go)
     if rel_path.ends_with("_test.go") {
         if let Some(target) = rel_path.strip_suffix("_test.go").map(|p| format!("{p}.go")) {
@@ -949,6 +1080,288 @@ pub fn convert_go_ast_to_engram_with_root(
     }
 
     (symbols, rels)
+}
+
+fn is_go_builtin_or_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "bool"
+            | "string"
+            | "byte"
+            | "rune"
+            | "int"
+            | "int8"
+            | "int16"
+            | "int32"
+            | "int64"
+            | "uint"
+            | "uint8"
+            | "uint16"
+            | "uint32"
+            | "uint64"
+            | "uintptr"
+            | "float32"
+            | "float64"
+            | "complex64"
+            | "complex128"
+            | "error"
+            | "any"
+            | "make"
+            | "len"
+            | "cap"
+            | "new"
+            | "append"
+            | "copy"
+            | "delete"
+            | "close"
+            | "panic"
+            | "recover"
+            | "print"
+            | "println"
+            | "complex"
+            | "real"
+            | "imag"
+            | "clear"
+            | "min"
+            | "max"
+            | "nil"
+            | "true"
+            | "false"
+            | "iota"
+    )
+}
+
+fn strip_go_type_modifiers(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        if let Some(rest) = s.strip_prefix('*') {
+            s = rest.trim_start();
+        } else if let Some(rest) = s.strip_prefix("[]") {
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    s.split(['[', '{', ' ']).next().unwrap_or(s).trim()
+}
+
+fn bind_go_param_list_types(
+    param_node: Node,
+    src: &[u8],
+    env: &mut std::collections::HashMap<String, String>,
+    type_refs: &mut Vec<GoTypeRef>,
+) {
+    let mut cursor = param_node.walk();
+    for child in param_node.children(&mut cursor) {
+        if child.kind() != "parameter_declaration" {
+            continue;
+        }
+        let mut names = Vec::new();
+        let mut type_str = String::new();
+        let mut dc = child.walk();
+        for ch in child.children(&mut dc) {
+            if ch.kind() == "identifier" {
+                names.push(node_text(ch, src));
+            } else if ch.kind() != "," && !ch.kind().is_empty() {
+                type_str = node_text(ch, src);
+            }
+        }
+        let base = strip_go_type_modifiers(&type_str);
+        if !base.is_empty() && !is_go_builtin_or_primitive(base) {
+            type_refs.push(GoTypeRef {
+                target: base.to_string(),
+                line: child.start_position().row + 1,
+            });
+            for nm in names {
+                env.insert(nm, base.to_string());
+            }
+        }
+    }
+}
+
+fn extract_go_composite_type(node: Node, src: &[u8]) -> Option<String> {
+    let ty = node.child_by_field_name("type")?;
+    let raw_ty = node_text(ty, src);
+    let base = strip_go_type_modifiers(&raw_ty);
+    if base.is_empty() || is_go_builtin_or_primitive(base) {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+fn collect_go_short_var_type(
+    node: Node,
+    src: &[u8],
+    env: &mut std::collections::HashMap<String, String>,
+) {
+    let Some(left) = node.child_by_field_name("left") else {
+        return;
+    };
+    let Some(right) = node.child_by_field_name("right") else {
+        return;
+    };
+    let lhs_name = {
+        let mut lw = left.walk();
+        left.named_children(&mut lw)
+            .find(|c| c.kind() == "identifier")
+            .map(|c| node_text(c, src))
+    };
+    let Some(var_name) = lhs_name else {
+        return;
+    };
+    let rhs_expr = {
+        let mut rw = right.walk();
+        right.named_children(&mut rw).next().unwrap_or(right)
+    };
+    let candidate = if rhs_expr.kind() == "unary_expression" {
+        rhs_expr.child_by_field_name("operand").unwrap_or(rhs_expr)
+    } else {
+        rhs_expr
+    };
+    if candidate.kind() == "composite_literal" {
+        if let Some(ty) = extract_go_composite_type(candidate, src) {
+            env.insert(var_name, ty);
+        }
+    }
+}
+
+fn walk_go_body(
+    node: Node,
+    src: &[u8],
+    env: &mut std::collections::HashMap<String, String>,
+    calls: &mut Vec<GoCallSite>,
+    type_refs: &mut Vec<GoTypeRef>,
+) {
+    match node.kind() {
+        "short_var_declaration" | "var_spec" => {
+            collect_go_short_var_type(node, src, env);
+        }
+        "composite_literal" => {
+            if let Some(ty) = extract_go_composite_type(node, src) {
+                type_refs.push(GoTypeRef {
+                    target: ty,
+                    line: node.start_position().row + 1,
+                });
+            }
+        }
+        "call_expression" => {
+            let line = node.start_position().row + 1;
+            if let Some(func) = node.child_by_field_name("function") {
+                match func.kind() {
+                    "identifier" => {
+                        let name = node_text(func, src).trim().to_string();
+                        if !name.is_empty() && !is_go_builtin_or_primitive(&name) {
+                            calls.push(GoCallSite {
+                                target: name.clone(),
+                                qualifier: None,
+                                bare_name: name,
+                                line,
+                            });
+                        }
+                    }
+                    "selector_expression" => {
+                        let bare = func
+                            .child_by_field_name("field")
+                            .map(|f| node_text(f, src).trim().to_string())
+                            .unwrap_or_default();
+                        if !bare.is_empty() && !is_go_builtin_or_primitive(&bare) {
+                            let op_opt = func
+                                .child_by_field_name("operand")
+                                .filter(|o| o.kind() == "identifier")
+                                .map(|o| node_text(o, src).trim().to_string());
+                            if let Some(op) = op_opt {
+                                if let Some(recv_ty) = env.get(&op) {
+                                    let recv_bare =
+                                        recv_ty.rsplit('.').next().unwrap_or(recv_ty).to_string();
+                                    calls.push(GoCallSite {
+                                        target: format!("{recv_bare}.{bare}"),
+                                        qualifier: Some(recv_bare),
+                                        bare_name: bare,
+                                        line,
+                                    });
+                                } else {
+                                    calls.push(GoCallSite {
+                                        target: format!("{op}.{bare}"),
+                                        qualifier: Some(op),
+                                        bare_name: bare,
+                                        line,
+                                    });
+                                }
+                            } else {
+                                calls.push(GoCallSite {
+                                    target: bare.clone(),
+                                    qualifier: None,
+                                    bare_name: bare,
+                                    line,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_go_body(child, src, env, calls, type_refs);
+    }
+}
+
+fn extract_go_calls_and_refs(root: Node, src: &[u8], ast: &mut GoFileAst) {
+    fn visit(node: Node, src: &[u8], ast: &mut GoFileAst) {
+        match node.kind() {
+            "function_declaration" | "method_declaration" => {
+                let mut env = std::collections::HashMap::new();
+                if let Some(recv) = node.child_by_field_name("receiver") {
+                    bind_go_param_list_types(recv, src, &mut env, &mut ast.type_refs);
+                }
+                if let Some(params) = node.child_by_field_name("parameters") {
+                    bind_go_param_list_types(params, src, &mut env, &mut ast.type_refs);
+                }
+                if let Some(res) = node.child_by_field_name("result") {
+                    if res.kind() == "parameter_list" {
+                        bind_go_param_list_types(res, src, &mut env, &mut ast.type_refs);
+                    } else {
+                        let raw_res = node_text(res, src);
+                        let base = strip_go_type_modifiers(&raw_res);
+                        if !base.is_empty() && !is_go_builtin_or_primitive(base) {
+                            ast.type_refs.push(GoTypeRef {
+                                target: base.to_string(),
+                                line: res.start_position().row + 1,
+                            });
+                        }
+                    }
+                }
+                if let Some(body) = node.child_by_field_name("body") {
+                    walk_go_body(body, src, &mut env, &mut ast.calls, &mut ast.type_refs);
+                }
+                return;
+            }
+            "field_declaration" => {
+                if let Some(ty) = node.child_by_field_name("type") {
+                    let raw_ty = node_text(ty, src);
+                    let base = strip_go_type_modifiers(&raw_ty);
+                    if !base.is_empty() && !is_go_builtin_or_primitive(base) {
+                        ast.type_refs.push(GoTypeRef {
+                            target: base.to_string(),
+                            line: node.start_position().row + 1,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for ch in node.children(&mut cursor) {
+            visit(ch, src, ast);
+        }
+    }
+
+    visit(root, src, ast);
 }
 
 /// Infer cross-file structural interface satisfaction (`IMPLEMENTS`) across multiple Go files.

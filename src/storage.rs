@@ -225,6 +225,9 @@ pub fn init_db(conn: &mut Connection) -> Result<()> {
             )
             .is_ok();
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "cache_size", -64000);
     if already_ready {
         return Ok(());
     }

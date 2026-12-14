@@ -2025,20 +2025,37 @@ export function runWorkflow(): void {
         m.first_party_nodes, 3,
         "2 direct symbols + 1 callee entity = 3 first-party nodes"
     );
-    // Caller entities must contain the ordinary call targets
+    // R10.2: Ordinary call targets to workspace symbols resolve to their defining first-party files
+    // (is_external == false) rather than falling back to bare unresolved/external pseudo-paths.
+    let callee_caller_entry = cone
+        .caller_entities
+        .iter()
+        .find(|c| c.path == "src/callee.ts")
+        .expect("src/callee.ts must be tracked in caller_entities via resolved CALLS");
     assert!(
-        cone.caller_entities.iter().any(|c| c.path == "computeSum"),
-        "computeSum must be tracked in caller entities"
+        !callee_caller_entry.is_external,
+        "Resolved callee src/callee.ts must have is_external == false"
     );
     assert!(
-        cone.caller_entities
+        callee_caller_entry
+            .relationships
             .iter()
-            .any(|c| c.path == "directHelper"),
-        "directHelper must be tracked in caller entities"
+            .any(|r| r.target == "computeSum"),
+        "computeSum call must be recorded on src/callee.ts"
     );
     assert!(
-        cone.caller_entities.iter().any(|c| c.path == "executeTask"),
-        "executeTask must be tracked in caller entities"
+        callee_caller_entry
+            .relationships
+            .iter()
+            .any(|r| r.target == "executeTask"),
+        "executeTask call must be recorded on src/callee.ts"
+    );
+    assert!(
+        !cone.caller_entities.iter().any(|c| matches!(
+            c.path.as_str(),
+            "computeSum" | "directHelper" | "executeTask"
+        )),
+        "Workspace symbols must not appear as unattributed external bare-name paths in caller_entities"
     );
 
     let _ = fs::remove_dir_all(&root);

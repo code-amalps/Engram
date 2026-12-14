@@ -1,0 +1,101 @@
+# Engram Canonical Project Tracker
+
+**Project:** Engram (`engram` CLI + MCP stdio server)  
+**Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
+**Development Branch:** `feature/phase2-stage5-remediation`  
+**Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
+**Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
+**Current Phase:** `P8 — Release Readiness & Git Integration` (P0–P7 verified; P6 commit `461093a`)  
+**Last Verified Date:** `2026-12-14`  
+**Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
+
+---
+
+## Status Legend
+`NOT_STARTED` | `IN_PROGRESS` | `IMPLEMENTED` | `TESTED` | `VERIFIED` | `BLOCKED` | `DEFERRED`
+
+---
+
+## Programme Phases Overview
+
+| Phase | Name | Status | Target Focus |
+|---|---|---|---|
+| **P0 / P0.1** | Repository Reconstruction & Canonical Tracker | `VERIFIED` | Baseline audit + `PROJECT_TRACKER.md/.json` |
+| **P1** | MCP & Symbol Lookup Reliability | `VERIFIED` | Unified `entity_versions` + `kg_nodes` lookup, dotted names, Go method suffix, Python constants |
+| **P2** | Test-Impact Correctness | `VERIFIED` | Wire `classify_test_impact` into `impact()`, test `Function`/`Method` ownership, Rust macro calls |
+| **P3** | Go, JavaScript & TypeScript Extraction | `VERIFIED` | Go body calls/selectors/pkg, JS CommonJS exports, TS member qualifiers, barrels, `export const` |
+| **P4** | Graph Resolution & Repository Ownership | `VERIFIED` | `Cargo.toml`/`package.json`/C# ownership (`0` false externals), TS/Rust multi-candidate disambiguation |
+| **P5** | Retrieval & Context Quality | `VERIFIED` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
+| **P6** | Full Regression, Performance & Validation | `VERIFIED` | `cargo test` (`896/896`, `1` live stdio benchmark skipped), `clippy` (`0`), `fmt` (`0`), release build, 50+10 R11.2 validation vs frozen R10.5 |
+| **P7** | Documentation & README | `VERIFIED` | `README.md` & tracker aligned strictly to verified capabilities, 896 tests, R11.2 metrics & limits |
+| **P8** | Release Readiness & Git Integration | `IN_PROGRESS` | Inspect divergence, push feature branch, merge `--no-ff` to `main`, verify & write final report |
+| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after P6–P8 |
+
+---
+
+## Detailed Work Items
+
+### Phase P0 & P0.1 — Reconstruction & Tracker
+- **`P0-01`** (`VERIFIED` | P0): Reconstruct production (`Engram`) and evaluation (`engram-eval`) repository state (`feature/phase2-stage5-remediation@b748d24`, `main@f5d51ae`, `11` `.engram/` dirs, `R11.0`/`R11.1` hashes).  
+  - *Evidence:* `engram-eval/reports/r11_2_phase0_state_report.md`  
+  - *Next Action:* None (complete).
+- **`P0-02`** (`VERIFIED` | P0): Establish canonical tracker `docs/PROJECT_TRACKER.md` and `docs/PROJECT_TRACKER.json`.  
+  - *Affected:* `docs/PROJECT_TRACKER.md`, `docs/PROJECT_TRACKER.json`  
+  - *Next Action:* Advance to `P1-01`.
+
+### Phase P1 — MCP & Symbol Lookup Reliability
+- **`P1-01`** (`VERIFIED` | P1): Fix dotted symbol validation (`mcp.rs`), Go receiver suffix lookup (`Command.Method` vs `Method`), and ambiguity/traversal guards.  
+  - *Root Cause:* `RC-2`, `RC-8` (`cobra_04`–`cobra_06`, `zod_09`, `exp_09`)  
+  - *Affected:* `src/mcp.rs`, `src/impact.rs`, `tests/r11_x_p1_symbol_lookup_test.rs`  
+  - *Tests Required / Results:* `r11_x_p1_symbol_lookup_test` (`3/3`), `impact_test` (`24/24`), `mcp_test` (`1/1`), `r10_5_mcp_response_efficiency_test` (`17/17`) — all passed.  
+  - *Next Action:* Complete; proceed to `P2-01`.
+- **`P1-02`** (`VERIFIED` | P1): Extend Python constant RHS indexing (`ast_deps.rs`) for PascalCase constructor calls (`Limits(...)`) & class-valued dicts (`SUPPORTED_DECODERS`) + fallback `kg_nodes` resolution in `impact.rs` & `mcp.rs`.  
+  - *Root Cause:* `RC-6` (`hpx_06`, `hpx_07`)  
+  - *Affected:* `src/ast_deps.rs`, `src/impact.rs`, `src/mcp.rs`, `tests/r11_x_p1_symbol_lookup_test.rs`  
+  - *Tests Required / Results:* `r11_x_p1_symbol_lookup_test` (`3/3`) & `r10_3_test_impact_and_python_constants_test` (`7/7`) — all passed (`ALIAS_TARGET`/`client` exclusions intact).  
+  - *Next Action:* Complete; proceed to `P2-01`.
+
+### Phase P2 — Test-Impact Correctness
+- **`P2-01`** (`VERIFIED` | P2): Wired `classify_test_impact()` into `KnowledgeGraphIndex::impact()` & `ImpactReport` (`exercised_tests` = `Direct`, additive `direct_tests`, `indirect_tests`, `shared_integration_tests`, `weak_naming_tests`), recognized test-owned `Function`/`Method` nodes while isolating `SharedFixtureOrHelper`, and added Rust `macro_invocation` token-tree call extraction (`assert_eq!`).  
+  - *Root Cause:* `RC-5` (`4.69%` P, `31.25%` R, `0/10` indirect R)  
+  - *Affected:* `src/knowledge_graph.rs`, `src/ast_deps.rs`, `src/main.rs`, `tests/r10_3_test_impact_and_python_constants_test.rs`, `tests/r11_x_p2_test_impact_test.rs`  
+  - *Tests Required / Results:* `r11_x_p2_test_impact_test` (`2/2`), `r10_3_test_impact_and_python_constants_test` (`7/7`), `golden_test` (`5/5`), `impact_test` (`24/24`) — all `38/38` passed.
+
+### Phase P3 — Language Extraction (Go, JavaScript, TypeScript)
+- **`P3-01`** (`VERIFIED` | P3): Extracted Go `call_expression`, `selector_expression`, receiver/package calls, aliases, composite literal `REFERENCES`, same-package `DECLARES_MODULE` grouping, and bare/qualified method lookup in `knowledge_graph.rs`. (`RC-1`, `src/go_parser.rs`, `src/knowledge_graph.rs`)
+- **`P3-02`** (`VERIFIED` | P3): Extracted JS CommonJS (`exports.fn = ...`, `module.exports.fn = ...`, `module.exports = function/{...}`, `app.fn = function`, `Prototype.method`) + top-level arrow/function expressions & fallback patterns. (`RC-3`, `src/analyzer.rs`)
+- **`P3-03`** (`VERIFIED` | P3): Preserved TS chained member qualifiers + `TS_MEMBER_CALL_EXPRESSION` evidence, added `namespace_import` / `export *` / `export * as` barrel edges, and indexed `export const` declarations (`globalRegistry`). (`RC-3`, `RC-4`, `src/ast_deps.rs`, `src/analyzer.rs`)  
+  - *Tests Required / Results (P3):* `r11_x_p3_language_extraction_test` (`3/3`), `ast_extraction_test` (`13/13`), `go_dependency_test` (`9/9`), `impact_test` (`24/24`), `r10_3_test_impact_and_python_constants_test` (`7/7`) — all `56/56` passed.
+
+### Phase P4 — Graph Resolution & Repository Ownership
+- **`P4-01`** (`VERIFIED` | P4): Disambiguated multi-candidate TS/Rust calls/refs via syntactic role narrowing (`AST_CALL_EXPRESSION` vs `TS_MEMBER_CALL_EXPRESSION` vs `CLASS`/`TYPE`), explicit `IMPORTS_SYMBOL` / `ns_reexport_map` / transitive `barrel_reachable_files`, and separated unimported ES built-in methods while preserving true ambiguity. (`RC-4`, `src/knowledge_graph.rs`)
+- **`P4-02`** (`VERIFIED` | P4): Added `WorkspaceManifestInfo` parsing root & member `Cargo.toml`, `package.json` `"name"`/workspaces, and `.csproj` `<RootNamespace>` plus `DECLARES_MODULE` internal namespace ownership across `ast_deps.rs`, `analyzer.rs`, `impact.rs`, and `knowledge_graph.rs`. (`RC-7`)  
+  - *Tests Required / Results (P4):* `r11_x_p4_graph_ownership_test` (`3/3`), `r11_x_p3_language_extraction_test` (`3/3`), `impact_test` (`24/24`), `r10_3_test_impact_and_python_constants_test` (`7/7`) — all `37/37` passed.
+
+### Phase P5 — Retrieval & Context Quality + Performance
+- **`P5-01`** (`VERIFIED` | P5): Eliminated `O(F*S^2)` `reconcile_symbol_ids` + manifest walks in `analyzer.rs`, replaced repeated `index.impact(&node.id, 1)` BFS inside `rank_context_with_graph` with O(degree) 1-hop adjacency, added bounded KG label boost + lightweight `reverse_findings` to `compiler.rs`, and separated unresolved outgoing `CALLS` + test suite calls out of `impact_cone.caller_entities` (`impact.rs`). (`RC-9`)  
+  - *Affected:* `src/knowledge_graph.rs`, `src/impact.rs`, `src/compiler.rs`, `src/analyzer.rs`, `tests/r11_x_p5_retrieval_perf_test.rs`  
+  - *Tests Required / Results:* `r11_x_p5_retrieval_perf_test` (`3/3` in `10.86s`), `context_budget_test` (`20/20`), `golden_test` (`5/5`), `impact_test` (`24/24`), `r10_2` (`6/6`), `r10_5` (`17/17`) — all `75/75` passed.
+
+### Phase P6 — Full Regression & Validation
+- **`P6-01`** (`VERIFIED` | P6): Executed full Rust validation (`cargo fmt --check`, `cargo clippy --no-deps --locked` exit `0`, `cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark` with `84` suites / `896 passed`, `0 failed`, `1` skipped to preserve user-modified raw results, `tests/r11_x_p6_validation_regression_test.rs` `4/4`), built release binary (`SHA-256: 0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03`), and ran `r11_2_validate.py` across `N=50` primary third-party tasks (`N=49` sensitivity excl. disputed `zod_07`) + `N=10` separate secondary `TokenGate` tasks with `0` holdouts accessed.  
+  - *Primary N=50 Deltas vs Frozen R10.5:* Any-Hit R@5 `0.96 -> 0.98`, Full-Set R@5 `0.78 -> 0.84`, MRR `0.7147 -> 0.945`, P@5 `0.2977 -> 0.3353`, Direct Caller Recall `0.4769 -> 0.7231`, Direct Caller Precision `0.3010 -> 0.4273`, Direct Test Strict Recall `0.3125 -> 0.7292`, Direct Test Strict Precision `0.0469 -> 0.4268` (`9.1x`), Indirect Test R/P `0.0/0.0 -> 0.40/0.6667`, False Externals `6 -> 0`, `engram_inspect_symbol` OK `35 -> 49/50` (`100%` of `N=49` excl. `zod_07`), Info Preserved `0.70 -> 0.98` (`1.00` excl. `zod_07`), Truncations `0`.  
+  - *Per-Repo & Structural Benchmark Ceilings:* `encode__httpx` (`9/9` gates), `spf13__cobra` (`8/8` gates), `owner__TokenGate` secondary (`5/5` gates), `expressjs__express` (`8/9`; `dt_strict_prec=0.5333` due to 6 FPs on `exp_10` where frozen GT `[]` omits real `test/req.*.js` tests), `clap-rs__clap` (`5/6`; `dt_strict_prec=0.4167`, Rust `RUST_TYPE_REF` caller precision `~0.43`), `colinhacks__zod` (`8/11`; `40.58s` analyze `<=120s`, `6.82s` warm engage `<=10s`, `1.29s` get_context `<=5s`, `0.107` ambiguous ratio `<=0.12`; `dc` R/P `0.3846`/`0.3846` & `dt_prec=0.175` reflect frozen GT inverted `classic/errors.ts` vs `core/errors.ts` & method/function `toJSONSchema` distinctions).  
+  - *Affected:* `src/{analyzer,ast_deps,compiler,flywheel,impact,incremental,knowledge_graph,storage}.rs`, `tests/r11_x_p6_validation_regression_test.rs`, `tests/fixtures/golden/engage_context.golden.json`, `../engram-eval/reports/r11_2_*`.  
+  - *Next Action:* Advance to `P7-01` (`README.md` update).
+
+### Phase P7 & P8 — Documentation & Git Integration
+- **`P7-01`** (`VERIFIED` | P7): Updated `README.md` strictly to verified capabilities, CLI/MCP tool gating (`5` default core tools / `17` specialist / `19` with trace), `cargo test` (`896 passed; 0 failed; 1 live stdio script skipped`), R11.2 independent validation (`N=50` primary + `N=49` `zod_07` sensitivity + separate `N=10` `TokenGate`, local `o200k_base` / `cl100k_base` disclosures), and cross-language precision limits; verified all internal links.  
+  - *Affected:* `README.md`, `docs/PROJECT_TRACKER.md`, `docs/PROJECT_TRACKER.json`  
+  - *Next Action:* Advance to `P8-01` (Git branch integration & final delivery report).
+- **`P8-01`** (`IN_PROGRESS` | P8): Push `feature/phase2-stage5-remediation`, inspect divergence vs `main`, merge `--no-ff` into `main`, verify build & tests on `main`, and generate `engram-eval/reports/engram_master_delivery_final_report.md`.
+
+### Phase P9 — Sealed Holdouts (Blocked)
+- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after separate owner authorization post-P8.
+
+---
+
+## Rejected Approaches & Immutable History Log
+- *Rejected:* Suppressing or deleting `AMBIGUOUS` edges globally to inflate caller precision (`0/13` recall remains broken; use role + import disambiguation instead).
+- *Rejected:* Dumping all `hop <= 2` test files into `exercised_tests` (caused `4.69%` precision on Zod/Clap; keep `Direct` distinct from `Indirect`/`SharedIntegration`).
+- *Preserved:* Disputed task `zod_07` (`memoize` vs `memoizer()` at `memoizer.ts:468`) remains untouched in frozen `r11_0_b_validation_tasks.json` (`N=50` with sensitivity `N=49`).

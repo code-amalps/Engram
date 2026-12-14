@@ -2,11 +2,11 @@
 
 **Project:** Engram (`engram` CLI + MCP stdio server)  
 **Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
-**Development Branch:** `r11-3-precision-closure` (branched from `main@7e991563e4bae56bf72934ee384ab42e271b004a`; `feature/phase2-stage5-remediation@d8e024e` already merged into `main`)  
+**Development Branch:** `r11-4-evaluation-integrity` (branched from `r11-3-precision-closure@e9b2dcf6362e80051016174a52939b93741c2d9c`; `main@7e991563e4bae56bf72934ee384ab42e271b004a`)  
 **Production Baseline (`main`):** `7e991563e4bae56bf72934ee384ab42e271b004a`  
 **Latest Verified R11.3 Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`target/release/engram.exe`, unpushed `r11-3-precision-closure@5e04b24`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `R11.3 — Precision Closure, Regression Verification & Release Readiness (PARTIALLY_COMPLETE; awaiting owner authorization for main merge / P9)`  
+**Current Phase:** `R11.4 — Independent Evaluation Integrity & Precision Adjudication (VERIFIED; R11.5 TypeScript scoping/constant remediation queued before P9)`  
 **Last Verified Date:** `2026-12-14`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -31,7 +31,8 @@
 | **P7** | Documentation & README | `VERIFIED` | `README.md` & tracker aligned strictly to verified capabilities, 896 tests, R11.2 metrics & limits |
 | **P8** | Release Readiness & Git Integration | `VERIFIED` | Feature branch pushed (`d8e024e`), merged `--no-ff` into `main` (`cae01be`), post-merge tests/build & `engram-eval` integrity verified, pushed to `origin/main` |
 | **R11.3** | Precision Closure & Release Readiness | `VERIFIED` | `Stdlib` `OsStr` isolation (`clap_10`), `utils.rs` helper role (`clap_09`), `benches/` exclusion (`clap_01`), Go callback refs (`cobra_09`); `899/899` tests (`1` skipped); `clap` `6/6`, `cobra` `8/8`, `httpx` `9/9`, `TokenGate` `5/5`; awaiting owner merge/P9 decision |
-| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after R11.3 review |
+| **R11.4** | Independent Evaluation Integrity & Precision Adjudication | `VERIFIED` | Independent exact R11.3 metric reproduction (`0` diffs); line-level audit of all `44` strict-test FPs and `57` caller FPs (`39` scorer defects: `15` `gq_file`/`tfile` confluence + `24` Rust `CALLS`/`REFERENCES` conflation, `42` GT/spec omissions/overlaps, `11` ambiguous/spec, `9` real Engram TS cross-version collisions on `zod_08`/`zod_09`/`zod_10` + `2` TS constant FNs on `zod_05`); `9/9` R11.4 scorer tests + `899/899` Cargo (`1` skipped) |
+| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires R11.5 TypeScript collision/constant fix & separate owner authorization |
 
 ---
 
@@ -101,8 +102,16 @@
   - *Known Open Decisions & Owner Authorization Required:* (1) Approve merging `r11-3-precision-closure` into `main` / pushing; (2) Decide whether to accept adjudicated frozen-GT precision ceilings and authorize `P9` sealed holdout execution (`requests`, `hono`, `bytes`, `chi`, `fastify`), which remains `BLOCKED`.  
   - *Evidence:* `../engram-eval/reports/r11_3_final_report.md`, `r11_3_precision_analysis.md`, `r11_3_ground_truth_adjudication.md`, `r11_3_validation_comparison.md`, `r11_3_acceptance_gate_report.json`.
 
+### Phase R11.4 — Independent Evaluation Integrity & Precision Adjudication
+- **`R11.4-01`** (`VERIFIED` | P1): Independently reproduced every R11.3 metric (`0` task diffs across `50` primary tasks, `N=49` excl. `zod_07`, `44` strict-test FPs, `57` caller FPs) without modifying frozen `tools/r11_0_c_score.py` (`473a8014...`) or Stage B GT (`9d1275fe...`), and completed line-level source adjudication of all `101` FP cases.  
+  - *Root Causes Quantified (`44` strict-test FPs + `57` caller FPs):* `39/57` (`68.4%`) caller FPs are scorer defects (`15` from `gq_file` / `tfile in tgt_id` file confluence, `24` from merging Rust type/impl `REFERENCES` into `direct_callers`); `13` callers and `29` strict tests (`42` total) are confirmed omitted/misclassified GT relationships (`exp_10`, `zod_05`, `zod_06`, `zod_08`, `zod_09`, `clap_05`, `clap_08`, `cobra_02`); `11` are shared-regression/task-spec ambiguous; and **`9` (`4` callers + `5` strict tests on `zod_08`/`zod_09`/`zod_10`) plus `2` `zod_05` FNs are genuine Engram TypeScript defects** (unscoped cross-version `v3`/`v4` and `classic`/`mini` collisions + TS module-constant reference edges).  
+  - *View A vs View B Separation:* View A frozen (`46/103 = 0.4466` callers, `36/80 = 0.4500` strict tests); View B1 corrected scorer on untouched GT (`44/86 = 0.5116` callers, `+0.2735` Go, `+0.3889` JS, `+0.1500` Python); View B2 adjudicated sensitivity (`56/60 = 0.9333` callers or `56/84 = 0.6667` conservative keeping Rust type-refs in FP; `63/68 = 0.9265` strict tests or `63/80 = 0.7875` conservative keeping ambiguous in FP).  
+  - *Tests & Integrity:* `test_r11_4_scorer.py` (`9/9` incl. `8` synthetic fixtures), `cargo fmt --check=0`, `cargo clippy --no-deps --locked=0`, `cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark` (`899/899` passed, `1` skipped), `5/5` holdouts untouched (`0` `.engram/`).  
+  - *Next Action:* Address `R11.5-D1` (symbol/path disambiguation in `graph impact` across `v3`/`v4`/`classic`/`mini`) and `R11.5-D2` (TS constant usage edges) before requesting `P9` sealed holdout authorization.  
+  - *Evidence:* `../engram-eval/reports/r11_4_final_report.md`, `r11_4_scorer_audit.md`, `r11_4_original_vs_adjudicated_comparison.md`, `r11_4_precision_classification.json`, `r11_4_strict_test_fp_adjudication.json`, `r11_4_caller_fp_adjudication.json`.
+
 ### Phase P9 — Sealed Holdouts (Blocked)
-- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after separate owner authorization post-R11.3.
+- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after R11.5 TypeScript scoping/constant remediation and separate owner authorization.
 
 ---
 

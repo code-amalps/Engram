@@ -1,7 +1,7 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "r11-3-precision-closure",
+  "development_branch": "r11-4-evaluation-integrity",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
@@ -12,7 +12,7 @@
   "main_release_binary_sha256": "0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563",
   "r11_3_candidate_binary_sha256": "DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3",
   "r11_3_head_commit": "5e04b24e135ff57f568643d3f8b2413f15b9321d",
-  "current_phase": "R11.3 (VERIFIED; R11_3_PARTIALLY_COMPLETE awaiting owner merge/P9 decision; P9 BLOCKED)",
+  "current_phase": "R11.4 (VERIFIED; R11.5 TypeScript scoping/constant remediation queued before P9; P9 BLOCKED)",
   "last_verified_date": "2026-12-14",
   "work_items": [
     {
@@ -289,6 +289,40 @@
       "next_action": "Request owner approval on branch merge and P9 holdout authorization"
     },
     {
+      "id": "R11.4-01",
+      "phase": "R11.4",
+      "description": "Independently verify R11.3 evaluation integrity, audit r11_0_c_score.py, adjudicate all 44 strict-test FPs and 57 caller FPs with source line evidence, and classify residual Engram defects.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "../engram-eval/tools/r11_4_reproduce_metrics.py",
+        "../engram-eval/tools/r11_4_corrected_score.py",
+        "../engram-eval/tools/test_r11_4_scorer.py",
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "S1-S4 (r11_0_c_score.py), R11.5-D1 (TS v3/v4/mini symbol collisions), R11.5-D2 (TS constant edge attribution)",
+      "acceptance_criteria": "Exact R11.3 reproduction (0 diffs); 100% of 44 strict-test FPs and 57 caller FPs audited; View A & View B separated; 0 mutations to frozen GT or r11_0_c_score.py; all regression gates pass.",
+      "tests_required": ["../engram-eval/tools/test_r11_4_scorer.py", "full cargo test suite"],
+      "test_results": "9/9 Python R11.4 scorer tests (8 synthetic fixtures) passed; View A (46/103=0.4466 callers, 36/80=0.4500 strict tests) vs View B1 scorer fix only (44/86=0.5116 callers) vs View B2 adjudicated (56/60=0.9333 callers / 56/84=0.6667 conservative, 63/68=0.9265 strict tests / 63/80=0.7875 conservative); 9 real TS collision FPs + 2 TS constant FNs queued for R11.5.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_4_baseline_integrity.json",
+        "../engram-eval/reports/r11_4_metric_reproduction.json",
+        "../engram-eval/reports/r11_4_strict_test_fp_adjudication.json",
+        "../engram-eval/reports/r11_4_caller_fp_adjudication.json",
+        "../engram-eval/reports/r11_4_scorer_audit.md",
+        "../engram-eval/reports/r11_4_precision_classification.json",
+        "../engram-eval/reports/r11_4_original_vs_adjudicated_comparison.md",
+        "../engram-eval/reports/r11_4_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Residual R11.5-D1 (9 cross-version TS collisions on zod_08/zod_09/zod_10) and R11.5-D2 (2 TS constant FNs on zod_05) require targeted remediation before P9 holdout evaluation."
+      ],
+      "next_action": "Execute R11.5 TypeScript scoping/constant remediation, re-validate on primary 5 repos, then request owner approval for P9."
+    },
+    {
       "id": "P9-01",
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
@@ -296,13 +330,13 @@
       "status": "BLOCKED",
       "affected_files": [],
       "root_cause_ref": "Programme Section 12",
-      "acceptance_criteria": "Separate explicit owner authorization granted; single-shot execution only after R11.3 review.",
+      "acceptance_criteria": "R11.5 TS remediation verified and separate explicit owner authorization granted.",
       "tests_required": [],
       "test_results": "Holdouts untouched (0 accesses, 0 executions, 0 .engram dirs).",
       "evidence_paths": ["../engram-eval/reports/r11_0_b_holdout_protocol.md"],
       "related_commit": null,
-      "blockers": ["Awaiting separate owner authorization; strictly prohibited in current programme."],
-      "next_action": "Recommend decision after R11.3 review"
+      "blockers": ["Awaiting R11.5 TypeScript fix and separate owner authorization; strictly prohibited in current phase."],
+      "next_action": "Recommend decision after R11.5 completion"
     }
   ]
 }

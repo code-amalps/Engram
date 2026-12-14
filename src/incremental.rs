@@ -161,50 +161,46 @@ pub fn find_tier2_relational_dependents(
         return Ok(Vec::new());
     }
 
+    let tier1_set: HashSet<&str> = tier1_files.iter().map(|s| s.as_str()).collect();
+    let tier1_stems: Vec<String> = tier1_files
+        .iter()
+        .map(|f| {
+            f.rsplit_once('.')
+                .map(|(prefix, _)| prefix.to_string())
+                .unwrap_or_else(|| f.clone())
+        })
+        .collect();
+    let sym_set: HashSet<&str> = tier1_symbol_names
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let unique_syms: Vec<&str> = sym_set.iter().copied().collect();
+
     let mut dependent_files = HashSet::new();
-
-    // 1. Files importing Tier 1 files directly (including deleted/renamed paths)
-    for t1_file in tier1_files {
-        let pattern_full = format!("%{t1_file}%");
-        let path_no_ext = t1_file
-            .rsplit_once('.')
-            .map(|(prefix, _)| prefix)
-            .unwrap_or(t1_file);
-        let pattern_stem = format!("%{path_no_ext}%");
-
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT path FROM relationships
-             WHERE (target = ?1 OR target LIKE ?2 OR target LIKE ?3)
-               AND invalidated_at_revision IS NULL",
-        )?;
-        let rows = stmt.query_map(params![t1_file, pattern_full, pattern_stem], |r| {
-            r.get::<_, String>(0)
-        })?;
-        for r in rows {
-            let p = r?;
-            if !tier1_files.contains(&p) {
-                dependent_files.insert(p);
-            }
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT path, target FROM relationships WHERE invalidated_at_revision IS NULL",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows.flatten() {
+        let (path, target) = row;
+        if tier1_set.contains(path.as_str()) || dependent_files.contains(&path) {
+            continue;
         }
-    }
-
-    // 2. Files calling or implementing symbols defined in Tier 1
-    for sym in tier1_symbol_names {
-        let pattern_sym_scope = format!("%::{sym}");
-        let pattern_sym_any = format!("%{sym}%");
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT path FROM relationships
-             WHERE (target = ?1 OR target LIKE ?2 OR target LIKE ?3)
-               AND invalidated_at_revision IS NULL",
-        )?;
-        let rows = stmt.query_map(params![sym, pattern_sym_scope, pattern_sym_any], |r| {
-            r.get::<_, String>(0)
-        })?;
-        for r in rows {
-            let p = r?;
-            if !tier1_files.contains(&p) {
-                dependent_files.insert(p);
-            }
+        let target_file_hit = tier1_set.contains(target.as_str())
+            || tier1_files.iter().any(|f| target.contains(f.as_str()))
+            || tier1_stems.iter().any(|st| target.contains(st.as_str()));
+        if target_file_hit {
+            dependent_files.insert(path);
+            continue;
+        }
+        let sym_hit = sym_set.contains(target.as_str())
+            || target
+                .rsplit_once("::")
+                .is_some_and(|(_, tail)| sym_set.contains(tail))
+            || unique_syms.iter().any(|sym| target.contains(sym));
+        if sym_hit {
+            dependent_files.insert(path);
         }
     }
 
@@ -660,6 +656,12 @@ fn incremental_analyze_internal(
             }
         }
     }
+
+    tx.execute(
+        "INSERT INTO metadata(key, value) VALUES('config_hash', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [&project_config_hash],
+    )?;
 
     if !tier1_reparsed_files.is_empty()
         || !tier1_deleted_files.is_empty()

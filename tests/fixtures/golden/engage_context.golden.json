@@ -4,8 +4,8 @@
   "expected_files": [
     "src/math.rs",
     "src/service.rs",
-    "tests/math_test.rs",
     "src/lib.rs",
+    "tests/math_test.rs",
     "Cargo.toml"
   ],
   "top_prioritized_file": "src/math.rs",

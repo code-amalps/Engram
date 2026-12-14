@@ -685,6 +685,8 @@ pub fn compute_impact_cone_with_budget(
     let mut pruned_edges = 0usize;
     let mut max_observed_depth = 0usize;
 
+    let mut import_check_cache: HashMap<(String, String), bool> = HashMap::new();
+
     while let Some((curr_node, curr_depth, curr_file)) = queue.pop_front() {
         if curr_depth >= max_depth {
             continue;
@@ -699,12 +701,18 @@ pub fn compute_impact_cone_with_budget(
         if !(curr_depth > 0 && crate::ast_deps::is_test_suite_path(&curr_file)) {
             let prefix_start = format!("{}::", curr_node);
             let prefix_end = format!("{}::\u{ffff}", curr_node);
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare_cached(
                 "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
                  FROM relationships
-                 WHERE (source_id = ?1 OR (source_id >= ?2 AND source_id < ?3) OR path = ?1)
-                   AND kind != 'DECLARES_MODULE'
-                   AND invalidated_at_revision IS NULL",
+                 WHERE source_id = ?1 AND kind != 'DECLARES_MODULE' AND invalidated_at_revision IS NULL
+                 UNION
+                 SELECT source_id, target, kind, evidence, confidence, path, line, is_external
+                 FROM relationships
+                 WHERE source_id >= ?2 AND source_id < ?3 AND kind != 'DECLARES_MODULE' AND invalidated_at_revision IS NULL
+                 UNION
+                 SELECT source_id, target, kind, evidence, confidence, path, line, is_external
+                 FROM relationships
+                 WHERE path = ?1 AND kind != 'DECLARES_MODULE' AND invalidated_at_revision IS NULL",
             )?;
 
             let rows = stmt.query_map(params![&curr_node, &prefix_start, &prefix_end], |r| {
@@ -741,7 +749,12 @@ pub fn compute_impact_cone_with_budget(
                     && !target_clean.contains("::")
                     && rel_is_ext_int == 0
                 {
-                    workspace_symbol_paths.get(target_clean).and_then(|paths| {
+                    let sym_paths_opt = workspace_symbol_paths.get(target_clean).or_else(|| {
+                        target_clean
+                            .rsplit_once('.')
+                            .and_then(|(_, bare)| workspace_symbol_paths.get(bare))
+                    });
+                    sym_paths_opt.and_then(|paths| {
                         if paths.len() == 1 {
                             Some(paths[0].clone())
                         } else {
@@ -989,51 +1002,93 @@ pub fn compute_impact_cone_with_budget(
                 _ => (None, String::new()),
             };
 
-            let mut stmt = conn.prepare(
-                "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
-                 FROM relationships
-                 WHERE (target = ?1
-                        OR (target >= ?2 AND target < ?3)
-                        OR target = ?4
-                        OR target = ?5
-                        OR (target >= ?6 AND target < ?7)
-                        OR target = ?8
-                        OR target = ?9
-                        OR target = ?10
-                        OR (?11 != '' AND (kind = 'CALLS' OR (kind = 'REFERENCES' AND evidence = 'PYTHON_CONSTANT_REFERENCE')) AND target = ?11))
-                   AND kind != 'DECLARES_MODULE'
-                   AND invalidated_at_revision IS NULL",
-            )?;
+            type RelRow = (String, String, String, String, f64, String, usize, i64);
+            let map_rel_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<RelRow> {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, usize>(6)?,
+                    r.get::<_, i64>(7).unwrap_or(0),
+                ))
+            };
 
-            let rows = stmt.query_map(
-                params![
-                    curr_trimmed,
-                    &prefix_start,
-                    &prefix_end,
-                    file_trimmed,
-                    curr_without_ext,
-                    &wo_prefix_start,
-                    &wo_prefix_end,
-                    file_without_ext,
-                    file_name,
-                    file_name_without_ext,
-                    &curr_sym_only,
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, f64>(4)?,
-                        r.get::<_, String>(5)?,
-                        r.get::<_, usize>(6)?,
-                        r.get::<_, i64>(7).unwrap_or(0),
-                    ))
-                },
-            )?;
+            let mut incoming_rows: Vec<RelRow> = Vec::new();
+            let mut seen_rel_keys: HashSet<(String, String, String, usize)> = HashSet::new();
+            let mut push_dedup = |row: RelRow| {
+                if seen_rel_keys.insert((row.0.clone(), row.1.clone(), row.2.clone(), row.6)) {
+                    incoming_rows.push(row);
+                }
+            };
 
-            for row in rows.flatten() {
+            {
+                let mut stmt_in = conn.prepare_cached(
+                    "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
+                     FROM relationships
+                     WHERE target IN (?1, ?2, ?3, ?4, ?5, ?6)
+                       AND kind != 'DECLARES_MODULE'
+                       AND invalidated_at_revision IS NULL",
+                )?;
+                for row in stmt_in
+                    .query_map(
+                        params![
+                            curr_trimmed,
+                            file_trimmed,
+                            curr_without_ext,
+                            file_without_ext,
+                            file_name,
+                            file_name_without_ext,
+                        ],
+                        map_rel_row,
+                    )?
+                    .flatten()
+                {
+                    push_dedup(row);
+                }
+            }
+            {
+                let mut stmt_rng = conn.prepare_cached(
+                    "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
+                     FROM relationships
+                     WHERE target >= ?1 AND target < ?2
+                       AND kind != 'DECLARES_MODULE'
+                       AND invalidated_at_revision IS NULL",
+                )?;
+                for row in stmt_rng
+                    .query_map(params![&prefix_start, &prefix_end], map_rel_row)?
+                    .flatten()
+                {
+                    push_dedup(row);
+                }
+                if wo_prefix_start != prefix_start {
+                    for row in stmt_rng
+                        .query_map(params![&wo_prefix_start, &wo_prefix_end], map_rel_row)?
+                        .flatten()
+                    {
+                        push_dedup(row);
+                    }
+                }
+            }
+            if !curr_sym_only.is_empty() {
+                let mut stmt_sym = conn.prepare_cached(
+                    "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
+                     FROM relationships
+                     WHERE target = ?1
+                       AND (kind = 'CALLS' OR (kind = 'REFERENCES' AND evidence = 'PYTHON_CONSTANT_REFERENCE'))
+                       AND invalidated_at_revision IS NULL",
+                )?;
+                for row in stmt_sym
+                    .query_map(params![&curr_sym_only], map_rel_row)?
+                    .flatten()
+                {
+                    push_dedup(row);
+                }
+            }
+
+            for row in incoming_rows {
                 let (
                     source_id,
                     target,
@@ -1065,21 +1120,38 @@ pub fn compute_impact_cone_with_budget(
                         .unwrap_or(false);
                     let src_imports_target: bool =
                         if !unique_to_target && src_file != target_file_ref {
-                            let imp_prefix = format!("{target_file_ref}::");
-                            let imp_prefix_end = format!("{target_file_ref}::\u{ffff}");
-                            conn.query_row(
-                                "SELECT EXISTS(
-                                    SELECT 1 FROM relationships
-                                    WHERE path = ?1
-                                      AND kind IN ('IMPORTS', 'IMPORTS_SYMBOL')
-                                      AND invalidated_at_revision IS NULL
-                                      AND (target = ?2 OR (target >= ?3 AND target < ?4))
-                                )",
-                                params![src_file, target_file_ref, &imp_prefix, &imp_prefix_end],
-                                |r| r.get::<_, i64>(0),
-                            )
-                            .unwrap_or(0)
-                                != 0
+                            let cache_key = (src_file.to_string(), target_file_ref.to_string());
+                            if let Some(&cached) = import_check_cache.get(&cache_key) {
+                                cached
+                            } else {
+                                let imp_prefix = format!("{target_file_ref}::");
+                                let imp_prefix_end = format!("{target_file_ref}::\u{ffff}");
+                                let res = conn
+                                    .prepare_cached(
+                                        "SELECT EXISTS(
+                                            SELECT 1 FROM relationships
+                                            WHERE path = ?1
+                                              AND kind IN ('IMPORTS', 'IMPORTS_SYMBOL')
+                                              AND invalidated_at_revision IS NULL
+                                              AND (target = ?2 OR (target >= ?3 AND target < ?4))
+                                        )",
+                                    )
+                                    .and_then(|mut s| {
+                                        s.query_row(
+                                            params![
+                                                src_file,
+                                                target_file_ref,
+                                                &imp_prefix,
+                                                &imp_prefix_end
+                                            ],
+                                            |r| r.get::<_, i64>(0),
+                                        )
+                                    })
+                                    .unwrap_or(0)
+                                    != 0;
+                                import_check_cache.insert(cache_key, res);
+                                res
+                            }
                         } else {
                             true
                         };
@@ -1827,21 +1899,6 @@ fn resolve_dotted_namespace_entities(
             (r.2 == sym_part || r.2.ends_with(&dot_suffix)) && path_matches_namespace(&r.1, ns_part)
         })
         .collect();
-    if rows.len() > 1 {
-        let mut distinct_paths: Vec<String> = Vec::new();
-        for r in &rows {
-            if !distinct_paths.contains(&r.1) {
-                distinct_paths.push(r.1.clone());
-            }
-        }
-        if distinct_paths.len() > 1 {
-            return Err(anyhow!(
-                "Target symbol '{}' is ambiguous: matches multiple files: {:?}. Specify the canonical file path.",
-                dotted,
-                distinct_paths
-            ));
-        }
-    }
     Ok(rows)
 }
 

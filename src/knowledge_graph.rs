@@ -686,6 +686,9 @@ fn open_graph_db_recovering(root: &Path) -> Result<(Connection, bool)> {
     }
     let conn = open_graph_db(root)?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "cache_size", -64000);
     Ok((conn, needs_reset))
 }
 
@@ -1564,12 +1567,23 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         }
     }
     let has_go_change = tier1_changed_paths.iter().any(|p| p.ends_with(".go"));
+    let has_rust_root_change = tier1_changed_paths.iter().any(|p| {
+        let p = p.as_str();
+        p == "lib.rs"
+            || p == "main.rs"
+            || p == "mod.rs"
+            || p.ends_with("/lib.rs")
+            || p.ends_with("/main.rs")
+            || p.ends_with("/mod.rs")
+    });
 
     // Determine Tier 2 surviving files requiring edge re-resolution
     let mut tier2_files: BTreeSet<String> = BTreeSet::new();
     if !effective_full {
         for (src_path, edges) in &surviving_edges_by_src_path {
-            if has_go_change && src_path.ends_with(".go") {
+            if (has_go_change && src_path.ends_with(".go"))
+                || (has_rust_root_change && src_path.ends_with(".rs"))
+            {
                 tier2_files.insert(src_path.clone());
                 continue;
             }
@@ -1683,6 +1697,90 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
     }
 
     // Build all_module_declaring_files & global reexport map across ALL current files
+    let resolve_rust_relative_file = |importer_path: &str, spec: &str| -> Option<String> {
+        let norm = spec.trim().replace('\\', "/");
+        if let Some(rest) = norm.strip_prefix("crate::") {
+            let importer_crate_dir = manifest_info
+                .rust_crate_dirs
+                .iter()
+                .filter(|(_, dir)| {
+                    dir.is_empty()
+                        || importer_path.starts_with(&format!("{}/", dir.trim_end_matches('/')))
+                })
+                .max_by_key(|(_, dir)| dir.len())
+                .map(|(_, dir)| dir.as_str())
+                .unwrap_or("");
+            let dir_pfx = if importer_crate_dir.is_empty() {
+                String::new()
+            } else {
+                format!("{}/", importer_crate_dir.trim_end_matches('/'))
+            };
+            let segs: Vec<&str> = rest.split("::").collect();
+            for len in (1..=segs.len()).rev() {
+                let sub = segs[..len].join("/");
+                for cand in [
+                    format!("{dir_pfx}src/{sub}.rs"),
+                    format!("{dir_pfx}src/{sub}/mod.rs"),
+                ] {
+                    if current_files.contains_key(&cand) {
+                        return Some(cand);
+                    }
+                }
+            }
+            for cand in [
+                format!("{dir_pfx}src/lib.rs"),
+                format!("{dir_pfx}src/main.rs"),
+            ] {
+                if current_files.contains_key(&cand) {
+                    return Some(cand);
+                }
+            }
+        } else if norm.starts_with("self::") || norm.starts_with("super::") || norm.contains("::") {
+            let mut base_dir = Path::new(importer_path)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default();
+            let mut rest = norm.as_str();
+            if let Some(r) = rest.strip_prefix("self::") {
+                rest = r;
+            }
+            while let Some(r) = rest.strip_prefix("super::") {
+                rest = r;
+                if let Some((parent_of_dir, _)) = base_dir.rsplit_once('/') {
+                    base_dir = parent_of_dir.to_string();
+                } else {
+                    base_dir.clear();
+                }
+            }
+            let dir_pfx = if base_dir.is_empty() {
+                String::new()
+            } else {
+                format!("{base_dir}/")
+            };
+            let segs: Vec<&str> = rest.split("::").collect();
+            for len in (1..=segs.len()).rev() {
+                let sub = segs[..len].join("/");
+                for cand in [
+                    format!("{dir_pfx}{sub}.rs"),
+                    format!("{dir_pfx}{sub}/mod.rs"),
+                ] {
+                    if current_files.contains_key(&cand) {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+        None
+    };
+
+    let resolve_reexport_target = |importer_path: &str, raw_target: &str| -> String {
+        if let Some(rust_wf) = resolve_rust_relative_file(importer_path, raw_target) {
+            rust_wf
+        } else {
+            raw_target.to_string()
+        }
+    };
+
     let mut module_to_files: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut reexport_map: BTreeMap<String, Vec<(Option<String>, String)>> = BTreeMap::new();
     let mut ns_reexport_map: BTreeMap<(String, String), String> = BTreeMap::new();
@@ -1702,16 +1800,23 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         .push((None, r.target.clone()));
                 } else if r.evidence == "TREE_SITTER_REEXPORT_STAR" {
                     let f = r.target.strip_suffix("::*").unwrap_or(&r.target);
+                    let resolved = resolve_reexport_target(rel_path, f);
                     reexport_map
                         .entry(rel_path.clone())
                         .or_default()
-                        .push((None, f.to_string()));
+                        .push((None, resolved));
                 } else if r.evidence == "TREE_SITTER_REEXPORT_SYMBOL" {
-                    if let Some((f, s)) = r.target.split_once("::") {
+                    if let Some((f, s)) = r.target.rsplit_once("::") {
+                        let resolved = resolve_reexport_target(rel_path, &r.target);
+                        let mod_tgt = if resolved != r.target {
+                            resolved
+                        } else {
+                            f.to_string()
+                        };
                         reexport_map
                             .entry(rel_path.clone())
                             .or_default()
-                            .push((Some(s.to_string()), f.to_string()));
+                            .push((Some(s.to_string()), mod_tgt));
                     }
                 } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE" {
                     if let Some((f, ns)) = r.target.split_once("::") {
@@ -1739,16 +1844,23 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     .push((None, r.target.clone()));
             } else if r.evidence == "TREE_SITTER_REEXPORT_STAR" {
                 let f = r.target.strip_suffix("::*").unwrap_or(&r.target);
+                let resolved = resolve_reexport_target(&item.rel_path, f);
                 reexport_map
                     .entry(item.rel_path.clone())
                     .or_default()
-                    .push((None, f.to_string()));
+                    .push((None, resolved));
             } else if r.evidence == "TREE_SITTER_REEXPORT_SYMBOL" {
-                if let Some((f, s)) = r.target.split_once("::") {
+                if let Some((f, s)) = r.target.rsplit_once("::") {
+                    let resolved = resolve_reexport_target(&item.rel_path, &r.target);
+                    let mod_tgt = if resolved != r.target {
+                        resolved
+                    } else {
+                        f.to_string()
+                    };
                     reexport_map
                         .entry(item.rel_path.clone())
                         .or_default()
-                        .push((Some(s.to_string()), f.to_string()));
+                        .push((Some(s.to_string()), mod_tgt));
                 }
             } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE" {
                 if let Some((f, ns)) = r.target.split_once("::") {
@@ -1900,6 +2012,35 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         if current_files.contains_key(&norm) {
             return Some(ResolutionMatch::Unique(norm));
         }
+        if matches!(norm.as_str(), ".js" | ".ts" | "index.js" | "index.ts") {
+            for cand in ["index.ts", "index.js"] {
+                if current_files.contains_key(cand) {
+                    return Some(ResolutionMatch::Unique(cand.to_string()));
+                }
+            }
+        }
+        // Handle TypeScript/JavaScript ESM `.js` -> `.ts`/`.tsx`/`/index.{ts,js}` resolution
+        for js_ext in [".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"] {
+            if let Some(stem) = norm.strip_suffix(js_ext) {
+                if stem.is_empty() {
+                    continue;
+                }
+                for cand in [
+                    format!("{stem}.ts"),
+                    format!("{stem}.tsx"),
+                    format!("{stem}.js"),
+                    format!("{stem}.jsx"),
+                    format!("{stem}/index.ts"),
+                    format!("{stem}/index.tsx"),
+                    format!("{stem}/index.js"),
+                    format!("{stem}/index.jsx"),
+                ] {
+                    if current_files.contains_key(&cand) {
+                        return Some(ResolutionMatch::Unique(cand));
+                    }
+                }
+            }
+        }
         // Check workspace Rust crates (`use clap_builder::Arg` or root `use my_crate::foo::Bar`)
         for (crate_nm, crate_dir) in &manifest_info.rust_crate_dirs {
             let dir_pfx = if crate_dir.is_empty() {
@@ -1941,7 +2082,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 }
             }
         }
-        // Check workspace JS/TS package entries (`require("express")`, `import ... from "zod"`)
+        // Check workspace JS/TS package entries (`require("express")`, `import ... from "zod"`, `"zod/v4"`)
         for (pkg_nm, entry_opt) in &manifest_info.js_package_entries {
             if norm == *pkg_nm {
                 if let Some(ent) = entry_opt {
@@ -1952,6 +2093,49 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 for fallback_ent in ["lib/express.js", "index.js", "src/index.ts", "src/index.js"] {
                     if current_files.contains_key(fallback_ent) {
                         return Some(ResolutionMatch::Unique(fallback_ent.to_string()));
+                    }
+                }
+            } else if let Some(subpath) = norm.strip_prefix(&format!("{pkg_nm}/")) {
+                let sub = subpath.trim_matches('/');
+                if !sub.is_empty() {
+                    let pkg_root = entry_opt
+                        .as_deref()
+                        .map(|e| {
+                            if let Some((r, _)) = e.split_once("/src/") {
+                                r.to_string()
+                            } else if let Some((r, _)) = e.rsplit_once('/') {
+                                r.to_string()
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .unwrap_or_default();
+                    let root_pfx = if pkg_root.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{pkg_root}/")
+                    };
+                    let mut cands = vec![
+                        format!("{root_pfx}src/{sub}/index.ts"),
+                        format!("{root_pfx}src/{sub}/index.tsx"),
+                        format!("{root_pfx}src/{sub}/index.js"),
+                        format!("{root_pfx}src/{sub}.ts"),
+                        format!("{root_pfx}src/{sub}.tsx"),
+                        format!("{root_pfx}src/{sub}.js"),
+                        format!("{root_pfx}{sub}/index.ts"),
+                        format!("{root_pfx}{sub}/index.js"),
+                        format!("{root_pfx}{sub}.ts"),
+                        format!("{root_pfx}{sub}.js"),
+                    ];
+                    if sub == "v4-mini" {
+                        cands.push(format!("{root_pfx}src/v4/mini/index.ts"));
+                    } else if sub == "mini" {
+                        cands.push(format!("{root_pfx}src/v4/mini/index.ts"));
+                    }
+                    for cand in cands {
+                        if current_files.contains_key(&cand) {
+                            return Some(ResolutionMatch::Unique(cand));
+                        }
                     }
                 }
             }
@@ -1998,6 +2182,62 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         }
     }
 
+    let mut resolved_reexport_map: HashMap<String, Vec<(Option<String>, String)>> = HashMap::new();
+    for (src_f, entries) in &reexport_map {
+        let mut out_entries = Vec::new();
+        for (opt_sym, next_raw) in entries {
+            if let Some(ResolutionMatch::Unique(next_f)) = resolve_workspace_file(next_raw) {
+                out_entries.push((opt_sym.clone(), next_f));
+            }
+        }
+        if !out_entries.is_empty() {
+            resolved_reexport_map.insert(src_f.clone(), out_entries);
+        }
+    }
+    let resolved_py_reexports: HashMap<
+        String,
+        HashMap<String, Vec<(Option<String>, String, bool, Option<String>)>>,
+    > = python_reexport_map
+        .iter()
+        .map(|(cur_f, sym_map)| {
+            let mut out_sym_map: HashMap<
+                String,
+                Vec<(Option<String>, String, bool, Option<String>)>,
+            > = HashMap::new();
+            for (sym, aliases) in sym_map {
+                let mut vec = Vec::new();
+                for alias in aliases {
+                    if alias.is_external {
+                        let ext_sym = alias.target_symbol.as_deref().unwrap_or(sym);
+                        vec.push((
+                            None,
+                            String::new(),
+                            true,
+                            Some(format!("{}::{ext_sym}", alias.target_module)),
+                        ));
+                    } else {
+                        let next_file_opt =
+                            resolve_workspace_file(&alias.target_module).or_else(|| {
+                                resolve_workspace_file(&alias.target_module.replace('.', "/"))
+                            });
+                        if let Some(ResolutionMatch::Unique(next_f)) = next_file_opt {
+                            vec.push((alias.target_symbol.clone(), next_f, false, None));
+                        }
+                    }
+                }
+                if !vec.is_empty() {
+                    out_sym_map.insert(sym.clone(), vec);
+                }
+            }
+            (cur_f.clone(), out_sym_map)
+        })
+        .collect();
+    let barrel_memo: std::cell::RefCell<
+        HashMap<(String, String), (BTreeSet<String>, Option<String>)>,
+    > = std::cell::RefCell::new(HashMap::new());
+    let barrel_reach_memo: std::cell::RefCell<HashMap<String, BTreeSet<String>>> =
+        std::cell::RefCell::new(HashMap::new());
+
     // Pass 2: Connect relationships deterministically with strict ambiguity/unresolved discipline
     for info in &pass2_items {
         let lang_str = info.lang.unwrap_or("unknown");
@@ -2007,13 +2247,31 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         let mut imported_files: BTreeSet<String> = BTreeSet::new();
         let mut imported_modules: BTreeSet<String> = BTreeSet::new();
         let mut explicit_sym_imports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut explicit_ext_imports: HashSet<String> = HashSet::new();
         let mut local_ns_aliases: BTreeMap<String, String> = BTreeMap::new();
 
         for r in &info.rels {
+            if matches!(r.kind.as_str(), "IMPORTS" | "IMPORTS_SYMBOL")
+                && (r.is_external
+                    || r.target.starts_with("std::")
+                    || r.target.starts_with("core::")
+                    || r.target.starts_with("alloc::"))
+            {
+                if let Some(tail) = r.target.rsplit("::").next() {
+                    let clean_tail = tail.trim();
+                    if !clean_tail.is_empty() && clean_tail != "*" {
+                        explicit_ext_imports.insert(clean_tail.to_string());
+                    }
+                }
+            }
             match r.kind.as_str() {
                 "IMPORTS" => {
                     if let Some(ResolutionMatch::Unique(wf)) = resolve_workspace_file(&r.target) {
                         imported_files.insert(wf);
+                    } else if let Some(rust_wf) =
+                        resolve_rust_relative_file(&info.rel_path, &r.target)
+                    {
+                        imported_files.insert(rust_wf);
                     } else if module_to_files.contains_key(&r.target) {
                         imported_modules.insert(r.target.clone());
                         if let Some(mfiles) = module_to_files.get(&r.target) {
@@ -2045,10 +2303,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                 }
                             }
                         }
-                    } else if let Some((f_or_mod, sym)) = r.target.split_once("::") {
+                    } else if let Some((f_or_mod, sym)) = r.target.rsplit_once("::") {
                         let resolved_file = match resolve_workspace_file(f_or_mod) {
                             Some(ResolutionMatch::Unique(wf)) => Some(wf),
-                            _ => None,
+                            _ => resolve_rust_relative_file(&info.rel_path, f_or_mod),
                         };
                         if let Some(rf) = resolved_file {
                             imported_files.insert(rf.clone());
@@ -2070,9 +2328,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                             || f_or_mod.starts_with("self::")
                             || f_or_mod.starts_with("super::")
                         {
-                            if let Some((_, tail)) = r.target.rsplit_once("::") {
-                                explicit_sym_imports.entry(tail.to_string()).or_default();
-                            }
+                            explicit_sym_imports.entry(sym.to_string()).or_default();
                         } else if manifest_info.owns_specifier(&r.target, lang_str) {
                             if let Some(ResolutionMatch::Unique(wf)) =
                                 resolve_workspace_file(&r.target)
@@ -2100,10 +2356,14 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             }
         }
 
-        // Expand barrel / Python re-export chains (cycle-safe) and track optional external re-export leaf
+        // Expand barrel / Python re-export chains (cycle-safe, memoized across Pass 2)
         let follow_python_or_barrel = |start_file: &str,
                                        sym_name: &str|
          -> (BTreeSet<String>, Option<String>) {
+            let memo_key = (start_file.to_string(), sym_name.to_string());
+            if let Some(cached) = barrel_memo.borrow().get(&memo_key) {
+                return cached.clone();
+            }
             let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
             let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
             let mut hits: BTreeSet<String> = BTreeSet::new();
@@ -2133,72 +2393,74 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 if depth >= 8 {
                     continue;
                 }
-                if let Some(reexps) = reexport_map.get(&cur) {
-                    for (opt_sym, next_raw) in reexps {
+                if let Some(reexps) = resolved_reexport_map.get(&cur) {
+                    for (opt_sym, next_f) in reexps {
                         if opt_sym.as_deref() == Some(cur_sym.as_str()) || opt_sym.is_none() {
-                            if let Some(ResolutionMatch::Unique(next_f)) =
-                                resolve_workspace_file(next_raw)
-                            {
-                                queue.push_back((next_f, cur_sym.clone(), depth + 1));
-                            }
+                            queue.push_back((next_f.clone(), cur_sym.clone(), depth + 1));
                         }
                     }
                 }
                 if cur.ends_with(".py") {
-                    if let Some(py_aliases) =
-                        python_reexport_map.get(&cur).and_then(|m| m.get(&cur_sym))
+                    if let Some(py_aliases) = resolved_py_reexports
+                        .get(&cur)
+                        .and_then(|m| m.get(&cur_sym))
                     {
-                        for alias in py_aliases {
-                            if alias.is_external {
-                                let ext_sym = alias.target_symbol.as_deref().unwrap_or(&cur_sym);
-                                ext_hit = Some(format!("{}::{ext_sym}", alias.target_module));
+                        for (tgt_sym_opt, next_f, is_ext, ext_str) in py_aliases {
+                            if *is_ext {
+                                if ext_hit.is_none() {
+                                    ext_hit = ext_str.clone();
+                                }
                                 continue;
                             }
-                            let next_file_opt = resolve_workspace_file(&alias.target_module)
-                                .or_else(|| {
-                                    resolve_workspace_file(&alias.target_module.replace('.', "/"))
-                                });
-                            if let Some(ResolutionMatch::Unique(next_f)) = next_file_opt {
-                                let next_sym = alias
-                                    .target_symbol
-                                    .clone()
-                                    .unwrap_or_else(|| cur_sym.clone());
-                                queue.push_back((next_f, next_sym, depth + 1));
-                            }
+                            let next_sym = tgt_sym_opt.clone().unwrap_or_else(|| cur_sym.clone());
+                            queue.push_back((next_f.clone(), next_sym, depth + 1));
                         }
                     }
                 }
             }
-            (hits, ext_hit)
+            if hits.iter().any(|sid| {
+                sym_id_to_kind
+                    .get(sid)
+                    .is_some_and(|k| !k.eq_ignore_ascii_case("METHOD"))
+            }) {
+                hits.retain(|sid| {
+                    !sym_id_to_kind
+                        .get(sid)
+                        .is_some_and(|k| k.eq_ignore_ascii_case("METHOD"))
+                });
+            }
+            let res = (hits, ext_hit);
+            barrel_memo.borrow_mut().insert(memo_key, res.clone());
+            res
         };
         let follow_barrel_symbol = |start_file: &str, sym_name: &str| -> BTreeSet<String> {
             follow_python_or_barrel(start_file, sym_name).0
         };
         let barrel_reachable_files: BTreeSet<String> = {
             let mut visited_bf: BTreeSet<String> = BTreeSet::new();
-            let mut q: VecDeque<(String, usize)> = VecDeque::new();
             for imp in &imported_files {
-                if visited_bf.insert(imp.clone()) {
-                    q.push_back((imp.clone(), 0));
-                }
-            }
-            while let Some((cur, d)) = q.pop_front() {
-                if d >= 4 {
-                    continue;
-                }
-                if let Some(reexps) = reexport_map.get(&cur) {
-                    for (opt_sym, next_raw) in reexps {
-                        if opt_sym.is_none() {
-                            if let Some(ResolutionMatch::Unique(nf)) =
-                                resolve_workspace_file(next_raw)
-                            {
-                                if visited_bf.insert(nf.clone()) {
-                                    q.push_back((nf, d + 1));
+                let mut memo = barrel_reach_memo.borrow_mut();
+                let reach = memo.entry(imp.clone()).or_insert_with(|| {
+                    let mut single = BTreeSet::new();
+                    let mut q: VecDeque<(String, usize)> = VecDeque::new();
+                    if single.insert(imp.clone()) {
+                        q.push_back((imp.clone(), 0));
+                    }
+                    while let Some((cur, d)) = q.pop_front() {
+                        if d >= 4 {
+                            continue;
+                        }
+                        if let Some(reexps) = resolved_reexport_map.get(&cur) {
+                            for (opt_sym, nf) in reexps {
+                                if opt_sym.is_none() && single.insert(nf.clone()) {
+                                    q.push_back((nf.clone(), d + 1));
                                 }
                             }
                         }
                     }
-                }
+                    single
+                });
+                visited_bf.extend(reach.iter().cloned());
             }
             visited_bf
         };
@@ -2313,13 +2575,17 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
 
             let (source_node_id, target_node_id, res_status, classification, confidence, hint_opt) =
                 if r.kind == "IMPORTS_SYMBOL" {
-                    let (file_part, sym_name) = if let Some((f, s)) = target_clean.split_once("::")
+                    let (file_part, sym_name) = if let Some((f, s)) = target_clean.rsplit_once("::")
                     {
                         (f.to_string(), s.to_string())
                     } else {
                         (String::new(), target_clean.to_string())
                     };
-                    if let Some(ResolutionMatch::Unique(wf)) = resolve_workspace_file(&file_part) {
+                    let resolved_imp_file = match resolve_workspace_file(&file_part) {
+                        Some(ResolutionMatch::Unique(wf)) => Some(wf),
+                        _ => resolve_rust_relative_file(&info.rel_path, &file_part),
+                    };
+                    if let Some(wf) = resolved_imp_file {
                         let sym_hits = follow_barrel_symbol(&wf, &sym_name);
                         if sym_hits.len() == 1 {
                             let sid = sym_hits.into_iter().next().unwrap();
@@ -3025,15 +3291,35 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                 // Exclude `IMPL` container nodes when resolving inheritance/call targets
                                 // unless nothing else matches (for constructor/struct targets prefer TYPE/FUNCTION/METHOD).
                                 let filtered_cands: Vec<SymEntry> = {
-                                    let non_impl: Vec<SymEntry> = candidates
-                                        .iter()
-                                        .filter(|c| !c.kind.eq_ignore_ascii_case("IMPL"))
-                                        .cloned()
-                                        .collect();
-                                    if non_impl.is_empty() {
-                                        candidates
+                                    let base: Vec<SymEntry> = {
+                                        let non_impl: Vec<SymEntry> = candidates
+                                            .iter()
+                                            .filter(|c| !c.kind.eq_ignore_ascii_case("IMPL"))
+                                            .cloned()
+                                            .collect();
+                                        if non_impl.is_empty() {
+                                            candidates
+                                        } else {
+                                            non_impl
+                                        }
+                                    };
+                                    if (lang_str == "javascript" || lang_str == "typescript")
+                                        && edge_cat == RelationCategory::Calls
+                                        && r.evidence == "AST_CALL_EXPRESSION"
+                                        && qual_opt.is_none()
+                                    {
+                                        base.into_iter()
+                                            .filter(|c| {
+                                                !c.kind.eq_ignore_ascii_case("METHOD")
+                                                    || c.rel_path == info.rel_path
+                                                    || imported_files.contains(&c.rel_path)
+                                                    || explicit_sym_imports
+                                                        .get(&bare_name)
+                                                        .is_some_and(|s| s.contains(&c.rel_path))
+                                            })
+                                            .collect()
                                     } else {
-                                        non_impl
+                                        base
                                     }
                                 };
 
@@ -3209,18 +3495,50 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                             ns_hits
                                         } else {
                                             let full_dotted = format!("{qual}.{bare_name}");
-                                            let direct_label_matches: Vec<SymEntry> = role_narrowed
-                                                .iter()
-                                                .filter(|c| {
-                                                    (imported_files.contains(&c.rel_path)
-                                                        || barrel_reachable_files
-                                                            .contains(&c.rel_path)
-                                                        || c.rel_path == info.rel_path)
-                                                        && (c.label == target_clean
-                                                            || c.label == full_dotted)
-                                                })
-                                                .cloned()
-                                                .collect();
+                                            let mut direct_label_matches: Vec<SymEntry> =
+                                                role_narrowed
+                                                    .iter()
+                                                    .filter(|c| {
+                                                        (imported_files.contains(&c.rel_path)
+                                                            || barrel_reachable_files
+                                                                .contains(&c.rel_path)
+                                                            || c.rel_path == info.rel_path)
+                                                            && (c.label == target_clean
+                                                                || c.label == full_dotted)
+                                                    })
+                                                    .cloned()
+                                                    .collect();
+                                            if direct_label_matches.is_empty()
+                                                && !imported_files.is_empty()
+                                            {
+                                                let prod_exact_dotted: Vec<SymEntry> =
+                                                    role_narrowed
+                                                        .iter()
+                                                        .filter(|c| {
+                                                            let lp = c.rel_path.to_ascii_lowercase();
+                                                            let is_sup_or_test = lp
+                                                                .starts_with("examples/")
+                                                                || lp.contains("/examples/")
+                                                                || lp.starts_with("bench/")
+                                                                || lp.contains("/bench/")
+                                                                || lp.starts_with("scripts/")
+                                                                || lp.contains("/scripts/")
+                                                                || lp.starts_with("docs/")
+                                                                || lp.contains("/docs/")
+                                                                || !matches!(
+                                                                    crate::ast_deps::classify_test_role(&c.rel_path),
+                                                                    crate::ast_deps::TestFileRole::Production
+                                                                );
+                                                            !is_sup_or_test
+                                                                && (c.label == target_clean
+                                                                    || c.label == full_dotted)
+                                                        })
+                                                        .cloned()
+                                                        .collect();
+                                                if prod_exact_dotted.len() == 1 {
+                                                    direct_label_matches = prod_exact_dotted;
+                                                }
+                                            }
                                             let dir_prefix =
                                                 format!("{}/", qual.trim_end_matches('/'));
                                             let mod_direct_matches: Vec<SymEntry> =
@@ -3340,6 +3658,21 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                             EvidenceClassification::DirectFact,
                                             0.95,
                                         )
+                                    } else if imported_scope.is_empty()
+                                        && !explicit_sym_imports.contains_key(&bare_name)
+                                        && (explicit_ext_imports.contains(&bare_name)
+                                            || qual_opt.as_deref().is_some_and(|q| {
+                                                explicit_ext_imports
+                                                    .contains(&extract_qualifier_and_bare(q).1)
+                                            }))
+                                    {
+                                        (
+                                            None,
+                                            0,
+                                            ResolutionStatus::External,
+                                            EvidenceClassification::DirectFact,
+                                            0.85,
+                                        )
                                     } else if role_narrowed.len() == 1 && !r.is_external {
                                         // Single syntactic-role-consistent workspace candidate across files
                                         (
@@ -3349,8 +3682,60 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                             EvidenceClassification::DerivedFact,
                                             0.78,
                                         )
+                                    } else if {
+                                        let is_support_rel = |p: &str| {
+                                            let lp = p.to_ascii_lowercase();
+                                            lp.starts_with("examples/")
+                                                || lp.contains("/examples/")
+                                                || lp.starts_with("bench/")
+                                                || lp.contains("/bench/")
+                                                || lp.starts_with("scripts/")
+                                                || lp.contains("/scripts/")
+                                                || lp.starts_with("docs/")
+                                                || lp.contains("/docs/")
+                                                || lp.starts_with("fixtures/")
+                                                || lp.contains("/fixtures/")
+                                        };
+                                        if !is_support_rel(&info.rel_path) {
+                                            let prod_only: Vec<&SymEntry> = role_narrowed
+                                                .iter()
+                                                .filter(|c| !is_support_rel(&c.rel_path))
+                                                .collect();
+                                            prod_only.len() == 1
+                                        } else {
+                                            false
+                                        }
+                                    } && !r.is_external
+                                    {
+                                        let prod_hit = role_narrowed
+                                            .iter()
+                                            .find(|c| {
+                                                let lp = c.rel_path.to_ascii_lowercase();
+                                                !(lp.starts_with("examples/")
+                                                    || lp.contains("/examples/")
+                                                    || lp.starts_with("bench/")
+                                                    || lp.contains("/bench/")
+                                                    || lp.starts_with("scripts/")
+                                                    || lp.contains("/scripts/")
+                                                    || lp.starts_with("docs/")
+                                                    || lp.contains("/docs/")
+                                                    || lp.starts_with("fixtures/")
+                                                    || lp.contains("/fixtures/"))
+                                            })
+                                            .unwrap()
+                                            .clone();
+                                        (
+                                            Some(prod_hit),
+                                            1,
+                                            ResolutionStatus::Resolved,
+                                            EvidenceClassification::DerivedFact,
+                                            0.78,
+                                        )
                                     } else if r.evidence == "TS_MEMBER_CALL_EXPRESSION"
-                                        && qual_opt.is_none()
+                                        && qual_opt
+                                            .as_deref()
+                                            .map(|q| !local_ns_aliases.contains_key(q))
+                                            .unwrap_or(true)
                                         && imported_scope.is_empty()
                                         && matches!(
                                             bare_name.as_str(),
@@ -3366,8 +3751,22 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                                 | "join"
                                                 | "split"
                                                 | "trim"
+                                                | "trimStart"
+                                                | "trimEnd"
+                                                | "toLowerCase"
+                                                | "toUpperCase"
+                                                | "padStart"
+                                                | "padEnd"
+                                                | "repeat"
+                                                | "charAt"
+                                                | "charCodeAt"
+                                                | "substring"
+                                                | "lastIndexOf"
+                                                | "localeCompare"
                                                 | "replace"
+                                                | "replaceAll"
                                                 | "match"
+                                                | "matchAll"
                                                 | "search"
                                                 | "startsWith"
                                                 | "endsWith"
@@ -3402,6 +3801,19 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                                 | "unshift"
                                                 | "freeze"
                                                 | "assign"
+                                                | "stringify"
+                                                | "isArray"
+                                                | "resolve"
+                                                | "reject"
+                                                | "all"
+                                                | "race"
+                                                | "test"
+                                                | "exec"
+                                                | "log"
+                                                | "warn"
+                                                | "error"
+                                                | "info"
+                                                | "debug"
                                         )
                                     {
                                         (
@@ -3545,6 +3957,72 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         }
                     }
                 };
+
+            // Preserve reference/test links to imported/barrel constant receiver objects on member calls
+            // such as `globalRegistry.get(...)` or `z.globalRegistry.get(...)`.
+            if edge_cat == RelationCategory::Calls && !r.is_external {
+                if let Some(ref qual) = extract_qualifier_and_bare(target_clean).0 {
+                    let (_, q_obj) = extract_qualifier_and_bare(qual);
+                    if q_obj.len() >= 3 && q_obj != "this" && q_obj != "super" {
+                        if let Some(cands) = symbol_name_to_entries.get(&q_obj) {
+                            let obj_hits: Vec<&SymEntry> = cands
+                                .iter()
+                                .filter(|c| {
+                                    matches!(
+                                        c.kind.to_ascii_uppercase().as_str(),
+                                        "CONSTANT" | "SYMBOL" | "VARIABLE"
+                                    ) && (explicit_sym_imports
+                                        .get(&q_obj)
+                                        .is_some_and(|s| s.contains(&c.rel_path))
+                                        || imported_files.contains(&c.rel_path)
+                                        || barrel_reachable_files.contains(&c.rel_path)
+                                        || c.rel_path == info.rel_path)
+                                })
+                                .collect();
+                            if obj_hits.len() == 1 {
+                                let obj_sym = obj_hits[0];
+                                if obj_sym.id != target_node_id {
+                                    let ref_eid = compute_edge_id(
+                                        &source_node_id,
+                                        RelationCategory::References,
+                                        &obj_sym.id,
+                                    );
+                                    edges_to_insert.entry(ref_eid.clone()).or_insert_with(|| {
+                                        GraphEdge {
+                                            id: ref_eid,
+                                            source_id: source_node_id.clone(),
+                                            target_id: obj_sym.id.clone(),
+                                            category: RelationCategory::References,
+                                            provenance: default_provenance(
+                                                info.rel_path.clone(),
+                                                Some(r.line),
+                                                info.fp.clone(),
+                                                "MEMBER_RECEIVER_REF",
+                                                EvidenceClassification::DerivedFact,
+                                                0.90,
+                                                ResolutionStatus::Resolved,
+                                                Some(q_obj.clone()),
+                                            ),
+                                        }
+                                    });
+                                    if is_test_source
+                                        && obj_sym.rel_path != info.rel_path
+                                        && matches!(
+                                            crate::ast_deps::classify_test_role(&obj_sym.rel_path),
+                                            crate::ast_deps::TestFileRole::Production
+                                        )
+                                    {
+                                        direct_tested_symbols
+                                            .entry(obj_sym.id.clone())
+                                            .or_insert((obj_sym.rel_path.clone(), r.line));
+                                        direct_tested_files.insert(obj_sym.rel_path.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             if is_test_source
                 && res_status == ResolutionStatus::Resolved
@@ -4505,14 +4983,65 @@ impl KnowledgeGraphIndex {
         if let Some(nodes) = self.file_to_nodes.get(&norm) {
             return nodes.clone();
         }
+        let is_placeholder = |id: &str| {
+            id.starts_with("unresolved:")
+                || id.starts_with("ext:")
+                || id.starts_with("symbol:ext::")
+                || id.starts_with("file:ext::")
+        };
         if let Some(nodes) = self.label_to_nodes.get(&norm.to_ascii_lowercase()) {
-            return nodes.clone();
+            let real_nodes: Vec<String> = nodes
+                .iter()
+                .filter(|id| !is_placeholder(id))
+                .cloned()
+                .collect();
+            if !real_nodes.is_empty() {
+                return real_nodes;
+            }
+        }
+        if let Some((ns_part, sym_part)) = norm.rsplit_once('.') {
+            if !ns_part.is_empty() && !sym_part.is_empty() {
+                let ns_low = ns_part.to_ascii_lowercase();
+                let sym_low = sym_part.to_ascii_lowercase();
+                if let Some(nodes) = self.label_to_nodes.get(&sym_low) {
+                    let ns_matches: Vec<String> = nodes
+                        .iter()
+                        .filter(|id| {
+                            !is_placeholder(id)
+                                && self.nodes_by_id.get(*id).is_some_and(|n| {
+                                    let p = n.relative_path.to_ascii_lowercase();
+                                    let stem = p
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(&p)
+                                        .split('.')
+                                        .next()
+                                        .unwrap_or("");
+                                    stem == ns_low || p.contains(&format!("/{ns_low}/"))
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    if !ns_matches.is_empty() {
+                        return ns_matches;
+                    }
+                }
+            }
         }
         let norm_lower = norm.to_ascii_lowercase();
+        let dot_suffix = format!(".{norm_lower}");
         let mut matches = Vec::new();
         for (id, n) in &self.nodes_by_id {
-            if n.label.to_ascii_lowercase() == norm_lower
-                || id.to_ascii_lowercase().contains(&norm_lower)
+            if is_placeholder(id) {
+                continue;
+            }
+            let lbl_low = n.label.to_ascii_lowercase();
+            let id_low = id.to_ascii_lowercase();
+            if lbl_low == norm_lower
+                || lbl_low.ends_with(&dot_suffix)
+                || (norm_lower.len() >= 4
+                    && (id_low.contains(&format!("::{norm_lower}::"))
+                        || id_low.ends_with(&format!("::{norm_lower}"))))
             {
                 matches.push(id.clone());
             }
@@ -4534,6 +5063,11 @@ impl KnowledgeGraphIndex {
         let mut visited_nodes: HashSet<String> = HashSet::new();
 
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+        let target_is_demo = start_nodes.iter().any(|id| {
+            self.nodes_by_id
+                .get(id)
+                .is_some_and(|n| is_demo_or_bench_rel(&n.relative_path))
+        });
         for s in start_nodes {
             visited_nodes.insert(s.clone());
             queue.push_back((s, 0));
@@ -4547,6 +5081,14 @@ impl KnowledgeGraphIndex {
             // Outgoing edges
             if let Some(edges) = self.outgoing.get(&curr) {
                 for e in edges {
+                    if !target_is_demo
+                        && self
+                            .nodes_by_id
+                            .get(&e.target_id)
+                            .is_some_and(|n| is_demo_or_bench_rel(&n.relative_path))
+                    {
+                        continue;
+                    }
                     if visited_edges.insert(e.id.clone()) {
                         results.push(e.clone());
                         if results.len() >= limit {
@@ -4563,9 +5105,20 @@ impl KnowledgeGraphIndex {
                 break;
             }
 
-            // Incoming edges
+            // Incoming edges (omit multi-hop TESTS edges beyond depth 0 so indirect tests remain distinct)
             if let Some(edges) = self.incoming.get(&curr) {
                 for e in edges {
+                    if curr_depth >= 1 && e.category == RelationCategory::Tests {
+                        continue;
+                    }
+                    if !target_is_demo
+                        && self
+                            .nodes_by_id
+                            .get(&e.source_id)
+                            .is_some_and(|n| is_demo_or_bench_rel(&n.relative_path))
+                    {
+                        continue;
+                    }
                     if visited_edges.insert(e.id.clone()) {
                         results.push(e.clone());
                         if results.len() >= limit {
@@ -4878,6 +5431,48 @@ impl KnowledgeGraphIndex {
         let mut visited_nodes = HashSet::new();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
 
+        let start_is_type = start_nodes.iter().any(|id| {
+            self.nodes_by_id
+                .get(id)
+                .is_some_and(|n| n.category == NodeCategory::Type)
+        });
+        let hop1_prod_callers = {
+            let mut prod_files: HashSet<&str> = HashSet::new();
+            for s in &start_nodes {
+                let s_file = self
+                    .nodes_by_id
+                    .get(s)
+                    .map(|n| n.relative_path.as_str())
+                    .unwrap_or("");
+                if let Some(in_edges) = self.incoming.get(s) {
+                    for e in in_edges {
+                        if matches!(
+                            e.category,
+                            RelationCategory::Calls
+                                | RelationCategory::References
+                                | RelationCategory::Inherits
+                                | RelationCategory::Implements
+                        ) {
+                            if let Some(sn) = self.nodes_by_id.get(&e.source_id) {
+                                if !sn.relative_path.is_empty()
+                                    && sn.relative_path != s_file
+                                    && !is_demo_or_bench_rel(&sn.relative_path)
+                                    && sn.category != NodeCategory::Test
+                                    && matches!(
+                                        crate::ast_deps::classify_test_role(&sn.relative_path),
+                                        crate::ast_deps::TestFileRole::Production
+                                    )
+                                {
+                                    prod_files.insert(sn.relative_path.as_str());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            prod_files.len()
+        };
+
         for s in &start_nodes {
             visited_nodes.insert(s.clone());
             queue.push_back((s.clone(), 0));
@@ -4906,7 +5501,7 @@ impl KnowledgeGraphIndex {
                 continue;
             }
 
-            // If seed node at depth 0 is a file, also evaluate blast-radius from its declared symbols
+            // If seed node at depth 0 is a file, also evaluate blast-radius from its declared symbols.
             if curr_depth == 0 {
                 if let Some(curr_node) = self.nodes_by_id.get(&curr) {
                     if curr_node.category == NodeCategory::File
@@ -4924,6 +5519,71 @@ impl KnowledgeGraphIndex {
                     }
                 }
             }
+            // Bridge Python `__init__` / TS/C# `constructor` up to its enclosing Class/Struct
+            if let Some(curr_node) = self.nodes_by_id.get(&curr) {
+                if matches!(curr_node.label.as_str(), "__init__" | "constructor")
+                    && !curr_node.relative_path.is_empty()
+                {
+                    if let Some(m_line) = curr_node.start_line {
+                        if let Some(f_nodes) = self.file_to_nodes.get(&curr_node.relative_path) {
+                            for nid in f_nodes {
+                                if let Some(pnode) = self.nodes_by_id.get(nid) {
+                                    if pnode.category == NodeCategory::Type
+                                        && pnode
+                                            .start_line
+                                            .zip(pnode.end_line)
+                                            .is_some_and(|(s, e)| m_line >= s && m_line <= e)
+                                        && visited_nodes.insert(nid.clone())
+                                    {
+                                        queue.push_back((nid.clone(), curr_depth));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if curr_depth == 1 && !curr_node.relative_path.is_empty() {
+                    // Unwrap 1 same-file private/unexported dispatch helper (e.g. Python `_helper`, Go `Type.unexported`)
+                    let bare_lbl = curr_node
+                        .label
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or(&curr_node.label);
+                    let is_private_helper = (curr_node.relative_path.ends_with(".py")
+                        && bare_lbl.starts_with('_')
+                        && !bare_lbl.starts_with("__"))
+                        || (curr_node.relative_path.ends_with(".go")
+                            && bare_lbl
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_lowercase()));
+                    if is_private_helper {
+                        if let Some(in_edges) = self.incoming.get(&curr) {
+                            let same_file_callers: Vec<String> = in_edges
+                                .iter()
+                                .filter(|e| e.category == RelationCategory::Calls)
+                                .filter_map(|e| {
+                                    self.nodes_by_id.get(&e.source_id).and_then(|sn| {
+                                        if sn.relative_path == curr_node.relative_path
+                                            && sn.id != curr
+                                        {
+                                            Some(sn.id.clone())
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                })
+                                .collect();
+                            if !same_file_callers.is_empty() && same_file_callers.len() <= 2 {
+                                for caller_id in same_file_callers {
+                                    if visited_nodes.insert(caller_id.clone()) {
+                                        queue.push_back((caller_id, curr_depth));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             // Incoming callers and dependents (reverse callers)
             if let Some(edges) = self.incoming.get(&curr) {
@@ -4933,6 +5593,21 @@ impl KnowledgeGraphIndex {
                     .and_then(|n| n.metadata.get("is_test_helper"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                let target_is_demo = is_demo_or_bench_rel(
+                    self.nodes_by_id
+                        .get(&curr)
+                        .map(|n| n.relative_path.as_str())
+                        .unwrap_or(""),
+                );
+                let curr_is_type = self
+                    .nodes_by_id
+                    .get(&curr)
+                    .is_some_and(|n| n.category == NodeCategory::Type);
+                let curr_test_fanin = if curr_depth >= 1 {
+                    self.hub_test_fanin(&curr)
+                } else {
+                    0
+                };
                 for e in edges {
                     if matches!(
                         e.category,
@@ -4949,6 +5624,46 @@ impl KnowledgeGraphIndex {
                     {
                         continue;
                     }
+                    if e.category == RelationCategory::Tests
+                        && curr_depth >= 1
+                        && matches!(
+                            e.provenance.extraction_method.as_str(),
+                            "test_shared_regression_usage" | "test_shared_file_target"
+                        )
+                    {
+                        continue;
+                    }
+                    if !target_is_demo && is_demo_or_bench_rel(&src_node.relative_path) {
+                        continue;
+                    }
+                    let src_role = if src_node.relative_path.is_empty() {
+                        crate::ast_deps::TestFileRole::Production
+                    } else {
+                        crate::ast_deps::classify_test_role(&src_node.relative_path)
+                    };
+                    if curr_depth >= 1
+                        && matches!(
+                            src_role,
+                            crate::ast_deps::TestFileRole::SharedFixtureOrHelper
+                        )
+                    {
+                        continue;
+                    }
+                    let src_is_test = src_node.category == NodeCategory::Test
+                        || matches!(src_role, crate::ast_deps::TestFileRole::TestSuite);
+                    if curr_depth >= 1 && src_is_test {
+                        let domain_match =
+                            test_stem_matches_domain_target(&src_node.relative_path, target);
+                        if !domain_match
+                            && (start_is_type
+                                || curr_is_type
+                                || hop1_prod_callers > 4
+                                || curr_test_fanin >= 3
+                                || self.has_shared_test_edge_to(&src_node.relative_path, &curr))
+                        {
+                            continue;
+                        }
+                    }
                     if visited_nodes.insert(e.source_id.clone()) {
                         findings.push(ImpactFinding {
                             target_id: e.source_id.clone(),
@@ -4958,7 +5673,10 @@ impl KnowledgeGraphIndex {
                             confidence: e.provenance.confidence,
                             classification: e.provenance.classification,
                         });
-                        queue.push_back((e.source_id.clone(), curr_depth + 1));
+                        // Imports do not invoke runtime symbols; keep 1-hop findings without expanding hub files across hops.
+                        if e.category != RelationCategory::Imports {
+                            queue.push_back((e.source_id.clone(), curr_depth + 1));
+                        }
                     }
                 }
             }
@@ -4983,6 +5701,53 @@ impl KnowledgeGraphIndex {
         sorted_contracts.sort();
 
         (sorted_files, sorted_symbols, sorted_contracts, findings)
+    }
+
+    fn hub_test_fanin(&self, node_id: &str) -> usize {
+        let Some(edges) = self.incoming.get(node_id) else {
+            return 0;
+        };
+        let mut suites: HashSet<&str> = HashSet::new();
+        for e in edges {
+            if matches!(
+                e.category,
+                RelationCategory::Declares | RelationCategory::Contains | RelationCategory::Imports
+            ) {
+                continue;
+            }
+            if let Some(src_node) = self.nodes_by_id.get(&e.source_id) {
+                let is_t = src_node.category == NodeCategory::Test
+                    || (!src_node.relative_path.is_empty()
+                        && matches!(
+                            crate::ast_deps::classify_test_role(&src_node.relative_path),
+                            crate::ast_deps::TestFileRole::TestSuite
+                        ));
+                if is_t && !src_node.relative_path.is_empty() {
+                    suites.insert(src_node.relative_path.as_str());
+                }
+            }
+        }
+        suites.len()
+    }
+
+    fn has_shared_test_edge_to(&self, test_rel: &str, curr_id: &str) -> bool {
+        if test_rel.is_empty() {
+            return false;
+        }
+        let test_file_id = format!("file:{test_rel}");
+        self.outgoing
+            .get(&test_file_id)
+            .map(|edges| {
+                edges.iter().any(|e| {
+                    e.category == RelationCategory::Tests
+                        && e.target_id == curr_id
+                        && matches!(
+                            e.provenance.extraction_method.as_str(),
+                            "test_shared_regression_usage" | "test_shared_file_target"
+                        )
+                })
+            })
+            .unwrap_or(false)
     }
 
     /// Classifies impacted test suites into Direct, Indirect, SharedIntegration, and WeakNamingHeuristic tiers.
@@ -5036,9 +5801,44 @@ impl KnowledgeGraphIndex {
                     }
                 }
             }
+            if let Some(curr_node) = self.nodes_by_id.get(&curr) {
+                if matches!(curr_node.label.as_str(), "__init__" | "constructor")
+                    && !curr_node.relative_path.is_empty()
+                {
+                    if let Some(m_line) = curr_node.start_line {
+                        if let Some(f_nodes) = self.file_to_nodes.get(&curr_node.relative_path) {
+                            for nid in f_nodes {
+                                if let Some(pnode) = self.nodes_by_id.get(nid) {
+                                    if pnode.category == NodeCategory::Type
+                                        && pnode
+                                            .start_line
+                                            .zip(pnode.end_line)
+                                            .is_some_and(|(s, e)| m_line >= s && m_line <= e)
+                                        && visited.insert((nid.clone(), via_shared))
+                                    {
+                                        let mut next_path = path_vec.clone();
+                                        next_path.push(pnode.label.clone());
+                                        queue.push_back((
+                                            nid.clone(),
+                                            curr_depth,
+                                            via_shared,
+                                            next_path,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             let Some(edges) = self.incoming.get(&curr) else {
                 continue;
+            };
+            let curr_test_fanin = if curr_depth >= 1 {
+                self.hub_test_fanin(&curr)
+            } else {
+                0
             };
             let curr_is_helper = self
                 .nodes_by_id
@@ -5080,13 +5880,20 @@ impl KnowledgeGraphIndex {
                     continue;
                 }
 
+                let domain_match_for_test = curr_depth >= 1
+                    && src_is_test_entity
+                    && test_stem_matches_domain_target(&src_node.relative_path, target);
                 let next_shared = via_shared
                     || curr_is_helper
                     || src_is_helper
-                    || matches!(
-                        e.provenance.extraction_method.as_str(),
-                        "test_shared_regression_usage" | "test_shared_file_target"
-                    );
+                    || (!domain_match_for_test
+                        && (matches!(
+                            e.provenance.extraction_method.as_str(),
+                            "test_shared_regression_usage" | "test_shared_file_target"
+                        ) || (curr_depth >= 1
+                            && src_is_test_entity
+                            && (self.has_shared_test_edge_to(&src_node.relative_path, &curr)
+                                || curr_test_fanin >= 3))));
                 let is_naming = e.category == RelationCategory::Tests
                     && matches!(
                         e.provenance.extraction_method.as_str(),
@@ -5273,6 +6080,109 @@ impl KnowledgeGraphIndex {
 
         None
     }
+}
+
+fn is_demo_or_bench_rel(path: &str) -> bool {
+    let lp = path.replace('\\', "/").to_ascii_lowercase();
+    lp.starts_with("examples/")
+        || lp.contains("/examples/")
+        || lp.starts_with("bench/")
+        || lp.contains("/bench/")
+}
+
+fn split_identifier_tokens_lower(s: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in s.chars() {
+        if !ch.is_ascii_alphanumeric() {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+        } else {
+            if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            cur.push(ch.to_ascii_lowercase());
+            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn test_stem_matches_domain_target(test_rel: &str, target_query: &str) -> bool {
+    let stem = std::path::Path::new(test_rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if stem.is_empty() {
+        return false;
+    }
+    let test_tokens: Vec<String> = split_identifier_tokens_lower(stem)
+        .into_iter()
+        .filter(|t| t != "test" && t != "tests" && t != "spec" && t.len() >= 4)
+        .collect();
+    if test_tokens.is_empty() {
+        return false;
+    }
+    let sym_tail = target_query
+        .rsplit("::")
+        .next()
+        .unwrap_or(target_query)
+        .rsplit('.')
+        .next()
+        .unwrap_or(target_query);
+    for raw_tok in split_identifier_tokens_lower(sym_tail) {
+        if raw_tok.len() < 6 {
+            continue;
+        }
+        if matches!(
+            raw_tok.as_str(),
+            "default"
+                | "config"
+                | "client"
+                | "object"
+                | "string"
+                | "common"
+                | "helper"
+                | "helpers"
+                | "global"
+                | "limits"
+                | "method"
+                | "builder"
+                | "parser"
+                | "errors"
+                | "stream"
+                | "action"
+                | "registry"
+                | "values"
+                | "struct"
+                | "schema"
+                | "router"
+                | "request"
+                | "response"
+                | "handle"
+                | "handler"
+                | "options"
+                | "params"
+                | "validate"
+                | "supported"
+        ) {
+            continue;
+        }
+        let singular = raw_tok.trim_end_matches('s');
+        if test_tokens
+            .iter()
+            .any(|tt| tt == &raw_tok || tt.trim_end_matches('s') == singular)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 // ---------------------------------------------------------------------------

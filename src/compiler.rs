@@ -842,30 +842,86 @@ pub fn context_scoped_optimized(
     }
 
     let mut exact_symbol_files: HashSet<String> = HashSet::new();
+    let mut boosted_exact_files: HashSet<String> = HashSet::new();
+    let mut boosted_partial_files: HashSet<String> = HashSet::new();
     for (p, sym_name, start_line, end_line, is_exact) in &symbol_seeds {
         if doc_map.contains_key(p) {
             let boost = if *is_exact {
                 exact_symbol_files.insert(p.clone());
-                1000.0
-            } else {
+                if boosted_exact_files.insert(p.clone()) {
+                    1500.0
+                } else {
+                    0.0
+                }
+            } else if boosted_partial_files.insert(p.clone()) {
                 150.0
-            };
-            *composite_scores.entry(p.clone()).or_insert(0.0) += boost;
-            let prov = if *is_exact {
-                format!(
-                    "Exact symbol match: {} (Lines {}..{})",
-                    sym_name, start_line, end_line
-                )
             } else {
-                format!(
-                    "Partial symbol match: {} (Lines {}..{})",
-                    sym_name, start_line, end_line
-                )
+                0.0
             };
-            let list = provenance_map.entry(p.clone()).or_default();
-            if !list.contains(&prov) {
-                list.push(prov);
+            if boost > 0.0 {
+                *composite_scores.entry(p.clone()).or_insert(0.0) += boost;
+                let prov = if *is_exact {
+                    format!(
+                        "Exact symbol match: {} (Lines {}..{})",
+                        sym_name, start_line, end_line
+                    )
+                } else {
+                    format!(
+                        "Partial symbol match: {} (Lines {}..{})",
+                        sym_name, start_line, end_line
+                    )
+                };
+                let list = provenance_map.entry(p.clone()).or_default();
+                if !list.contains(&prov) {
+                    list.push(prov);
+                }
             }
+        }
+    }
+
+    // 4.2b Bounded path-segment token boost so versioned/scoped paths (e.g. v4/classic/errors) outrank unrelated sibling modules
+    for (p, _) in &doc_map {
+        if is_test_path(p) || is_non_prod_support_path(p) {
+            continue;
+        }
+        let segs: Vec<&str> = p
+            .split('/')
+            .flat_map(|s| s.split('.'))
+            .filter(|s| {
+                s.len() >= 2
+                    && !matches!(
+                        *s,
+                        "src"
+                            | "lib"
+                            | "packages"
+                            | "ts"
+                            | "js"
+                            | "py"
+                            | "rs"
+                            | "go"
+                            | "cs"
+                            | "index"
+                            | "mod"
+                    )
+            })
+            .collect();
+        let mut matched_segs = 0usize;
+        for term in &terms {
+            if term.len() >= 2
+                && segs.iter().any(|seg| {
+                    seg.eq_ignore_ascii_case(term)
+                        || seg.trim_end_matches('s').eq_ignore_ascii_case(term)
+                })
+            {
+                matched_segs += 1;
+            }
+        }
+        if matched_segs > 0 {
+            let bonus = (matched_segs.min(4) as f64) * 200.0;
+            *composite_scores.entry(p.clone()).or_insert(0.0) += bonus;
+            provenance_map.entry(p.clone()).or_default().push(format!(
+                "Path segment alignment ({matched_segs} token match(es))"
+            ));
         }
     }
 
@@ -1033,7 +1089,7 @@ pub fn context_scoped_optimized(
         }
     }
 
-    for seed_path in &expansion_seeds {
+    for (seed_idx, seed_path) in expansion_seeds.iter().enumerate() {
         // A. Framework SPI Companion Expansion
         let companions = framework_provider.expand_companions(&root, &conn, seed_path);
         for comp in companions {
@@ -1096,9 +1152,16 @@ pub fn context_scoped_optimized(
         }
 
         // B. Impact Cone Traversal: Categorized ranking (Direct > Implementation > Test > Caller > ImportDependent)
-        // Skip container modules (e.g. core.module.ts) to prevent unbounded multi-hop blast radius explosion
-        if !is_container_module(seed_path) {
-            if let Ok(cone) = crate::impact::compute_impact_cone(&conn, &root, seed_path, 2) {
+        // Skip container modules (e.g. core.module.ts) to prevent unbounded multi-hop blast radius explosion.
+        // When the in-memory KnowledgeGraphIndex is present, Section D handles full 2-hop graph expansion in RAM,
+        // so bound SQLite compute_impact_cone to the top 3 seeds at depth 1.
+        let cone_depth = if kg_index_opt.is_some() { 1 } else { 2 };
+        let run_sql_cone =
+            !is_container_module(seed_path) && (kg_index_opt.is_none() || seed_idx < 3);
+        if run_sql_cone {
+            if let Ok(cone) =
+                crate::impact::compute_impact_cone(&conn, &root, seed_path, cone_depth)
+            {
                 for entity in cone.all_entities() {
                     let clean_ent = entity.path.replace('\\', "/");
                     if doc_map.contains_key(&clean_ent) {
@@ -1502,19 +1565,26 @@ pub fn context_scoped_optimized(
         let is_test = is_test_path(&clean_path);
         let is_support = is_non_prod_support_path(&clean_path);
 
-        // 1. Check active contract target or allowed files
+        // 1. Check active contract target or allowed files (never promote tests/support into Tier 0 without intent)
+        let explicit_test_target =
+            is_test && query_signals.matches_explicit_path_or_filename(&clean_path);
         if let Some(ref c) = active_contract {
-            let matches_boundary = c
-                .boundary
-                .expected_files
-                .iter()
-                .any(|f| f == path || path.ends_with(f))
-                || c.boundary
-                    .targets
+            let allow_contract_tier0 =
+                (!is_test || query_signals.has_test_intent || explicit_test_target)
+                    && (!is_support || query_signals.has_support_doc_intent);
+            if allow_contract_tier0 {
+                let matches_boundary = c
+                    .boundary
+                    .expected_files
                     .iter()
-                    .any(|t| t.path == path || path.ends_with(&t.path));
-            if matches_boundary {
-                return PackingTier::Tier0Mandatory;
+                    .any(|f| f == path || path.ends_with(f))
+                    || c.boundary
+                        .targets
+                        .iter()
+                        .any(|t| t.path == path || path.ends_with(&t.path));
+                if matches_boundary {
+                    return PackingTier::Tier0Mandatory;
+                }
             }
         }
 
@@ -1538,37 +1608,22 @@ pub fn context_scoped_optimized(
             return PackingTier::Tier0Mandatory;
         }
 
-        // 5. Enforce test-file classification BEFORE Tier 1 admission so implementation queries
-        //    never allow unrelated tests to monopolize Tier 1 ahead of source implementation files.
-        let explicit_test_target =
-            is_test && query_signals.matches_explicit_path_or_filename(&clean_path);
+        // 5. Enforce test-file and non-prod support classification BEFORE Tier 1 admission so implementation
+        //    queries never allow unrelated tests, examples, benchmarks, or docs to crowd out source files.
         if is_test && !query_signals.has_test_intent && !explicit_test_target {
-            if score >= 5.0
-                || provenance_map.get(path).is_some_and(|ps| {
-                    ps.iter().any(|p| {
-                        p.contains("Impact") || p.contains("Graph") || p.contains("Native KG")
-                    })
+            let is_framework_test_companion = provenance_map.get(path).is_some_and(|ps| {
+                ps.iter().any(|p| {
+                    p.contains("Framework companion") || p.contains("Framework task companion")
                 })
-            {
+            });
+            if is_framework_test_companion {
                 return PackingTier::Tier2Supporting;
             }
             return PackingTier::Tier3Optional;
         }
 
-        // Keep docs/examples/fixtures out of Tier 1 unless explicitly referenced, doc-intended, or exact-symbol matched
-        if is_support
-            && !query_signals.has_support_doc_intent
-            && !exact_symbol_files.contains(&clean_path)
-        {
-            if score >= 5.0
-                || provenance_map.get(path).is_some_and(|ps| {
-                    ps.iter().any(|p| {
-                        p.contains("Impact") || p.contains("Graph") || p.contains("Native KG")
-                    })
-                })
-            {
-                return PackingTier::Tier2Supporting;
-            }
+        // Keep docs/examples/fixtures out of Tier 1 & Tier 2 unless explicitly referenced or doc-intended
+        if is_support && !query_signals.has_support_doc_intent {
             return PackingTier::Tier3Optional;
         }
 

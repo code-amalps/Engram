@@ -819,6 +819,14 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             }
             return;
         }
+        "attribute" if lang == "python" => {
+            if let Some(base) = extract_simple_type_name(n, src) {
+                if !is_primitive_or_builtin(&base, lang) {
+                    out.push(base);
+                }
+            }
+            return;
+        }
         _ => {}
     }
     let mut c = n.walk();
@@ -1037,6 +1045,61 @@ fn extract_csharp_node(
                         if node_text(ty, src) != "var" {
                             push_type_refs(ty, src, path, "csharp", "CSHARP_TYPE_REF", line, rels);
                         }
+                    }
+                }
+            }
+        }
+        "invocation_expression" => {
+            if let Some(expr) = n
+                .child_by_field_name("function")
+                .or_else(|| n.child_by_field_name("expression"))
+            {
+                let mut stack = vec![expr];
+                while let Some(cur) = stack.pop() {
+                    if cur.kind() == "generic_name" {
+                        if let Some(args) = cur
+                            .children(&mut cur.walk())
+                            .find(|c| c.kind() == "type_argument_list")
+                        {
+                            push_type_refs(
+                                args,
+                                src,
+                                path,
+                                "csharp",
+                                "CSHARP_TYPE_REF",
+                                line,
+                                rels,
+                            );
+                        }
+                    } else {
+                        let mut wc = cur.walk();
+                        for ch in cur.named_children(&mut wc) {
+                            stack.push(ch);
+                        }
+                    }
+                }
+            }
+        }
+        "member_access_expression" => {
+            if let Some(lhs) = n.child_by_field_name("expression") {
+                if lhs.kind() == "identifier" {
+                    let ident = node_text(lhs, src);
+                    let trimmed = ident.trim();
+                    if trimmed
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                        && !is_primitive_or_builtin(trimmed, "csharp")
+                    {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: trimmed.to_string(),
+                            kind: "REFERENCES".into(),
+                            evidence: "CSHARP_TYPE_REF".into(),
+                            confidence: 0.90,
+                            line,
+                            is_external: false,
+                        });
                     }
                 }
             }
@@ -1334,6 +1397,11 @@ fn extract_ts_node(
         "type_annotation" => {
             push_type_refs(n, src, path, "typescript", "TS_TYPE_REF", line, rels);
         }
+        "type_alias_declaration" => {
+            if let Some(val) = n.child_by_field_name("value") {
+                push_type_refs(val, src, path, "typescript", "TS_TYPE_REF", line, rels);
+            }
+        }
         _ => {}
     }
     false
@@ -1396,6 +1464,49 @@ fn extract_python_node(
                     is_external: is_ext,
                 });
 
+                let is_wildcard = {
+                    let mut wc = n.walk();
+                    let found = n.children(&mut wc).any(|ch| ch.kind() == "wildcard_import");
+                    found
+                };
+                if is_wildcard {
+                    let reexp_target = if is_rel {
+                        let dots = mod_spec.chars().take_while(|&c| c == '.').count();
+                        let rest = mod_spec[dots..].trim();
+                        let mut parts: Vec<&str> = Path::new(path)
+                            .parent()
+                            .map(|p| {
+                                p.components()
+                                    .filter_map(|c| c.as_os_str().to_str())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for _ in 1..dots {
+                            parts.pop();
+                        }
+                        if parts.is_empty() {
+                            rest.to_string()
+                        } else if rest.is_empty() {
+                            parts.join(".")
+                        } else {
+                            format!("{}.{}", parts.join("."), rest)
+                        }
+                    } else {
+                        mod_spec.clone()
+                    };
+                    if !reexp_target.is_empty() {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: reexp_target,
+                            kind: "IMPORTS".into(),
+                            evidence: "TREE_SITTER_REEXPORT".into(),
+                            confidence: 0.97,
+                            line,
+                            is_external: is_ext,
+                        });
+                    }
+                }
+
                 let mut nc = n.walk();
                 for name_node in n.children_by_field_name("name", &mut nc) {
                     let sym = if name_node.kind() == "aliased_import" {
@@ -1444,6 +1555,30 @@ fn extract_python_node(
         }
         "type" => {
             push_type_refs(n, src, path, "python", "PYTHON_TYPE_ANNOTATION", line, rels);
+        }
+        "call" => {
+            if let Some(func) = n.child_by_field_name("function") {
+                let fn_txt = node_text(func, src);
+                let tail = fn_txt.rsplit('.').next().unwrap_or("");
+                if matches!(tail, "isinstance" | "issubclass" | "raises") {
+                    if let Some(args) = n.child_by_field_name("arguments") {
+                        let mut ac = args.walk();
+                        for (idx, arg) in args.named_children(&mut ac).enumerate() {
+                            if tail == "raises" || idx >= 1 {
+                                push_type_refs(
+                                    arg,
+                                    src,
+                                    path,
+                                    "python",
+                                    "PYTHON_RUNTIME_TYPE_CHECK",
+                                    line,
+                                    rels,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -1544,6 +1679,14 @@ fn extract_rust_node(
 ) -> bool {
     match n.kind() {
         "use_declaration" => {
+            let is_pub_use = {
+                let mut vc = n.walk();
+                let found = n.children(&mut vc).any(|ch| {
+                    ch.kind() == "visibility_modifier"
+                        && node_text(ch, src).trim().starts_with("pub")
+                });
+                found
+            };
             if let Some(arg) = n.child_by_field_name("argument") {
                 let mut entries = Vec::new();
                 flatten_rust_use_tree(arg, src, "", &mut entries);
@@ -1558,6 +1701,29 @@ fn extract_rust_node(
                         line,
                         is_external: is_ext,
                     });
+                    if is_pub_use {
+                        if use_path.ends_with("::*") {
+                            rels.push(Relationship {
+                                source: path.into(),
+                                target: use_path.clone(),
+                                kind: "IMPORTS".into(),
+                                evidence: "TREE_SITTER_REEXPORT_STAR".into(),
+                                confidence: 0.97,
+                                line,
+                                is_external: is_ext,
+                            });
+                        } else if has_leaf && use_path.contains("::") {
+                            rels.push(Relationship {
+                                source: path.into(),
+                                target: use_path.clone(),
+                                kind: "IMPORTS_SYMBOL".into(),
+                                evidence: "TREE_SITTER_REEXPORT_SYMBOL".into(),
+                                confidence: 0.97,
+                                line,
+                                is_external: is_ext,
+                            });
+                        }
+                    }
                     if has_leaf && use_path.contains("::") {
                         rels.push(Relationship {
                             source: path.into(),
@@ -1572,6 +1738,85 @@ fn extract_rust_node(
                 }
             }
             return true;
+        }
+        "call_expression" => {
+            if let Some(func) = n.child_by_field_name("function") {
+                if func.kind() == "scoped_identifier" {
+                    let full = node_text(func, src);
+                    if let Some((qual, _method)) = full.rsplit_once("::") {
+                        let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                        if type_seg
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                            && !is_primitive_or_builtin(type_seg, "rust")
+                            && !matches!(
+                                type_seg,
+                                "Self"
+                                    | "Default"
+                                    | "Clone"
+                                    | "From"
+                                    | "Into"
+                                    | "TryFrom"
+                                    | "TryInto"
+                                    | "AsRef"
+                                    | "Deref"
+                            )
+                        {
+                            rels.push(Relationship {
+                                source: path.into(),
+                                target: type_seg.to_string(),
+                                kind: "REFERENCES".into(),
+                                evidence: "RUST_TYPE_REF".into(),
+                                confidence: 0.92,
+                                line,
+                                is_external: false,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        "scoped_identifier" => {
+            if n.parent().is_some_and(|p| p.kind() == "arguments") {
+                let full = node_text(n, src);
+                if let Some((qual, item)) = full.rsplit_once("::") {
+                    let item_trim = item.trim();
+                    let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                    if item_trim
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase())
+                        && type_seg
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                        && !is_primitive_or_builtin(type_seg, "rust")
+                        && !matches!(
+                            type_seg,
+                            "Self"
+                                | "Default"
+                                | "Clone"
+                                | "From"
+                                | "Into"
+                                | "TryFrom"
+                                | "TryInto"
+                                | "AsRef"
+                                | "Deref"
+                        )
+                    {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: type_seg.to_string(),
+                            kind: "REFERENCES".into(),
+                            evidence: "RUST_TYPE_REF".into(),
+                            confidence: 0.90,
+                            line,
+                            is_external: false,
+                        });
+                    }
+                }
+            }
         }
         "mod_item" => {
             if n.child_by_field_name("body").is_none() {
@@ -1635,6 +1880,9 @@ fn extract_rust_node(
             if let Some(ty) = n.child_by_field_name("type") {
                 push_type_refs(ty, src, path, "rust", "RUST_TYPE_REF", line, rels);
             }
+        }
+        "ordered_field_declaration_list" | "trait_bounds" => {
+            push_type_refs(n, src, path, "rust", "RUST_TYPE_REF", line, rels);
         }
         "function_item" => {
             if let Some(ret) = n.child_by_field_name("return_type") {
@@ -1748,6 +1996,8 @@ pub fn classify_test_role(rel_path: &str) -> TestFileRole {
                 return TestFileRole::SharedFixtureOrHelper;
             }
             if file_name == "mod.rs"
+                || file_name == "common.rs"
+                || file_name.starts_with("common.")
                 || file_name.starts_with("helper")
                 || file_name.starts_with("fixture")
                 || file_name.starts_with("mock")

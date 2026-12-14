@@ -569,11 +569,11 @@ pub fn preflight_task(root: &Path, opts: &PreflightOptions) -> Result<PreflightR
     }
     let touched_symbols = extract_symbols_for_paths(&root, &touched_paths);
 
-    // 3. Multi-Hop Impact Blast Radius Prediction
+    // 3. Multi-Hop Impact Blast Radius Prediction (bounded to top seeds & depth 1 for predictable latency)
     let conn = db(&root)?;
     let mut predicted_impact_paths = Vec::new();
-    for p in &touched_paths {
-        if let Ok(cone) = compute_impact_cone(&conn, &root, p, 2) {
+    for p in touched_paths.iter().take(4) {
+        if let Ok(cone) = compute_impact_cone(&conn, &root, p, 1) {
             for aff in cone.all_affected_paths() {
                 if !predicted_impact_paths.contains(&aff) {
                     predicted_impact_paths.push(aff);
@@ -581,8 +581,8 @@ pub fn preflight_task(root: &Path, opts: &PreflightOptions) -> Result<PreflightR
             }
         }
     }
-    for sym in touched_symbols.iter().take(3) {
-        if let Ok(cone) = compute_impact_cone(&conn, &root, sym, 2) {
+    for sym in touched_symbols.iter().take(2) {
+        if let Ok(cone) = compute_impact_cone(&conn, &root, sym, 1) {
             for p in cone.all_affected_paths() {
                 if !predicted_impact_paths.contains(&p) {
                     predicted_impact_paths.push(p);

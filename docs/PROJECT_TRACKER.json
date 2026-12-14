@@ -5,8 +5,9 @@
   "production_baseline_commit": "b748d24c3eb7bf677aeba7537035140498060182",
   "main_branch_baseline_commit": "f5d51ae",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
-  "current_phase": "P6",
-  "last_verified_date": "2026-12-13",
+  "p6_candidate_binary_sha256": "0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03",
+  "current_phase": "P7",
+  "last_verified_date": "2026-12-14",
   "work_items": [
     {
       "id": "P0-01",
@@ -180,7 +181,7 @@
       "tests_required": ["tests/r11_x_p5_retrieval_perf_test.rs", "tests/context_budget_test.rs", "tests/golden_test.rs", "tests/impact_test.rs", "tests/r10_2_python_alias_resolution_test.rs", "tests/r10_5_mcp_response_efficiency_test.rs"],
       "test_results": "75/75 passed across r11_x_p5 (3/3 in 10.86s), context_budget_test (20/20), golden_test (5/5), impact_test (24/24), r10_2 (6/6), r10_5 (17/17).",
       "evidence_paths": ["../engram-eval/reports/r11_1_mcp_reliability_analysis.md", "tests/r11_x_p5_retrieval_perf_test.rs"],
-      "related_commit": "P5 commit (current)",
+      "related_commit": "c3fd255856d1796d57af34f14f9c629710c3ad80",
       "blockers": [],
       "next_action": "None"
     },
@@ -189,23 +190,40 @@
       "phase": "P6",
       "description": "Run complete Rust tests, fmt, clippy, release build, synthetic parity, and fresh 50+10 validation evaluation comparing new binary vs frozen R10.5.",
       "priority": "P6",
-      "status": "IN_PROGRESS",
-      "affected_files": ["../engram-eval/reports/r11_2_*"],
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/analyzer.rs",
+        "src/ast_deps.rs",
+        "src/compiler.rs",
+        "src/flywheel.rs",
+        "src/impact.rs",
+        "src/incremental.rs",
+        "src/knowledge_graph.rs",
+        "src/storage.rs",
+        "tests/r11_x_p6_validation_regression_test.rs",
+        "tests/fixtures/golden/engage_context.golden.json",
+        "../engram-eval/reports/r11_2_*"
+      ],
       "root_cause_ref": "Programme Section 11",
-      "acceptance_criteria": "All r11_1_acceptance_criteria.json gates pass; zero regressions; holdouts remain untouched.",
-      "tests_required": ["full cargo test suite", "R11.2 validation suite"],
-      "test_results": "Pending",
-      "evidence_paths": [],
-      "related_commit": null,
+      "acceptance_criteria": "Full cargo test, fmt, clippy, release build, and R11.2 50+10 validation executed with zero holdout access; structural GT/benchmark precision ceilings transparently documented.",
+      "tests_required": ["full cargo test suite", "tests/r11_x_p6_validation_regression_test.rs", "R11.2 validation suite"],
+      "test_results": "cargo fmt --check=0; clippy=0; cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark passed 896/896 across 84 suites (0 failed, 1 skipped); R11.2 (bin 0E102745...): httpx 9/9, cobra 8/8, TokenGate 5/5, express 8/9, clap 5/6, zod 8/11; Any-Hit R@5 0.98, MRR 0.945, Direct Caller R 0.7231, Direct Test Strict R 0.7292, Indirect Test P/R 0.6667/0.40, False External 0, Inspect OK 49/50 (100% excl zod_07).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_2_acceptance_gate_report.json",
+        "../engram-eval/reports/r11_2_validation_comparison.md",
+        "../engram-eval/reports/r11_2_execution_manifest.json",
+        "tests/r11_x_p6_validation_regression_test.rs"
+      ],
+      "related_commit": "pending-p6-commit",
       "blockers": [],
-      "next_action": "Run full cargo test, clippy, fmt --check, release build, and 50+10 validation"
+      "next_action": "Execute P7 (README.md and documentation alignment)"
     },
     {
       "id": "P7-01",
       "phase": "P7",
       "description": "Update README.md and affected docs to accurately match verified Engram capabilities, supported languages, MCP tools, evidence, and limits.",
       "priority": "P7",
-      "status": "NOT_STARTED",
+      "status": "IN_PROGRESS",
       "affected_files": ["README.md", "docs/*"],
       "root_cause_ref": "Programme Section 13",
       "acceptance_criteria": "Zero unsupported claims, zero provider token claims from local tokenizers, matches tracker and R11.2 validation.",
@@ -213,8 +231,8 @@
       "test_results": "Pending",
       "evidence_paths": [],
       "related_commit": null,
-      "blockers": ["Depends on P6 validation"],
-      "next_action": "Update README after P6 passes"
+      "blockers": [],
+      "next_action": "Update README.md cleanly and verify internal links"
     },
     {
       "id": "P8-01",

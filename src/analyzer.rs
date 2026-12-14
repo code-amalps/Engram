@@ -271,16 +271,24 @@ pub fn resolve_import_path(current_file: &str, spec: &str) -> String {
         let parent = Path::new(current_file).parent().unwrap_or(Path::new(""));
         let joined = parent.join(spec);
         let normalized = normalize_rel_path(&joined);
+        let default_ext = if current_file.ends_with(".js") || current_file.ends_with(".jsx") {
+            "js"
+        } else {
+            "ts"
+        };
+        if normalized.is_empty() || normalized == "." {
+            return format!("index.{default_ext}");
+        }
         let ext = Path::new(&normalized)
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("");
         let is_code_ext = matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "json");
         if !is_code_ext {
-            if current_file.ends_with(".js") || current_file.ends_with(".jsx") {
-                format!("{normalized}.js")
+            if spec.ends_with('/') || spec == ".." || spec == "." {
+                format!("{normalized}/index.{default_ext}")
             } else {
-                format!("{normalized}.ts")
+                format!("{normalized}.{default_ext}")
             }
         } else {
             normalized
@@ -1776,13 +1784,35 @@ pub fn visit_ast(
     let skip_children_imports =
         crate::ast_deps::extract_node_relationships(n, src, path, lang, rels);
 
-    if let Some(target) = extract_call_target(n, src, lang) {
+    if let Some(mut target) = extract_call_target(n, src, lang) {
         if !target.is_empty() && target.len() < 120 {
             let evidence = if (lang == "typescript" || lang == "javascript")
                 && n.kind() == "call_expression"
                 && n.child_by_field_name("function")
                     .is_some_and(|f| f.kind() == "member_expression")
             {
+                if !target.contains('.') {
+                    if let Some(obj) = n
+                        .child_by_field_name("function")
+                        .and_then(|f| f.child_by_field_name("object"))
+                    {
+                        if obj.kind() == "identifier" {
+                            let q = node_text(obj, src);
+                            let ns_suffix = format!("::* AS {q}");
+                            if !q.is_empty()
+                                && rels.iter().any(|r| {
+                                    r.evidence == "TREE_SITTER_NAMESPACE_IMPORT"
+                                        && r.target.ends_with(&ns_suffix)
+                                })
+                            {
+                                let prefixed = format!("{q}.{target}");
+                                if prefixed.len() < 120 {
+                                    target = prefixed;
+                                }
+                            }
+                        }
+                    }
+                }
                 "TS_MEMBER_CALL_EXPRESSION"
             } else {
                 "AST_CALL_EXPRESSION"
@@ -2560,6 +2590,18 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         let go_refs: Vec<(&str, &crate::go_parser::GoFileAst)> =
             go_file_asts.iter().map(|(p, a)| (p.as_str(), a)).collect();
         let cross_iface_rels = crate::go_parser::infer_cross_file_go_interfaces(&go_refs);
+        let mut stmt_go_rel = tx.prepare_cached(
+            "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        )?;
+        let mut stmt_go_obs = tx.prepare_cached(
+            "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
+             VALUES(?1,?2,?3,'STATIC_RELATIONSHIP',?4,?5)",
+        )?;
+        let mut stmt_go_ev = tx.prepare_cached(
+            "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
+             VALUES(?1,?2,'RELATIONSHIP','EXTRACTED',?3,'TREE_SITTER',?4,?5,?6,NULL,'UNCONTESTED',?7)",
+        )?;
         for r in cross_iface_rels {
             let path = r.source.split("::").next().unwrap_or(&r.source);
             let relationship_id = format!(
@@ -2567,21 +2609,33 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
                 &hash(format!("{}\0{}\0{}\0{}", path, r.kind, r.target, r.line).as_bytes())[..24]
             );
             let is_ext = if r.is_external { 1 } else { 0 };
-            tx.execute(
-                "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![r.source, r.target, r.kind, r.evidence, r.confidence, path, r.line as i64, rev, is_ext]
-            )?;
-            tx.execute(
-                "INSERT INTO observations(observation_id, target_id, revision_id, property_name, value_json, observed_at)
-                 VALUES(?1,?2,?3,'STATIC_RELATIONSHIP',?4,?5)",
-                params![Uuid::new_v4().to_string(), relationship_id, rev, json!({"type":&r.kind,"target":&r.target,"path":path,"line":r.line}).to_string(), now()]
-            )?;
-            tx.execute(
-                "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, decay_half_life_commits, verification_status, details_json)
-                 VALUES(?1,?2,'RELATIONSHIP','EXTRACTED',?3,'TREE_SITTER',?4,?5,?6,NULL,'UNCONTESTED',?7)",
-                params![Uuid::new_v4().to_string(), relationship_id, r.confidence, path, r.line as i64, now(), json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()]
-            )?;
+            stmt_go_rel.execute(params![
+                r.source,
+                r.target,
+                r.kind,
+                r.evidence,
+                r.confidence,
+                path,
+                r.line as i64,
+                rev,
+                is_ext
+            ])?;
+            stmt_go_obs.execute(params![
+                Uuid::new_v4().to_string(),
+                relationship_id,
+                rev,
+                json!({"type":&r.kind,"target":&r.target,"path":path,"line":r.line}).to_string(),
+                now()
+            ])?;
+            stmt_go_ev.execute(params![
+                Uuid::new_v4().to_string(),
+                relationship_id,
+                r.confidence,
+                path,
+                r.line as i64,
+                now(),
+                json!({"parser":"tree-sitter","edge_type":&r.kind}).to_string()
+            ])?;
         }
     }
 
@@ -2600,7 +2654,7 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
             removed += 1;
         }
     }
-    if !changed_files_list.is_empty() {
+    if !changed_files_list.is_empty() && changed_files_list.len() < seen.len() {
         if let Ok(dependents) = crate::incremental::find_tier2_relational_dependents(
             &tx,
             &changed_files_list,
@@ -2618,6 +2672,11 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
         "INSERT INTO metadata(key, value) VALUES('head_revision', ?1)
          ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         [&rev],
+    )?;
+    tx.execute(
+        "INSERT INTO metadata(key, value) VALUES('config_hash', ?1)
+         ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [&project_config_hash],
     )?;
     tx.execute(
         "INSERT INTO metadata(key, value) VALUES('index_generation', '1')
@@ -2667,6 +2726,23 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
             hashes.insert(k, v);
         }
     }
+    let mut meta_cache: HashMap<String, (i64, i64, String)> = HashMap::new();
+    if let Ok(mut ms) =
+        conn.prepare("SELECT path, mtime_ns, size_bytes, content_hash FROM file_meta_cache")
+    {
+        if let Ok(rows) = ms.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        }) {
+            for (p, mt, sz, h) in rows.flatten() {
+                meta_cache.insert(p, (mt, sz, h));
+            }
+        }
+    }
     let mut stale = stored_cfg.as_deref() != Some(cur_cfg.as_str());
     let mut scanned = HashSet::new();
     let engine = crate::discovery::DiscoveryEngine::new_shared(&root);
@@ -2680,10 +2756,6 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
             if language(p).is_none() {
                 continue;
             }
-            let Ok(b) = fs::read(p) else { continue };
-            if b.len() > 2_000_000 || b.contains(&0) {
-                continue;
-            }
             let p_norm = crate::discovery::normalize_path(p);
             let Ok(rel) = p_norm
                 .strip_prefix(engine.root())
@@ -2692,6 +2764,32 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
                 continue;
             };
             let rel = rel.to_string_lossy().replace('\\', "/");
+            if let Ok(meta) = fs::metadata(p) {
+                let sz = meta.len();
+                if sz > 2_000_000 {
+                    continue;
+                }
+                let mt = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                if let Some((c_mt, c_sz, c_hash)) = meta_cache.get(&rel) {
+                    if *c_mt == mt && *c_sz == sz as i64 {
+                        scanned.insert(rel.clone());
+                        if hashes.get(&rel) != Some(c_hash) {
+                            stale = true;
+                            break;
+                        }
+                        continue;
+                    }
+                }
+            }
+            let Ok(b) = fs::read(p) else { continue };
+            if b.len() > 2_000_000 || b.contains(&0) {
+                continue;
+            }
             scanned.insert(rel.clone());
             if hashes.get(&rel) != Some(&hash(&b)) {
                 stale = true;

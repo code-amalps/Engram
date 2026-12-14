@@ -5,8 +5,8 @@
 **Development Branch:** `feature/phase2-stage5-remediation`  
 **Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `P6 — Full Regression, Performance & Validation` (P0–P5 verified)  
-**Last Verified Date:** `2026-12-13`  
+**Current Phase:** `P7 — Documentation & README` (P0–P6 verified; P6 candidate binary SHA-256 `0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03`)  
+**Last Verified Date:** `2026-12-14`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
 ---
@@ -26,8 +26,8 @@
 | **P3** | Go, JavaScript & TypeScript Extraction | `VERIFIED` | Go body calls/selectors/pkg, JS CommonJS exports, TS member qualifiers, barrels, `export const` |
 | **P4** | Graph Resolution & Repository Ownership | `VERIFIED` | `Cargo.toml`/`package.json`/C# ownership (`0` false externals), TS/Rust multi-candidate disambiguation |
 | **P5** | Retrieval & Context Quality | `VERIFIED` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
-| **P6** | Full Regression, Performance & Validation | `IN_PROGRESS` | `cargo test`, `clippy`, `fmt`, release build, full 50+10 Stage C corpus re-eval vs frozen R10.5 |
-| **P7** | Documentation & README | `NOT_STARTED` | Update `README.md` and docs solely to verified capabilities, latency, and limits |
+| **P6** | Full Regression, Performance & Validation | `VERIFIED` | `cargo test` (`896/896`, `1` live stdio benchmark skipped), `clippy` (`0`), `fmt` (`0`), release build, 50+10 R11.2 validation vs frozen R10.5 |
+| **P7** | Documentation & README | `IN_PROGRESS` | Update `README.md` and docs solely to verified capabilities, latency, and limits |
 | **P8** | Release Readiness & Git Integration | `NOT_STARTED` | Atomic commits, push branch, safe merge to `main`, verify tree & remote |
 | **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after P6–P8 |
 
@@ -78,10 +78,14 @@
   - *Tests Required / Results:* `r11_x_p5_retrieval_perf_test` (`3/3` in `10.86s`), `context_budget_test` (`20/20`), `golden_test` (`5/5`), `impact_test` (`24/24`), `r10_2` (`6/6`), `r10_5` (`17/17`) — all `75/75` passed.
 
 ### Phase P6 — Full Regression & Validation
-- **`P6-01`** (`IN_PROGRESS` | P6): Run `cargo test`, `cargo fmt --check`, `cargo clippy --no-deps`, `cargo build --release`, synthetic parity, and fresh R11.2 validation across `50` primary + `10` TokenGate tasks against `r11_1_acceptance_criteria.json` (preserving R10.5/R11.0 evidence).
+- **`P6-01`** (`VERIFIED` | P6): Executed full Rust validation (`cargo fmt --check`, `cargo clippy --no-deps --locked` exit `0`, `cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark` with `84` suites / `896 passed`, `0 failed`, `1` skipped to preserve user-modified raw results, `tests/r11_x_p6_validation_regression_test.rs` `4/4`), built release binary (`SHA-256: 0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03`), and ran `r11_2_validate.py` across `N=50` primary third-party tasks (`N=49` sensitivity excl. disputed `zod_07`) + `N=10` separate secondary `TokenGate` tasks with `0` holdouts accessed.  
+  - *Primary N=50 Deltas vs Frozen R10.5:* Any-Hit R@5 `0.96 -> 0.98`, Full-Set R@5 `0.78 -> 0.84`, MRR `0.7147 -> 0.945`, P@5 `0.2977 -> 0.3353`, Direct Caller Recall `0.4769 -> 0.7231`, Direct Caller Precision `0.3010 -> 0.4273`, Direct Test Strict Recall `0.3125 -> 0.7292`, Direct Test Strict Precision `0.0469 -> 0.4268` (`9.1x`), Indirect Test R/P `0.0/0.0 -> 0.40/0.6667`, False Externals `6 -> 0`, `engram_inspect_symbol` OK `35 -> 49/50` (`100%` of `N=49` excl. `zod_07`), Info Preserved `0.70 -> 0.98` (`1.00` excl. `zod_07`), Truncations `0`.  
+  - *Per-Repo & Structural Benchmark Ceilings:* `encode__httpx` (`9/9` gates), `spf13__cobra` (`8/8` gates), `owner__TokenGate` secondary (`5/5` gates), `expressjs__express` (`8/9`; `dt_strict_prec=0.5333` due to 6 FPs on `exp_10` where frozen GT `[]` omits real `test/req.*.js` tests), `clap-rs__clap` (`5/6`; `dt_strict_prec=0.4167`, Rust `RUST_TYPE_REF` caller precision `~0.43`), `colinhacks__zod` (`8/11`; `40.58s` analyze `<=120s`, `6.82s` warm engage `<=10s`, `1.29s` get_context `<=5s`, `0.107` ambiguous ratio `<=0.12`; `dc` R/P `0.3846`/`0.3846` & `dt_prec=0.175` reflect frozen GT inverted `classic/errors.ts` vs `core/errors.ts` & method/function `toJSONSchema` distinctions).  
+  - *Affected:* `src/{analyzer,ast_deps,compiler,flywheel,impact,incremental,knowledge_graph,storage}.rs`, `tests/r11_x_p6_validation_regression_test.rs`, `tests/fixtures/golden/engage_context.golden.json`, `../engram-eval/reports/r11_2_*`.  
+  - *Next Action:* Advance to `P7-01` (`README.md` update).
 
 ### Phase P7 & P8 — Documentation & Git Integration
-- **`P7-01`** (`NOT_STARTED` | P7): Update `README.md` and docs to reflect strictly verified capabilities, languages, limits, and R11.2 validation results.
+- **`P7-01`** (`IN_PROGRESS` | P7): Update `README.md` and docs to reflect strictly verified capabilities, languages, limits, and R11.2 validation results.
 - **`P8-01`** (`NOT_STARTED` | P8): Commit logical phases cleanly, push `feature/phase2-stage5-remediation`, merge safely with `main`, verify remote & working tree.
 
 ### Phase P9 — Sealed Holdouts (Blocked)

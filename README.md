@@ -3,8 +3,8 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built_with-Rust_1.85%2B-orange.svg)](https://www.rust-lang.org/)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP_stdio-purple.svg)](https://modelcontextprotocol.io/)
-[![Version: v1.5.5](https://img.shields.io/badge/Crate-v1.5.5_(R11.2%2B)-green.svg)](Cargo.toml)
-[![Tests: 896 Passing](https://img.shields.io/badge/Tests-896_Passing-brightgreen.svg)](docs/PROJECT_TRACKER.md)
+[![Version: v1.5.5](https://img.shields.io/badge/Crate-v1.5.5_(R11.3)-green.svg)](Cargo.toml)
+[![Tests: 899 Passing](https://img.shields.io/badge/Tests-899_Passing-brightgreen.svg)](docs/PROJECT_TRACKER.md)
 
 **Local engineering memory, AST code intelligence, and change boundary controls for AI coding agents.**
 
@@ -99,11 +99,11 @@ Engram extracts concrete syntax trees and maps directional dependency relationsh
 
 | Language Family | Supported Extensions | Extracted AST Constructs | Relationship Extraction Focus |
 |---|---|---|---|
-| **Rust** | `.rs` | Structs, Enums, Traits, Impl Blocks, Functions, Macros | `use`, `mod`/`pub use`, `Cargo.toml` crate ownership, caller/macro/type usage |
+| **Rust** | `.rs` | Structs, Enums, Traits, Impl Blocks, Functions, Macros | `use`, `mod`/`pub use`, `Cargo.toml` crate ownership, stdlib (`std::`/`core::`/`alloc::`) isolation, caller/macro/type usage |
 | **TypeScript** | `.ts`, `.tsx` | Classes, Interfaces, Types, Functions, Arrow Functions, Methods, Exported Constants | ES `import`/`export *`/namespace barrels, member calls, inheritance, interface implementations |
 | **JavaScript** | `.js`, `.jsx`, `.mjs`, `.cjs` | Classes, Functions, Arrow Functions, Methods, Objects | ES/CJS (`exports.*`, `module.exports.*`), `index.js` resolution, call graphs |
 | **Python** | `.py` | Classes, Methods, Functions, Decorators, Module Constants | `import`/`from ... import` aliases & re-exports, runtime type checks, inheritance |
-| **Go** | `.go` | Structs, Interfaces, Functions, Methods, Packages | `go.mod` directives, receiver/package selector calls, aliases, structural interface matching |
+| **Go** | `.go` | Structs, Interfaces, Functions, Methods, Packages | `go.mod` directives, receiver/package selector calls, callback argument refs, aliases, structural interface matching |
 | **Java** | `.java` | Classes, Interfaces, Records, Methods, Annotations | Package imports, class extensions, interface implementations, Maven/Gradle manifests |
 | **C#** | `.cs` | Classes, Interfaces, Structs, Records, Methods, Properties | `.csproj` `<RootNamespace>`, `using` directives, interface implementations, inheritance |
 
@@ -250,20 +250,20 @@ In addition, Engram provides MCP Resources (`engram://memories`, `engram://const
 | **TASK-06** | Regression Investigation: Junction Symlink Policy | 27,446 | 2,064 | **92.48%** | 66.7% -> 100.0% | 100% Present |
 | **AGGREGATE** | **Overall 18-Run Summary** | **41,473** | **2,297** | **Median: 94.26% (Mean: 94.04%)** | **69.7% -> 100.0%** | **100% Present** |
 
-### Cross-Repository Graph, Retrieval & Impact Validation (R11.2 / P6 Candidate)
+### Cross-Repository Graph, Retrieval & Impact Validation (R11.2 / R11.3)
 
 Evaluated offline with zero network calls on **50 frozen tasks across 5 independent third-party repositories** (`encode/httpx`, `colinhacks/zod`, `clap-rs/clap`, `spf13/cobra`, `expressjs/express`; sensitivity `N=49` excluding disputed task `zod_07` noted separately) plus **10 separate secondary tasks** on owner repository `TokenGate` (`o200k_base` local tokenizer for payload estimates; no provider billing telemetry, no LLM calls, and 5 sealed holdout repositories untouched):
 
-| Metric (Primary Third-Party N=50) | Frozen R10.5 Baseline | R11.2 Candidate (`0E102745...`) | Verified Notes |
-|---|:---:|:---:|---|
-| Retrieval Any-Hit Recall@5 (`1200` budget) | 0.96 | **0.98** | `49/50` tasks hit >=1 gold file in top 5 |
-| Retrieval Full-Set Recall@5 (`1200` budget) | 0.78 | **0.84** | Test/support demotion preserves implementation files |
-| Retrieval MRR (`engram_get_context`) | 0.7147 | **0.9450** | `+0.2303` MRR improvement |
-| Direct Caller Recall / Precision (micro) | 0.4769 / 0.3010 | **0.7231 / 0.4273** | Cobra Go calls `0 -> 2,622`; `0` false externals |
-| Direct Test Strict Recall / Precision (micro) | 0.3125 / 0.0469 | **0.7292 / 0.4268** | `9.1x` strict test precision; indirect test R/P `0.40 / 0.6667` |
-| `engram_inspect_symbol` Success (`N=50` / excl. `zod_07`) | 35/50 (70%) | **49/50 (100% of N=49)** | `0` payload truncations; `100%` language accuracy |
+| Metric (Primary Third-Party N=50) | Frozen R10.5 Baseline | R11.2 (`main`) | R11.3 (`r11-3-precision-closure`) | Verified Notes |
+|---|:---:|:---:|:---:|---|
+| Retrieval Any-Hit Recall@5 (`1200` budget) | 0.96 | 0.98 | **0.98** | `49/50` tasks hit >=1 gold file in top 5 |
+| Retrieval Full-Set Recall@5 (`1200` budget) | 0.78 | 0.84 | **0.84** | Test/support demotion preserves implementation files |
+| Retrieval MRR (`engram_get_context`) | 0.7147 | 0.9450 | **0.9450** | `+0.2303` MRR improvement vs Stage C |
+| Direct Caller Recall / Precision (micro) | 0.4769 / 0.3010 | 0.7231 / 0.4273 | **0.7077 / 0.4466** | Cobra Go calls `0 -> 2,622`; `0` false externals |
+| Direct Test Strict Recall / Precision (micro) | 0.3125 / 0.0469 | 0.7292 / 0.4268 | **0.7500 / 0.4500** | `clap` strict test precision `0.4167 -> 0.5556`; indirect test R/P `0.40 / 0.6667` |
+| `engram_inspect_symbol` Success (`N=50` / excl. `zod_07`) | 35/50 (70%) | 49/50 (100% of N=49) | **49/50 (100% of N=49)** | `0` payload truncations; `100%` language accuracy |
 
-- **Per-repository pass summary:** `encode/httpx` (`9/9` gates), `spf13/cobra` (`8/8` gates), and secondary `TokenGate` (`5/5` gates, kept separate) pass all targeted gates; `expressjs/express` passes `8/9` (`MRR=1.0`, `R@5=1.0`); `clap-rs/clap` passes `5/6`; `colinhacks/zod` passes `8/11` (cold analyze `40.58s <= 120s`, warm `engram_engage` `6.82s <= 10s`, warm `engram_get_context` `1.29s <= 5s`, ambiguous ratio `0.107 <= 0.12`, with remaining precision gaps detailed in [Known Limitations](#13-known-limitations)).
+- **Per-repository R11.3 pass summary:** `encode/httpx` (`9/9` gates), `spf13/cobra` (`8/8` gates; `1.00` strict test recall & precision), `clap-rs/clap` (`6/6` R11.1 gates), and separate secondary `TokenGate` (`5/5` gates) pass all R11.1 targeted gates; `expressjs/express` passes `8/9` (`MRR=1.0`, `R@5=1.0`); `colinhacks/zod` retains `9/9` inspect excl. `zod_07` and `0.107 <= 0.12` ambiguous ratio (remaining precision/latency caveats detailed in [Known Limitations](#13-known-limitations)).
 
 *For complete methodology, paired comparison scripts, and replication commands, see [`docs/benchmarks.md`](docs/benchmarks.md) and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md).*
 
@@ -331,7 +331,8 @@ Engram is engineered from the ground up for strict corporate and enterprise priv
 ## 10. Build & Release Identity
 
 - **Crate Version:** `1.5.5` ([`Cargo.toml`](Cargo.toml), Rust edition `2024`, Rust 1.85+)
-- **Current Development State:** R11.2+ remediation validated on `feature/phase2-stage5-remediation` (P6 candidate Windows x64 binary `target/release/engram.exe`, SHA-256 `0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03`)
+- **Integrated `main` Branch:** `7e991563e4bae56bf72934ee384ab42e271b004a` (R11.2 binary `target/release/engram.exe`, SHA-256 `0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563`)
+- **R11.3 Precision Closure Branch (`r11-3-precision-closure@5e04b24`):** Windows x64 binary `target/release/engram.exe`, SHA-256 `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (local feature branch awaiting owner merge approval)
 - **Historical Public Tag (`v1.5.5-rc2` Preview):** [`v1.5.5-rc2`](https://github.com/code-amalps/Engram/releases/tag/v1.5.5-rc2) (`b5c63d606e8c1bf89e9b89278f36d7eb1b02ea61`, `engram-preview-v1.5.5-rc2-windows-x64.zip` SHA-256 `92B4FE6F7358920F3650782EB43BE70D4A64D7927D25A2C26E412741CAC3751D`)
 
 ### Build & Checksum Verification
@@ -362,8 +363,8 @@ Engram's modular architecture separates concerns across discrete Rust subsystems
 ## 12. Testing & Verification Evidence
 
 Engram maintains automated unit, integration, and cross-repository verification:
-- **Post-Edit Cargo Suite (`896 passed; 0 failed`):** Verified across `84` Rust test targets (`src/lib.rs` `29/29`, `src/main.rs` `40/40`, plus `80` `tests/*_test.rs` suites including `r10_1`–`r10_5` and `r11_x_p1`–`r11_x_p6`, skipping `1` long-running 300-process live stdio benchmark script `test_rigorous_30_run_live_stdio_benchmark`). `cargo fmt --check` and `cargo clippy --no-deps --locked` both exit `0`.
-- **R11.2 Offline Cross-Repository Validation:** Verified on `N=50` frozen third-party tasks (`httpx`, `zod`, `clap`, `cobra`, `express`), plus `N=49` `zod_07` sensitivity and `N=10` separate secondary `TokenGate` tasks (see Section 6 and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md)).
+- **Post-Edit Cargo Suite (`899 passed; 0 failed`):** Verified on `r11-3-precision-closure@5e04b24` across `85` Rust test targets (`src/lib.rs` `29/29`, `src/main.rs` `40/40`, plus `81` `tests/*_test.rs` suites including `r10_1`–`r10_5`, `r11_x_p1`–`r11_x_p6`, and `r11_3_precision_closure_test`, skipping `1` long-running 300-process live stdio benchmark script `test_rigorous_30_run_live_stdio_benchmark`). `cargo fmt --check` and `cargo clippy --no-deps --locked` both exit `0`.
+- **R11.3 Offline Cross-Repository Validation:** Verified on `N=50` frozen third-party tasks (`httpx`, `zod`, `clap`, `cobra`, `express`), plus `N=49` `zod_07` sensitivity and `N=10` separate secondary `TokenGate` tasks (see Section 6 and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md)).
 - **Historical Release Records:** Phase 10.1–10.3 evidence and checksum registries remain preserved in [`docs/TESTING_AND_VALIDATION.md`](docs/TESTING_AND_VALIDATION.md).
 
 ---
@@ -371,9 +372,9 @@ Engram maintains automated unit, integration, and cross-repository verification:
 ## 13. Known Limitations
 
 1. **Cross-Language Precision & Type-Inference Ceilings:** Static AST resolution does not perform full language-server type inference:
-   - In TypeScript monorepos with overloaded functions and `export *` barrels (e.g. `colinhacks/zod`), `3,340 / 31,205` (`10.7%`) edges remain `AMBIGUOUS`, and static caller precision (`0.3846` in `zod`) reflects unresolved dynamic/method dispatch and barrel boundaries.
-   - In Rust crates (e.g. `clap-rs/clap`), counting type references (`REFERENCES`) alongside `CALLS` yields global micro `direct_caller_precision = 0.4273` (`direct_caller_recall = 0.7231`).
-   - Strictly classifying multi-suite tests vs direct callers yields `direct_test_strict_precision = 0.4268` across `N=50` (`0.5333` on `express`, `0.4167` on `clap`, `0.175` on `zod`).
+   - In TypeScript monorepos with overloaded functions and `export *` barrels (e.g. `colinhacks/zod`), `3,340 / 31,205` (`10.7%`) edges remain `AMBIGUOUS`, and static caller precision (`0.3846` in `zod`) reflects unresolved dynamic/method dispatch, barrel boundaries, and frozen Stage B GT discrepancies.
+   - In Rust crates (e.g. `clap-rs/clap`), counting type references (`REFERENCES`) alongside `CALLS` yields global micro `direct_caller_precision = 0.4466` (`direct_caller_recall = 0.7077`), while `clap` strict test precision rose to `5/9` (`0.5556`).
+   - Strictly classifying multi-suite tests vs direct callers yields `direct_test_strict_precision = 0.4500` across `N=50` (`0.5333` on `express`, `0.5556` on `clap`, `0.175` on `zod` where `16` tests call `z.toJSONSchema()` and `7` call `z.coerce.string()` directly).
 2. **Non-Code Files:** Markdown, JSON, YAML, and script assets are discovered for context/config awareness rather than AST symbol graph parsing (`engram analyze` skips unsupported non-code files).
 3. **Platform Packaging & Compiler Warnings:** Source builds work across desktop Rust `1.85+` toolchains (`cargo build --release --locked`), while release archives target Windows x64 first; `cargo clippy --no-deps` exits `0` with existing lint warnings in older parser/fixture helpers.
 4. **Sealed Holdout Confirmation Pending:** Confirmatory evaluation on 5 sealed holdout repositories (`psf/requests`, `honojs/hono`, `tokio-rs/bytes`, `go-chi/chi`, `fastify/fastify`) remains blocked pending separate authorization after branch integration.

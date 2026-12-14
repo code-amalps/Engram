@@ -1,16 +1,18 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "feature/phase2-stage5-remediation",
-  "production_baseline_commit": "b748d24c3eb7bf677aeba7537035140498060182",
-  "main_branch_baseline_commit": "f5d51ae",
+  "development_branch": "r11-3-precision-closure",
+  "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
+  "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
   "p6_commit": "461093ae5abe400731364ad6c6ecfc22fd70b6e4",
   "p7_commit": "d8e024ec240c400731364ad6c6ecfc22fd70b6e4",
   "main_merge_commit": "cae01be",
   "p6_candidate_binary_sha256": "0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03",
   "main_release_binary_sha256": "0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563",
-  "current_phase": "P8 (VERIFIED; P9 BLOCKED)",
+  "r11_3_candidate_binary_sha256": "DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3",
+  "r11_3_head_commit": "5e04b24e135ff57f568643d3f8b2413f15b9321d",
+  "current_phase": "R11.3 (VERIFIED; R11_3_PARTIALLY_COMPLETE awaiting owner merge/P9 decision; P9 BLOCKED)",
   "last_verified_date": "2026-12-14",
   "work_items": [
     {
@@ -255,6 +257,38 @@
       "next_action": "Await separate owner authorization for P9 sealed holdout confirmatory evaluation"
     },
     {
+      "id": "R11.3-01",
+      "phase": "R11.3",
+      "description": "Close remaining Engram precision gaps (Rust stdlib path isolation, utils.rs helper role, benches/ exclusion, Go callback arguments), adjudicate frozen GT discrepancies, and run full regression + 50+10 validation on dedicated branch.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/ast_deps.rs",
+        "src/knowledge_graph.rs",
+        "src/go_parser.rs",
+        "tests/r11_3_precision_closure_test.rs",
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.3-D1, R11.3-D3, R11.3-D4, R11.3-D5",
+      "acceptance_criteria": "10/12 proposed release-readiness gates pass; clap 6/6, cobra 8/8, httpx 9/9, TokenGate 5/5 pass; remaining frozen-GT precision ceilings adjudicated without suppressing valid edges; no push/merge/holdout access.",
+      "tests_required": ["tests/r11_3_precision_closure_test.rs", "full cargo test suite", "R11.3 validation suite"],
+      "test_results": "fmt=0, clippy=0, cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark passed 899/899 across 85 suites (0 failed, 1 skipped); R11.3 (bin DE5C5840...): Any-Hit R@5 0.98, MRR 0.945, Direct Caller P/R 0.4466/0.7077, Direct Test Strict P/R 0.4500/0.7500, clap 6/6, cobra 8/8, httpx 9/9, TokenGate 5/5, express 8/9, zod GT+contention ceilings.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_3_precision_analysis.md",
+        "../engram-eval/reports/r11_3_ground_truth_adjudication.md",
+        "../engram-eval/reports/r11_3_validation_comparison.md",
+        "../engram-eval/reports/r11_3_acceptance_gate_report.json",
+        "../engram-eval/reports/r11_3_final_report.md"
+      ],
+      "related_commit": "5e04b24e135ff57f568643d3f8b2413f15b9321d",
+      "blockers": [
+        "Frozen Stage B GT omissions & gq_file sibling confluence cap direct_caller_precision (0.4466) and direct_test_strict_precision (0.4500) under frozen scoring; branch push/merge and P9 holdout execution require separate owner authorization."
+      ],
+      "next_action": "Request owner approval on branch merge and P9 holdout authorization"
+    },
+    {
       "id": "P9-01",
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
@@ -262,13 +296,13 @@
       "status": "BLOCKED",
       "affected_files": [],
       "root_cause_ref": "Programme Section 12",
-      "acceptance_criteria": "Separate explicit owner authorization granted; single-shot execution only after P6-P8 gates pass.",
+      "acceptance_criteria": "Separate explicit owner authorization granted; single-shot execution only after R11.3 review.",
       "tests_required": [],
-      "test_results": "Holdouts untouched (0 accesses, 0 executions).",
+      "test_results": "Holdouts untouched (0 accesses, 0 executions, 0 .engram dirs).",
       "evidence_paths": ["../engram-eval/reports/r11_0_b_holdout_protocol.md"],
       "related_commit": null,
       "blockers": ["Awaiting separate owner authorization; strictly prohibited in current programme."],
-      "next_action": "Recommend decision after P8 completion"
+      "next_action": "Recommend decision after R11.3 review"
     }
   ]
 }

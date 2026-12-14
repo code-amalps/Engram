@@ -2,10 +2,11 @@
 
 **Project:** Engram (`engram` CLI + MCP stdio server)  
 **Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
-**Development Branch:** `feature/phase2-stage5-remediation`  
-**Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
+**Development Branch:** `r11-3-precision-closure` (branched from `main@7e991563e4bae56bf72934ee384ab42e271b004a`; `feature/phase2-stage5-remediation@d8e024e` already merged into `main`)  
+**Production Baseline (`main`):** `7e991563e4bae56bf72934ee384ab42e271b004a`  
+**Latest Verified R11.3 Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`target/release/engram.exe`, unpushed `r11-3-precision-closure@5e04b24`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `P8 — Release Readiness & Git Integration (VERIFIED)` (P9 Sealed Holdouts remain `BLOCKED`)  
+**Current Phase:** `R11.3 — Precision Closure, Regression Verification & Release Readiness (PARTIALLY_COMPLETE; awaiting owner authorization for main merge / P9)`  
 **Last Verified Date:** `2026-12-14`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -29,7 +30,8 @@
 | **P6** | Full Regression, Performance & Validation | `VERIFIED` | `cargo test` (`896/896`, `1` live stdio benchmark skipped), `clippy` (`0`), `fmt` (`0`), release build, 50+10 R11.2 validation vs frozen R10.5 |
 | **P7** | Documentation & README | `VERIFIED` | `README.md` & tracker aligned strictly to verified capabilities, 896 tests, R11.2 metrics & limits |
 | **P8** | Release Readiness & Git Integration | `VERIFIED` | Feature branch pushed (`d8e024e`), merged `--no-ff` into `main` (`cae01be`), post-merge tests/build & `engram-eval` integrity verified, pushed to `origin/main` |
-| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after P6–P8 |
+| **R11.3** | Precision Closure & Release Readiness | `VERIFIED` | `Stdlib` `OsStr` isolation (`clap_10`), `utils.rs` helper role (`clap_09`), `benches/` exclusion (`clap_01`), Go callback refs (`cobra_09`); `899/899` tests (`1` skipped); `clap` `6/6`, `cobra` `8/8`, `httpx` `9/9`, `TokenGate` `5/5`; awaiting owner merge/P9 decision |
+| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after R11.3 review |
 
 ---
 
@@ -91,8 +93,16 @@
 - **`P8-01`** (`VERIFIED` | P8): Pushed `feature/phase2-stage5-remediation` (`d8e024e`) to `origin`, merged `--no-ff` into `main` (`cae01be`) with zero conflicts while preserving pre-existing dirty user files (`docs/TESTING_AND_VALIDATION.md`, `docs/phases/phase_8_1_1_2_raw_results.json`, `package_manifest.json`, `11` `tests/**/.engram/` dirs), verified post-merge `cargo fmt --check`, `141/141` post-merge tests (`lib` `29`, `bin` `40`, `golden_test` `5`, `impact_test` `24`, `phase10_1` `10`, `query_router_test` `15`, `r11_x_p1..p6` `18`), `cargo build --release --locked` (`SHA-256: 0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563`), and `engram-eval` integrity (`0` remotes, `bin/engram.exe` `0B2A749...`, `PREREG.md` `c2a1259...`, all `5` holdouts untouched), and pushed `main` to `origin`.
   - *Evidence:* `../engram-eval/reports/engram_master_delivery_final_report.md`
 
+### Phase R11.3 — Precision Closure, Regression Verification & Release Readiness
+- **`R11.3-01`** (`VERIFIED` | P1): Isolated Rust `std::` / `core::` / `alloc::` stdlib paths (`ast_deps.rs`), classified Rust `utils.rs` / `util.rs` test helpers as `SharedFixtureOrHelper` (`ast_deps.rs`), excluded `benches/` / `benchmarks/` / `example/` from impact paths (`knowledge_graph.rs`), extracted Go exported callback identifier arguments (`go_parser.rs`), and added deterministic regression suite `tests/r11_3_precision_closure_test.rs` (`3/3`). Broad `Type::Variant` / macro token-tree type-ref expansion was trialed in Run 1 (`c5634dd`) and explicitly rolled back in `5e04b24` after inducing `+64` enum-assertion false positives on `clap_03`/`clap_09`.  
+  - *Commits (local `r11-3-precision-closure`, unpushed/unmerged pending owner approval):* `d3c0771`, `c5634dd`, `5e04b24`.  
+  - *Full Regression (`5e04b24`):* `cargo fmt --check=0`, `cargo clippy --no-deps --locked=0`, `cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark` passed **`899/899`** across `85` suites (`0` failed, `0` ignored, `1` explicitly filtered to preserve user `phase_8_1_1_2_raw_results.json`), release build `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3`.  
+  - *R11.3 Validation (`N=50` + separate `N=10` `TokenGate`, `o200k_base` local estimates):* `10/12` proposed release-readiness gates passed (`Any-Hit R@5 = 0.98`, `Full-Set R@5 = 0.84`, `MRR = 0.945`, `Direct Caller R = 0.7077`, `Direct Test Strict R = 0.7500`, `Indirect Test P/R = 0.6667/0.40`, `Inspect OK = 49/50` / `100%` excl. `zod_07`, `Info Preserved = 100%` excl. `zod_07`, `0` truncations, `0` false externals). `clap-rs/clap` passed `6/6` R11.1 gates (`dt_strict_prec: 0.4167 -> 0.5556`), `spf13/cobra` passed `8/8` (`dc_prec: 0.5714 -> 0.6154`, `dt_strict_R: 0.9091 -> 1.00`), `encode/httpx` passed `9/9`, `owner__TokenGate` passed `5/5`, `expressjs/express` passed `8/9`. Global `direct_caller_precision` (`0.4466`) and `direct_test_strict_precision` (`0.4500`) remain below `0.55` under frozen Stage B GT due to adjudicated GT omissions (`39` valid direct test usages in `zod_06`/`zod_09`/`exp_10`/`zod_05`/`clap`) and `r11_0_c_score.py` `gq_file` sibling confluence (`12`–`13` caller FPs).  
+  - *Known Open Decisions & Owner Authorization Required:* (1) Approve merging `r11-3-precision-closure` into `main` / pushing; (2) Decide whether to accept adjudicated frozen-GT precision ceilings and authorize `P9` sealed holdout execution (`requests`, `hono`, `bytes`, `chi`, `fastify`), which remains `BLOCKED`.  
+  - *Evidence:* `../engram-eval/reports/r11_3_final_report.md`, `r11_3_precision_analysis.md`, `r11_3_ground_truth_adjudication.md`, `r11_3_validation_comparison.md`, `r11_3_acceptance_gate_report.json`.
+
 ### Phase P9 — Sealed Holdouts (Blocked)
-- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after separate owner authorization post-P8.
+- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after separate owner authorization post-R11.3.
 
 ---
 

@@ -3,8 +3,8 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built_with-Rust_1.85%2B-orange.svg)](https://www.rust-lang.org/)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP_stdio-purple.svg)](https://modelcontextprotocol.io/)
-[![Release: v1.5.5-rc2](https://img.shields.io/badge/Release-v1.5.5--rc2_Preview-green.svg)](https://github.com/code-amalps/Engram/releases/tag/v1.5.5-rc2)
-[![Tests: 800+ Tests Passing](https://img.shields.io/badge/Tests-800%2B_Passing-brightgreen.svg)](docs/TESTING_AND_VALIDATION.md)
+[![Version: v1.5.5](https://img.shields.io/badge/Crate-v1.5.5_(R11.2%2B)-green.svg)](Cargo.toml)
+[![Tests: 896 Passing](https://img.shields.io/badge/Tests-896_Passing-brightgreen.svg)](docs/PROJECT_TRACKER.md)
 
 **Local engineering memory, AST code intelligence, and change boundary controls for AI coding agents.**
 
@@ -23,7 +23,7 @@ Engram is a standalone, local CLI engine and Model Context Protocol (MCP) server
 7. [Change Contracts & Boundary Control](#7-change-contracts--boundary-control)
 8. [Engineering Memory (`memory.yaml`)](#8-engineering-memory-memoryyaml)
 9. [Security & Privacy Guarantees](#9-security--privacy-guarantees)
-10. [Release Information (v1.5.5-rc2 Preview)](#10-release-information-v155-rc2-preview)
+10. [Build & Release Identity](#10-build--release-identity)
 11. [Architecture Overview](#11-architecture-overview)
 12. [Testing & Verification Evidence](#12-testing--verification-evidence)
 13. [Known Limitations](#13-known-limitations)
@@ -66,7 +66,7 @@ flowchart TD
     subgraph Core ["Engram Intelligence Core (Rust 1.85+)"]
         Parser["Tree-sitter Language Analyzers (7 Languages)"]
         GraphEngine["AST Dependency Graph (Schema 2.0.0)"]
-        StorageEngine["SQLite WAL Index (.engram/index.db)"]
+        StorageEngine["SQLite WAL Cache (index.db + knowledge_graph.db)"]
         Compiler["Context Compiler & Token Budget Slicer"]
         ContractEngine["Change Contracts & Change Guard"]
         RecoveryEngine["Stateful Recovery (Max 2 Retries)"]
@@ -99,13 +99,13 @@ Engram extracts concrete syntax trees and maps directional dependency relationsh
 
 | Language Family | Supported Extensions | Extracted AST Constructs | Relationship Extraction Focus |
 |---|---|---|---|
-| **Rust** | `.rs` | Structs, Enums, Traits, Impl Blocks, Functions, Macros | `use`, trait implementations, caller graphs, type usage |
-| **TypeScript** | `.ts`, `.tsx` | Classes, Interfaces, Types, Functions, Arrow Functions, Methods | ES `import`/`export`, inheritance, interface implementations |
-| **JavaScript** | `.js`, `.jsx`, `.mjs`, `.cjs` | Classes, Functions, Arrow Functions, Methods, Objects | ES/CJS `import`/`require`, call graphs |
-| **Python** | `.py` | Classes, Methods, Functions, Decorators | `import`, `from ... import`, class inheritance |
-| **Go** | `.go` | Structs, Interfaces, Functions, Methods, Packages | Package imports, structural interface matching, calls |
-| **Java** | `.java` | Classes, Interfaces, Records, Methods, Annotations | Package imports, class extensions, interface implementations |
-| **C#** | `.cs` | Classes, Interfaces, Structs, Records, Methods, Properties | Namespace `using`, interface implementations, inheritance |
+| **Rust** | `.rs` | Structs, Enums, Traits, Impl Blocks, Functions, Macros | `use`, `mod`/`pub use`, `Cargo.toml` crate ownership, caller/macro/type usage |
+| **TypeScript** | `.ts`, `.tsx` | Classes, Interfaces, Types, Functions, Arrow Functions, Methods, Exported Constants | ES `import`/`export *`/namespace barrels, member calls, inheritance, interface implementations |
+| **JavaScript** | `.js`, `.jsx`, `.mjs`, `.cjs` | Classes, Functions, Arrow Functions, Methods, Objects | ES/CJS (`exports.*`, `module.exports.*`), `index.js` resolution, call graphs |
+| **Python** | `.py` | Classes, Methods, Functions, Decorators, Module Constants | `import`/`from ... import` aliases & re-exports, runtime type checks, inheritance |
+| **Go** | `.go` | Structs, Interfaces, Functions, Methods, Packages | `go.mod` directives, receiver/package selector calls, aliases, structural interface matching |
+| **Java** | `.java` | Classes, Interfaces, Records, Methods, Annotations | Package imports, class extensions, interface implementations, Maven/Gradle manifests |
+| **C#** | `.cs` | Classes, Interfaces, Structs, Records, Methods, Properties | `.csproj` `<RootNamespace>`, `using` directives, interface implementations, inheritance |
 
 Engram classifies change impact across 7 deterministic categories (`src/impact.rs`):
 - `DIRECT`: The target symbol or enclosing definition.
@@ -150,7 +150,7 @@ engram doctor
 
 ## 5. Model Context Protocol (MCP) Integration
 
-Engram runs a high-performance Model Context Protocol (MCP) server over local standard input/output (`stdio`), registering **17 purpose-built MCP tools**:
+Engram runs a local Model Context Protocol (MCP) server over standard input/output (`stdio`). By default, `engram mcp` exposes **5 core workflow tools** (`engram_engage`, `engram_get_context`, `engram_inspect_symbol`, `engram_preflight`, `engram_postflight`) to minimize tool-schema overhead; setting `ENGRAM_SPECIALIST_TOOLS=1` (or `ENGRAM_ALL_TOOLS=1`) unlocks the full **17-tool** catalog, and `ENGRAM_ENABLE_TRACE=1` (`ENGRAM_GRAPH_TOOLS=1`) adds `engram_trace_feature` and `engram_graph_explain` (**19 total**):
 
 - **Core Context & Task Planning:**
   - `engram_engage`: Consolidated single-shot engagement: binds baseline, compiles context, evaluates constitution, locks contract.
@@ -250,7 +250,22 @@ In addition, Engram provides MCP Resources (`engram://memories`, `engram://const
 | **TASK-06** | Regression Investigation: Junction Symlink Policy | 27,446 | 2,064 | **92.48%** | 66.7% -> 100.0% | 100% Present |
 | **AGGREGATE** | **Overall 18-Run Summary** | **41,473** | **2,297** | **Median: 94.26% (Mean: 94.04%)** | **69.7% -> 100.0%** | **100% Present** |
 
-*For complete methodology, paired comparison scripts, and replication commands, see [`docs/benchmarks.md`](docs/benchmarks.md).*
+### Cross-Repository Graph, Retrieval & Impact Validation (R11.2 / P6 Candidate)
+
+Evaluated offline with zero network calls on **50 frozen tasks across 5 independent third-party repositories** (`encode/httpx`, `colinhacks/zod`, `clap-rs/clap`, `spf13/cobra`, `expressjs/express`; sensitivity `N=49` excluding disputed task `zod_07` noted separately) plus **10 separate secondary tasks** on owner repository `TokenGate` (`o200k_base` local tokenizer for payload estimates; no provider billing telemetry, no LLM calls, and 5 sealed holdout repositories untouched):
+
+| Metric (Primary Third-Party N=50) | Frozen R10.5 Baseline | R11.2 Candidate (`0E102745...`) | Verified Notes |
+|---|:---:|:---:|---|
+| Retrieval Any-Hit Recall@5 (`1200` budget) | 0.96 | **0.98** | `49/50` tasks hit >=1 gold file in top 5 |
+| Retrieval Full-Set Recall@5 (`1200` budget) | 0.78 | **0.84** | Test/support demotion preserves implementation files |
+| Retrieval MRR (`engram_get_context`) | 0.7147 | **0.9450** | `+0.2303` MRR improvement |
+| Direct Caller Recall / Precision (micro) | 0.4769 / 0.3010 | **0.7231 / 0.4273** | Cobra Go calls `0 -> 2,622`; `0` false externals |
+| Direct Test Strict Recall / Precision (micro) | 0.3125 / 0.0469 | **0.7292 / 0.4268** | `9.1x` strict test precision; indirect test R/P `0.40 / 0.6667` |
+| `engram_inspect_symbol` Success (`N=50` / excl. `zod_07`) | 35/50 (70%) | **49/50 (100% of N=49)** | `0` payload truncations; `100%` language accuracy |
+
+- **Per-repository pass summary:** `encode/httpx` (`9/9` gates), `spf13/cobra` (`8/8` gates), and secondary `TokenGate` (`5/5` gates, kept separate) pass all targeted gates; `expressjs/express` passes `8/9` (`MRR=1.0`, `R@5=1.0`); `clap-rs/clap` passes `5/6`; `colinhacks/zod` passes `8/11` (cold analyze `40.58s <= 120s`, warm `engram_engage` `6.82s <= 10s`, warm `engram_get_context` `1.29s <= 5s`, ambiguous ratio `0.107 <= 0.12`, with remaining precision gaps detailed in [Known Limitations](#13-known-limitations)).
+
+*For complete methodology, paired comparison scripts, and replication commands, see [`docs/benchmarks.md`](docs/benchmarks.md) and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md).*
 
 ---
 
@@ -313,38 +328,32 @@ Engram is engineered from the ground up for strict corporate and enterprise priv
 
 ---
 
-## 10. Release Information (v1.5.5-rc2 Preview)
+## 10. Build & Release Identity
 
-The current release is **Engram v1.5.5 RC2 - Public Developer Preview**:
+- **Crate Version:** `1.5.5` ([`Cargo.toml`](Cargo.toml), Rust edition `2024`, Rust 1.85+)
+- **Current Development State:** R11.2+ remediation validated on `feature/phase2-stage5-remediation` (P6 candidate Windows x64 binary `target/release/engram.exe`, SHA-256 `0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03`)
+- **Historical Public Tag (`v1.5.5-rc2` Preview):** [`v1.5.5-rc2`](https://github.com/code-amalps/Engram/releases/tag/v1.5.5-rc2) (`b5c63d606e8c1bf89e9b89278f36d7eb1b02ea61`, `engram-preview-v1.5.5-rc2-windows-x64.zip` SHA-256 `92B4FE6F7358920F3650782EB43BE70D4A64D7927D25A2C26E412741CAC3751D`)
 
-- **Release Tag:** [`v1.5.5-rc2`](https://github.com/code-amalps/Engram/releases/tag/v1.5.5-rc2)
-- **Authoritative Commit:** `b5c63d606e8c1bf89e9b89278f36d7eb1b02ea61`
-- **Authoritative Tree:** `2ad4e331ec4e8507d784fd8992e78358bee69277`
-- **Distribution Archive:** `engram-preview-v1.5.5-rc2-windows-x64.zip` (5,064,678 bytes)
-- **Archive SHA-256:** `92B4FE6F7358920F3650782EB43BE70D4A64D7927D25A2C26E412741CAC3751D`
-- **Packaged Binary (`bin/engram.exe`):** `BB0AAA66A2F3ADEE3C8F2D5B91C3DA63FF041FEB98CFE08B1DD27B45F858D087`
-
-### Download & Verification
+### Build & Checksum Verification
 ```powershell
-# Verify downloaded archive checksum
-(Get-FileHash -Algorithm SHA256 .\engram-preview-v1.5.5-rc2-windows-x64.zip).Hash
+cargo build --release --locked
+(Get-FileHash -Algorithm SHA256 .\target\release\engram.exe).Hash
 ```
 
-*For complete installation and PATH setup, see [`docs/INSTALLATION.md`](docs/INSTALLATION.md).*
+*For installation and PATH setup, see [`docs/INSTALLATION.md`](docs/INSTALLATION.md).*
 
 ---
 
 ## 11. Architecture Overview
 
 Engram's modular architecture separates concerns across discrete Rust subsystems:
-- **`analyzer.rs`, `go_parser.rs`, `java_parser.rs`:** Multi-language Tree-sitter AST parsing and cross-symbol reference extraction across 7 language families.
-- **`knowledge_graph.rs` & `impact.rs`:** Schema 2.0.0 dependency graph supporting multi-hop blast radius traversal across 7 impact categories.
-- **`storage.rs`:** SQLite WAL engine providing persistent statement-cached storage in `.engram/index.db`.
-- **`incremental.rs`:** Two-tier invalidation combining `mtime` fast-checks with SHA-256 content hashing.
-- **`compiler.rs` & `budget.rs`:** Lexical BM25 ranking, graph expansion, and token budget priority slicing.
-- **`contract.rs` & `hook.rs`:** Working tree Git diff inspection, pre-commit hooks, and boundary enforcement.
-- **`recovery.rs`:** Bounded 2-attempt recovery engine generating structured repair recipes.
-- **`mcp.rs`:** Stdio JSON-RPC 2.0 protocol handler dispatching all 17 MCP tools.
+- **`analyzer.rs`, `ast_deps.rs`, `go_parser.rs`, `java_parser.rs`:** Multi-language Tree-sitter AST parsing, AST import/re-export/alias/constant extraction, and workspace manifest ownership across 7 language families.
+- **`knowledge_graph.rs` & `impact.rs`:** Schema 2.0.0 dependency graph supporting multi-hop blast radius traversal, tiered test-impact classification (`Direct`, `Indirect`, `SharedIntegration`), and impact-cone separation.
+- **`storage.rs`:** SQLite WAL engine persisting file, symbol, and graph indexes under the per-project local cache directory (`%LOCALAPPDATA%\Engram\cache\<project_id>\` on Windows, with repo metadata in `.engram/`).
+- **`incremental.rs`:** Two-tier invalidation combining `mtime` and metadata fast-checks (`ensure_fresh`) with SHA-256 content hashing.
+- **`compiler.rs` & `budget.rs`:** Lexical BM25 ranking, 1-hop graph context expansion, test/support demotion, and tiered token budget packing.
+- **`contract.rs`, `hook.rs` & `recovery.rs`:** Working tree Git diff inspection, pre-commit hooks, boundary enforcement, and bounded 2-attempt recovery recipes.
+- **`mcp.rs`:** Stdio JSON-RPC 2.0 protocol handler exposing the 5 default core tools, 17 specialist tools (`ENGRAM_SPECIALIST_TOOLS=1`), and 2 trace tools (`ENGRAM_ENABLE_TRACE=1`).
 
 *See [`docs/architecture.md`](docs/architecture.md) for full subsystem documentation.*
 
@@ -352,25 +361,24 @@ Engram's modular architecture separates concerns across discrete Rust subsystems
 
 ## 12. Testing & Verification Evidence
 
-Engram maintains rigorous verification standards:
-- **800+ Discrete Tests:** Codebase declares 800 test functions (41 unit tests across 11 `src/` modules and 759 integration tests across 73 `tests/` suite files).
-- **Historical Full Quality Gate:** Phase 10.1 verification confirmed 73 test suites with 816 passing tests (0 failures, 0 ignored).
-- **10-Step Fresh-Environment Acceptance Protocol:** Verified in Phase 10.2.2.6 on a clean test machine with the packaged binary (`BB0AAA...`).
-- **Historical Checksum Registry:** Authoritative records for all historical release archives from v1.1.0 through v1.5.5-rc2.
-
-*See [`docs/TESTING_AND_VALIDATION.md`](docs/TESTING_AND_VALIDATION.md) for complete verification records.*
+Engram maintains automated unit, integration, and cross-repository verification:
+- **Post-Edit Cargo Suite (`896 passed; 0 failed`):** Verified across `84` Rust test targets (`src/lib.rs` `29/29`, `src/main.rs` `40/40`, plus `80` `tests/*_test.rs` suites including `r10_1`–`r10_5` and `r11_x_p1`–`r11_x_p6`, skipping `1` long-running 300-process live stdio benchmark script `test_rigorous_30_run_live_stdio_benchmark`). `cargo fmt --check` and `cargo clippy --no-deps --locked` both exit `0`.
+- **R11.2 Offline Cross-Repository Validation:** Verified on `N=50` frozen third-party tasks (`httpx`, `zod`, `clap`, `cobra`, `express`), plus `N=49` `zod_07` sensitivity and `N=10` separate secondary `TokenGate` tasks (see Section 6 and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md)).
+- **Historical Release Records:** Phase 10.1–10.3 evidence and checksum registries remain preserved in [`docs/TESTING_AND_VALIDATION.md`](docs/TESTING_AND_VALIDATION.md).
 
 ---
 
 ## 13. Known Limitations
 
-Documented limitations for the `v1.5.5-rc2` Developer Preview:
-1. **403 Compiler Warnings:** Harmless unused warnings in auxiliary Tree-sitter grammar modules during release compilation.
-2. **82 Non-Code Files:** Non-code files (markdown, json, yaml, shell scripts) are not currently indexed into the AST graph.
-3. **Windows x64 Primary Distribution:** Pre-compiled binaries are provided for Windows x64; other platforms require compiling from source via `cargo build --release`.
-4. **Single-Writer SQLite Locking:** Initial whole-repository indexing requires an exclusive write lock.
+1. **Cross-Language Precision & Type-Inference Ceilings:** Static AST resolution does not perform full language-server type inference:
+   - In TypeScript monorepos with overloaded functions and `export *` barrels (e.g. `colinhacks/zod`), `3,340 / 31,205` (`10.7%`) edges remain `AMBIGUOUS`, and static caller precision (`0.3846` in `zod`) reflects unresolved dynamic/method dispatch and barrel boundaries.
+   - In Rust crates (e.g. `clap-rs/clap`), counting type references (`REFERENCES`) alongside `CALLS` yields global micro `direct_caller_precision = 0.4273` (`direct_caller_recall = 0.7231`).
+   - Strictly classifying multi-suite tests vs direct callers yields `direct_test_strict_precision = 0.4268` across `N=50` (`0.5333` on `express`, `0.4167` on `clap`, `0.175` on `zod`).
+2. **Non-Code Files:** Markdown, JSON, YAML, and script assets are discovered for context/config awareness rather than AST symbol graph parsing (`engram analyze` skips unsupported non-code files).
+3. **Platform Packaging & Compiler Warnings:** Source builds work across desktop Rust `1.85+` toolchains (`cargo build --release --locked`), while release archives target Windows x64 first; `cargo clippy --no-deps` exits `0` with existing lint warnings in older parser/fixture helpers.
+4. **Sealed Holdout Confirmation Pending:** Confirmatory evaluation on 5 sealed holdout repositories (`psf/requests`, `honojs/hono`, `tokio-rs/bytes`, `go-chi/chi`, `fastify/fastify`) remains blocked pending separate authorization after branch integration.
 
-*See [`docs/SECURITY_AND_LIMITATIONS.md`](docs/SECURITY_AND_LIMITATIONS.md) for detailed limitations and workarounds.*
+*See [`docs/SECURITY_AND_LIMITATIONS.md`](docs/SECURITY_AND_LIMITATIONS.md) for security model and configuration disclosures.*
 
 ---
 

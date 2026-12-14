@@ -5,7 +5,7 @@
 **Development Branch:** `feature/phase2-stage5-remediation`  
 **Production Baseline:** `b748d24c3eb7bf677aeba7537035140498060182` (`R10.5` local commit; `5` ahead of `origin/feature/phase2-stage5-remediation`; `main` at `f5d51ae` / `5` ahead of `b2c8d3c`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `P8 — Release Readiness & Git Integration` (P0–P7 verified; P6 commit `461093a`)  
+**Current Phase:** `P8 — Release Readiness & Git Integration (VERIFIED)` (P9 Sealed Holdouts remain `BLOCKED`)  
 **Last Verified Date:** `2026-12-14`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -28,7 +28,7 @@
 | **P5** | Retrieval & Context Quality | `VERIFIED` | `engram_get_context` graph ranking parity, `impact_cone` incoming/outgoing separation, TS latency |
 | **P6** | Full Regression, Performance & Validation | `VERIFIED` | `cargo test` (`896/896`, `1` live stdio benchmark skipped), `clippy` (`0`), `fmt` (`0`), release build, 50+10 R11.2 validation vs frozen R10.5 |
 | **P7** | Documentation & README | `VERIFIED` | `README.md` & tracker aligned strictly to verified capabilities, 896 tests, R11.2 metrics & limits |
-| **P8** | Release Readiness & Git Integration | `IN_PROGRESS` | Inspect divergence, push feature branch, merge `--no-ff` to `main`, verify & write final report |
+| **P8** | Release Readiness & Git Integration | `VERIFIED` | Feature branch pushed (`d8e024e`), merged `--no-ff` into `main` (`cae01be`), post-merge tests/build & `engram-eval` integrity verified, pushed to `origin/main` |
 | **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires separate owner authorization after P6–P8 |
 
 ---
@@ -88,7 +88,8 @@
 - **`P7-01`** (`VERIFIED` | P7): Updated `README.md` strictly to verified capabilities, CLI/MCP tool gating (`5` default core tools / `17` specialist / `19` with trace), `cargo test` (`896 passed; 0 failed; 1 live stdio script skipped`), R11.2 independent validation (`N=50` primary + `N=49` `zod_07` sensitivity + separate `N=10` `TokenGate`, local `o200k_base` / `cl100k_base` disclosures), and cross-language precision limits; verified all internal links.  
   - *Affected:* `README.md`, `docs/PROJECT_TRACKER.md`, `docs/PROJECT_TRACKER.json`  
   - *Next Action:* Advance to `P8-01` (Git branch integration & final delivery report).
-- **`P8-01`** (`IN_PROGRESS` | P8): Push `feature/phase2-stage5-remediation`, inspect divergence vs `main`, merge `--no-ff` into `main`, verify build & tests on `main`, and generate `engram-eval/reports/engram_master_delivery_final_report.md`.
+- **`P8-01`** (`VERIFIED` | P8): Pushed `feature/phase2-stage5-remediation` (`d8e024e`) to `origin`, merged `--no-ff` into `main` (`cae01be`) with zero conflicts while preserving pre-existing dirty user files (`docs/TESTING_AND_VALIDATION.md`, `docs/phases/phase_8_1_1_2_raw_results.json`, `package_manifest.json`, `11` `tests/**/.engram/` dirs), verified post-merge `cargo fmt --check`, `141/141` post-merge tests (`lib` `29`, `bin` `40`, `golden_test` `5`, `impact_test` `24`, `phase10_1` `10`, `query_router_test` `15`, `r11_x_p1..p6` `18`), `cargo build --release --locked` (`SHA-256: 0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563`), and `engram-eval` integrity (`0` remotes, `bin/engram.exe` `0B2A749...`, `PREREG.md` `c2a1259...`, all `5` holdouts untouched), and pushed `main` to `origin`.
+  - *Evidence:* `../engram-eval/reports/engram_master_delivery_final_report.md`
 
 ### Phase P9 — Sealed Holdouts (Blocked)
 - **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after separate owner authorization post-P8.

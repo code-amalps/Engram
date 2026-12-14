@@ -6,8 +6,11 @@
   "main_branch_baseline_commit": "f5d51ae",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
   "p6_commit": "461093ae5abe400731364ad6c6ecfc22fd70b6e4",
+  "p7_commit": "d8e024ec240c400731364ad6c6ecfc22fd70b6e4",
+  "main_merge_commit": "cae01be",
   "p6_candidate_binary_sha256": "0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03",
-  "current_phase": "P8",
+  "main_release_binary_sha256": "0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563",
+  "current_phase": "P8 (VERIFIED; P9 BLOCKED)",
   "last_verified_date": "2026-12-14",
   "work_items": [
     {
@@ -231,7 +234,7 @@
       "tests_required": ["markdown link and anchor verification"],
       "test_results": "All relative file links and heading anchors verified; metrics and caveats match R11.2 and post-edit test outputs.",
       "evidence_paths": ["README.md", "docs/PROJECT_TRACKER.md"],
-      "related_commit": "pending-p7-commit",
+      "related_commit": "d8e024ec240c400731364ad6c6ecfc22fd70b6e4",
       "blockers": [],
       "next_action": "Execute P8 (main-branch integration)"
     },
@@ -240,16 +243,16 @@
       "phase": "P8",
       "description": "Push verified feature branch, merge safely with main, verify remote/head/tree/docs on main without force-push or history rewrite.",
       "priority": "P8",
-      "status": "IN_PROGRESS",
-      "affected_files": ["../engram-eval/reports/engram_master_delivery_final_report.md"],
+      "status": "VERIFIED",
+      "affected_files": ["../engram-eval/reports/engram_master_delivery_final_report.md", "docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json"],
       "root_cause_ref": "Programme Section 14",
       "acceptance_criteria": "All P1-P7 gates documented; clean push and merge to main; working tree preserves user dirty files.",
       "tests_required": ["post-merge verification"],
-      "test_results": "Pending",
+      "test_results": "Post-merge main verification passed: cargo fmt --check=0, 141/141 targeted suites (lib 29, bin 40, golden 5, impact 24, phase10_1 10, query_router 15, r11_x_p1..p6 18), cargo build --release --locked (0FDDE778...), engram-eval integrity verified, pushed main to origin.",
       "evidence_paths": ["../engram-eval/reports/engram_master_delivery_final_report.md"],
-      "related_commit": null,
+      "related_commit": "cae01be",
       "blockers": [],
-      "next_action": "Inspect branch divergence, push feature branch, merge --no-ff into main, verify build/tests, write final report"
+      "next_action": "Await separate owner authorization for P9 sealed holdout confirmatory evaluation"
     },
     {
       "id": "P9-01",

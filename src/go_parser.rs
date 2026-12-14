@@ -1301,6 +1301,48 @@ fn walk_go_body(
                     _ => {}
                 }
             }
+            if let Some(args) = node.child_by_field_name("arguments") {
+                let mut ac = args.walk();
+                for arg in args.children(&mut ac) {
+                    if arg.kind() == "identifier" {
+                        let arg_name = node_text(arg, src).trim().to_string();
+                        if arg_name
+                            .bytes()
+                            .next()
+                            .is_some_and(|b| b.is_ascii_uppercase())
+                            && !is_go_builtin_or_primitive(&arg_name)
+                            && !env.contains_key(&arg_name)
+                        {
+                            type_refs.push(GoTypeRef {
+                                target: arg_name,
+                                line: arg.start_position().row + 1,
+                            });
+                        }
+                    } else if arg.kind() == "selector_expression" {
+                        if let (Some(op), Some(fld)) = (
+                            arg.child_by_field_name("operand")
+                                .filter(|o| o.kind() == "identifier"),
+                            arg.child_by_field_name("field"),
+                        ) {
+                            let op_txt = node_text(op, src).trim().to_string();
+                            let fld_txt = node_text(fld, src).trim().to_string();
+                            if !op_txt.is_empty()
+                                && fld_txt
+                                    .bytes()
+                                    .next()
+                                    .is_some_and(|b| b.is_ascii_uppercase())
+                                && !is_go_builtin_or_primitive(&fld_txt)
+                                && !env.contains_key(&op_txt)
+                            {
+                                type_refs.push(GoTypeRef {
+                                    target: format!("{op_txt}.{fld_txt}"),
+                                    line: arg.start_position().row + 1,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
         _ => {}
     }

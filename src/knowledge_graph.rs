@@ -2816,6 +2816,51 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                 f64,
                                 Option<String>,
                             )> = None;
+                            if lang_str == "typescript" && r.evidence == "TS_CONSTANT_REFERENCE" {
+                                if let Some((mod_or_file, sym_name)) = target_clean.split_once("::")
+                                {
+                                    let resolved_file =
+                                        if file_symbols_map.contains_key(mod_or_file) {
+                                            Some(mod_or_file.to_string())
+                                        } else if let Some(ResolutionMatch::Unique(wf)) =
+                                            resolve_workspace_file(mod_or_file)
+                                        {
+                                            Some(wf)
+                                        } else {
+                                            None
+                                        };
+                                    if let Some(wf) = resolved_file {
+                                        let (hits, _) = follow_python_or_barrel(&wf, sym_name);
+                                        let const_hits: Vec<String> = hits
+                                            .into_iter()
+                                            .filter(|hid| {
+                                                sym_id_to_kind.get(hid).is_some_and(|k| {
+                                                    k.eq_ignore_ascii_case("CONSTANT")
+                                                })
+                                            })
+                                            .collect();
+                                        if const_hits.len() == 1 {
+                                            let hit_id = const_hits.into_iter().next().unwrap();
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                hit_id,
+                                                ResolutionStatus::Resolved,
+                                                EvidenceClassification::DirectFact,
+                                                0.94,
+                                                Some(sym_name.to_string()),
+                                            ));
+                                        } else {
+                                            // Imported identifier is not a CONSTANT (e.g. function/class callback) or ambiguous;
+                                            // do not emit synthetic unresolved edges or fall into type_only resolution.
+                                            continue;
+                                        }
+                                    } else {
+                                        continue;
+                                    }
+                                } else {
+                                    continue;
+                                }
+                            }
                             if edge_cat == RelationCategory::Calls && lang_str == "python" {
                                 if let Some((idx, site)) =
                                     info.python_scope.calls.iter().enumerate().find(|(i, c)| {
@@ -4818,6 +4863,16 @@ pub struct ImpactReport {
     pub weak_naming_tests: Vec<String>,
     pub governing_contracts: Vec<String>,
     pub findings: Vec<ImpactFinding>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ambiguous: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_candidates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScopedTargetResolution {
+    pub node_ids: Vec<String>,
+    pub ambiguous_candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -4970,35 +5025,225 @@ impl KnowledgeGraphIndex {
         })
     }
 
-    /// Resolves target string (exact node ID, file path, or symbol name) to matching node IDs.
+    /// Resolves target string (exact node ID, file path, scoped `path::symbol`, or symbol name)
+    /// to matching node IDs, enforcing module isolation and explicit ambiguity detection.
     pub fn resolve_node_ids(&self, target: &str) -> Vec<String> {
-        let norm = target.replace('\\', "/");
-        if self.nodes_by_id.contains_key(&norm) {
-            return vec![norm];
-        }
-        let file_id = format!("file:{norm}");
-        if self.nodes_by_id.contains_key(&file_id) {
-            return vec![file_id];
-        }
-        if let Some(nodes) = self.file_to_nodes.get(&norm) {
-            return nodes.clone();
-        }
+        self.resolve_node_ids_scoped(target, None).node_ids
+    }
+
+    pub fn resolve_node_ids_scoped(
+        &self,
+        target: &str,
+        file_scope: Option<&str>,
+    ) -> ScopedTargetResolution {
+        let norm = target.trim().replace('\\', "/");
+        let norm = norm.strip_prefix("./").unwrap_or(&norm).to_string();
+        let scope_norm = file_scope.map(|s| {
+            let clean = s.trim().replace('\\', "/");
+            clean
+                .strip_prefix("./")
+                .unwrap_or(&clean)
+                .trim_start_matches('/')
+                .to_string()
+        });
+        let scope_ref = scope_norm.as_deref().filter(|s| !s.is_empty());
+
         let is_placeholder = |id: &str| {
             id.starts_with("unresolved:")
                 || id.starts_with("ext:")
                 || id.starts_with("symbol:ext::")
                 || id.starts_with("file:ext::")
         };
-        if let Some(nodes) = self.label_to_nodes.get(&norm.to_ascii_lowercase()) {
-            let real_nodes: Vec<String> = nodes
-                .iter()
+        let path_matches_scope = |rel_path: &str, scope: &str| -> bool {
+            let p = rel_path.replace('\\', "/").to_ascii_lowercase();
+            let s = scope.to_ascii_lowercase();
+            if p == s || p.ends_with(&format!("/{s}")) {
+                return true;
+            }
+            // Allow extensionless module scope match e.g. `v3/ZodError` -> `packages/zod/src/v3/ZodError.ts`
+            if !s.contains('.') {
+                let p_wo_ext = p.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&p);
+                if p_wo_ext == s || p_wo_ext.ends_with(&format!("/{s}")) {
+                    return true;
+                }
+            }
+            false
+        };
+        let narrow_and_disambiguate = |raw_ids: Vec<String>,
+                                       allow_method_fallback: bool|
+         -> ScopedTargetResolution {
+            let mut candidates: Vec<String> = raw_ids
+                .into_iter()
                 .filter(|id| !is_placeholder(id))
+                .filter(|id| match scope_ref {
+                    Some(sc) => self
+                        .nodes_by_id
+                        .get(id)
+                        .is_some_and(|n| path_matches_scope(&n.relative_path, sc)),
+                    None => true,
+                })
+                .collect();
+            candidates.sort();
+            candidates.dedup();
+            if candidates.is_empty() {
+                return ScopedTargetResolution::default();
+            }
+
+            // Prefer production code over tests/examples/benches when both define the symbol.
+            let prod_only: Vec<String> = candidates
+                .iter()
+                .filter(|id| {
+                    self.nodes_by_id.get(*id).is_some_and(|n| {
+                        !n.relative_path.is_empty()
+                            && !is_demo_or_bench_rel(&n.relative_path)
+                            && n.category != NodeCategory::Test
+                            && matches!(
+                                crate::ast_deps::classify_test_role(&n.relative_path),
+                                crate::ast_deps::TestFileRole::Production
+                            )
+                    })
+                })
                 .cloned()
                 .collect();
-            if !real_nodes.is_empty() {
-                return real_nodes;
+            if !prod_only.is_empty() {
+                candidates = prod_only;
+            }
+
+            // Exclude `impl` blocks when type/function/constant definitions exist.
+            let non_impl: Vec<String> = candidates
+                .iter()
+                .filter(|id| !id.contains("::IMPL::"))
+                .cloned()
+                .collect();
+            if !non_impl.is_empty() {
+                candidates = non_impl;
+            }
+
+            // On bare symbol names (no `.`), prefer top-level defs over same-named instance methods.
+            if allow_method_fallback {
+                let non_method: Vec<String> = candidates
+                    .iter()
+                    .filter(|id| {
+                        !id.contains("::METHOD::")
+                            && self
+                                .nodes_by_id
+                                .get(*id)
+                                .is_some_and(|n| n.category != NodeCategory::Method)
+                    })
+                    .cloned()
+                    .collect();
+                if !non_method.is_empty() {
+                    candidates = non_method;
+                }
+            }
+
+            let mut distinct_files: Vec<String> = Vec::new();
+            let mut formatted_candidates: Vec<String> = Vec::new();
+            for id in &candidates {
+                if let Some(n) = self.nodes_by_id.get(id) {
+                    if !n.relative_path.is_empty() && !distinct_files.contains(&n.relative_path) {
+                        distinct_files.push(n.relative_path.clone());
+                    }
+                    let formatted =
+                        if n.relative_path.is_empty() || n.category == NodeCategory::File {
+                            id.clone()
+                        } else {
+                            format!("{}::{}", n.relative_path, n.label)
+                        };
+                    formatted_candidates.push(formatted);
+                }
+            }
+            formatted_candidates.sort();
+            formatted_candidates.dedup();
+
+            if distinct_files.len() > 1 {
+                return ScopedTargetResolution {
+                    node_ids: Vec::new(),
+                    ambiguous_candidates: formatted_candidates,
+                };
+            }
+            ScopedTargetResolution {
+                node_ids: candidates,
+                ambiguous_candidates: Vec::new(),
+            }
+        };
+
+        if scope_ref.is_none() && self.nodes_by_id.contains_key(&norm) {
+            return ScopedTargetResolution {
+                node_ids: vec![norm],
+                ambiguous_candidates: Vec::new(),
+            };
+        }
+        let file_id = format!("file:{norm}");
+        if scope_ref.is_none() && self.nodes_by_id.contains_key(&file_id) {
+            return ScopedTargetResolution {
+                node_ids: vec![file_id],
+                ambiguous_candidates: Vec::new(),
+            };
+        }
+        if scope_ref.is_none() {
+            if let Some(nodes) = self.file_to_nodes.get(&norm) {
+                return ScopedTargetResolution {
+                    node_ids: nodes.clone(),
+                    ambiguous_candidates: Vec::new(),
+                };
             }
         }
+
+        // Qualified `<path_or_variant>::<sym_part>` (including `path::ns.member` such as `coerce.ts::coerce.string`)
+        if let Some((path_part_raw, sym_part_raw)) = norm.split_once("::") {
+            let path_part = path_part_raw.trim().trim_start_matches('/');
+            let sym_part = sym_part_raw.trim();
+            if !path_part.is_empty() && !sym_part.is_empty() {
+                let sym_low = sym_part.to_ascii_lowercase();
+                let member_pair = sym_part.rsplit_once('.');
+                let mut hits = Vec::new();
+                for (id, n) in &self.nodes_by_id {
+                    if is_placeholder(id) || n.relative_path.is_empty() {
+                        continue;
+                    }
+                    if !path_matches_scope(&n.relative_path, path_part) {
+                        continue;
+                    }
+                    let lbl_low = n.label.to_ascii_lowercase();
+                    let matches_direct = lbl_low == sym_low;
+                    let matches_ns_member = member_pair.is_some_and(|(ns, member)| {
+                        let ns_low = ns.to_ascii_lowercase();
+                        let mem_low = member.to_ascii_lowercase();
+                        let stem = n
+                            .relative_path
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&n.relative_path)
+                            .split('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
+                        lbl_low == mem_low
+                            && (stem == ns_low
+                                || n.relative_path
+                                    .to_ascii_lowercase()
+                                    .contains(&format!("/{ns_low}/")))
+                    });
+                    if matches_direct || matches_ns_member {
+                        hits.push(id.clone());
+                    }
+                }
+                return narrow_and_disambiguate(hits, !sym_part.contains('.'));
+            }
+        }
+
+        // Exact label match when unqualified (unless `file_scope` further filters it)
+        if !norm.contains('/') {
+            if let Some(nodes) = self.label_to_nodes.get(&norm.to_ascii_lowercase()) {
+                let res = narrow_and_disambiguate(nodes.clone(), !norm.contains('.'));
+                if !res.node_ids.is_empty() || !res.ambiguous_candidates.is_empty() {
+                    return res;
+                }
+            }
+        }
+
+        // Dotted syntax: `<variant_or_path>/<stem>.<sym>` OR `<stem>.<sym>`
         if let Some((ns_part, sym_part)) = norm.rsplit_once('.') {
             if !ns_part.is_empty() && !sym_part.is_empty() {
                 let ns_low = ns_part.to_ascii_lowercase();
@@ -5010,24 +5255,33 @@ impl KnowledgeGraphIndex {
                             !is_placeholder(id)
                                 && self.nodes_by_id.get(*id).is_some_and(|n| {
                                     let p = n.relative_path.to_ascii_lowercase();
-                                    let stem = p
-                                        .rsplit('/')
-                                        .next()
-                                        .unwrap_or(&p)
-                                        .split('.')
-                                        .next()
-                                        .unwrap_or("");
-                                    stem == ns_low || p.contains(&format!("/{ns_low}/"))
+                                    if ns_low.contains('/') {
+                                        let p_wo_ext =
+                                            p.rsplit_once('.').map(|(s, _)| s).unwrap_or(&p);
+                                        p_wo_ext == ns_low
+                                            || p_wo_ext.ends_with(&format!("/{ns_low}"))
+                                    } else {
+                                        let stem = p
+                                            .rsplit('/')
+                                            .next()
+                                            .unwrap_or(&p)
+                                            .split('.')
+                                            .next()
+                                            .unwrap_or("");
+                                        stem == ns_low || p.contains(&format!("/{ns_low}/"))
+                                    }
                                 })
                         })
                         .cloned()
                         .collect();
-                    if !ns_matches.is_empty() {
-                        return ns_matches;
+                    let res = narrow_and_disambiguate(ns_matches, false);
+                    if !res.node_ids.is_empty() || !res.ambiguous_candidates.is_empty() {
+                        return res;
                     }
                 }
             }
         }
+
         let norm_lower = norm.to_ascii_lowercase();
         let dot_suffix = format!(".{norm_lower}");
         let mut matches = Vec::new();
@@ -5046,14 +5300,22 @@ impl KnowledgeGraphIndex {
                 matches.push(id.clone());
             }
         }
-        matches.sort();
-        matches.dedup();
-        matches
+        narrow_and_disambiguate(matches, !norm.contains('.'))
     }
 
     /// Queries the neighborhood around a target node up to `depth` hops with max limit.
     pub fn neighborhood(&self, target: &str, depth: usize, limit: usize) -> Vec<GraphEdge> {
-        let start_nodes = self.resolve_node_ids(target);
+        self.neighborhood_with_scope(target, None, depth, limit)
+    }
+
+    pub fn neighborhood_with_scope(
+        &self,
+        target: &str,
+        file_scope: Option<&str>,
+        depth: usize,
+        limit: usize,
+    ) -> Vec<GraphEdge> {
+        let start_nodes = self.resolve_node_ids_scoped(target, file_scope).node_ids;
         if start_nodes.is_empty() {
             return Vec::new();
         }
@@ -5331,6 +5593,20 @@ impl KnowledgeGraphIndex {
         })
     }
 
+    fn resolve_reachability_candidates(&self, target: &str) -> Vec<String> {
+        let res = self.resolve_node_ids_scoped(target, None);
+        if !res.node_ids.is_empty() {
+            return res.node_ids;
+        }
+        let mut expanded = Vec::new();
+        for cand in res.ambiguous_candidates {
+            expanded.extend(self.resolve_node_ids_scoped(&cand, None).node_ids);
+        }
+        expanded.sort();
+        expanded.dedup();
+        expanded
+    }
+
     /// Finds the shortest call path between two symbols.
     pub fn call_path(
         &self,
@@ -5342,12 +5618,12 @@ impl KnowledgeGraphIndex {
         let allow_src_placeholder = is_placeholder(source_symbol);
         let allow_tgt_placeholder = is_placeholder(target_symbol);
         let sources: Vec<String> = self
-            .resolve_node_ids(source_symbol)
+            .resolve_reachability_candidates(source_symbol)
             .into_iter()
             .filter(|id| allow_src_placeholder || !is_placeholder(id))
             .collect();
         let targets: HashSet<String> = self
-            .resolve_node_ids(target_symbol)
+            .resolve_reachability_candidates(target_symbol)
             .into_iter()
             .filter(|id| allow_tgt_placeholder || !is_placeholder(id))
             .collect();
@@ -5394,9 +5670,19 @@ impl KnowledgeGraphIndex {
 
     /// Evaluates change blast-radius impact: callers, dependents, tests exercising target, and contracts.
     pub fn impact(&self, target: &str, max_depth: usize) -> ImpactReport {
-        let test_report = self.classify_test_impact(target, max_depth);
+        self.impact_with_scope(target, None, max_depth)
+    }
+
+    pub fn impact_with_scope(
+        &self,
+        target: &str,
+        file_scope: Option<&str>,
+        max_depth: usize,
+    ) -> ImpactReport {
+        let res = self.resolve_node_ids_scoped(target, file_scope);
+        let test_report = self.classify_test_impact_with_scope(target, file_scope, max_depth);
         let (sorted_files, sorted_symbols, sorted_contracts, findings) =
-            self.collect_impact_bfs(target, max_depth);
+            self.collect_impact_bfs_from_seeds(target, &res.node_ids, max_depth);
 
         ImpactReport {
             target: target.to_string(),
@@ -5409,20 +5695,25 @@ impl KnowledgeGraphIndex {
             weak_naming_tests: test_report.weak_naming_tests,
             governing_contracts: sorted_contracts,
             findings,
+            ambiguous: !res.ambiguous_candidates.is_empty(),
+            ambiguous_candidates: res.ambiguous_candidates,
         }
     }
 
     /// Computes multi-hop reverse blast-radius findings without running full tiered test classification.
     pub fn reverse_findings(&self, target: &str, max_depth: usize) -> Vec<ImpactFinding> {
-        self.collect_impact_bfs(target, max_depth).3
+        let start_nodes = self.resolve_node_ids(target);
+        self.collect_impact_bfs_from_seeds(target, &start_nodes, max_depth)
+            .3
     }
 
-    fn collect_impact_bfs(
+    fn collect_impact_bfs_from_seeds(
         &self,
         target: &str,
+        start_nodes: &[String],
         max_depth: usize,
     ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<ImpactFinding>) {
-        let start_nodes = self.resolve_node_ids(target);
+        let start_nodes: Vec<String> = start_nodes.to_vec();
         let mut affected_files = HashSet::new();
         let mut affected_symbols = HashSet::new();
         let mut governing_contracts = HashSet::new();
@@ -5752,7 +6043,16 @@ impl KnowledgeGraphIndex {
 
     /// Classifies impacted test suites into Direct, Indirect, SharedIntegration, and WeakNamingHeuristic tiers.
     pub fn classify_test_impact(&self, target: &str, max_depth: usize) -> TestImpactReport {
-        let start_nodes = self.resolve_node_ids(target);
+        self.classify_test_impact_with_scope(target, None, max_depth)
+    }
+
+    pub fn classify_test_impact_with_scope(
+        &self,
+        target: &str,
+        file_scope: Option<&str>,
+        max_depth: usize,
+    ) -> TestImpactReport {
+        let start_nodes = self.resolve_node_ids_scoped(target, file_scope).node_ids;
         let mut visited: HashSet<(String, bool)> = HashSet::new();
         let mut queue: VecDeque<(String, usize, bool, Vec<String>)> = VecDeque::new();
         let mut best_by_test: HashMap<String, ClassifiedTestHit> = HashMap::new();
@@ -6082,7 +6382,7 @@ impl KnowledgeGraphIndex {
     }
 }
 
-fn is_demo_or_bench_rel(path: &str) -> bool {
+pub(crate) fn is_demo_or_bench_rel(path: &str) -> bool {
     let lp = path.replace('\\', "/").to_ascii_lowercase();
     lp.starts_with("examples/")
         || lp.contains("/examples/")

@@ -549,24 +549,40 @@ pub fn compute_impact_cone_with_budget(
     {
         if let Some(ref can_file) = resolved_canonical_file {
             if let Some((_, sym_part)) = trimmed_target.split_once("::") {
+                let member_pair = sym_part.rsplit_once('.').and_then(|(ns, member)| {
+                    let can_stem = std::path::Path::new(can_file)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("");
+                    if can_stem.eq_ignore_ascii_case(ns) {
+                        Some(member.to_string())
+                    } else {
+                        None
+                    }
+                });
                 let mut stmt = conn.prepare(
-                    "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE path = ?1 AND (name = ?2 OR name LIKE '%.' || ?3 ESCAPE '\\') AND invalidated_at_revision IS NULL ORDER BY start_line ASC",
+                    "SELECT entity_id, path, name, kind, start_line, signature FROM entity_versions WHERE path = ?1 AND (name = ?2 OR name LIKE '%.' || ?3 ESCAPE '\\' OR (?4 IS NOT NULL AND name = ?4)) AND invalidated_at_revision IS NULL ORDER BY start_line ASC",
                 )?;
                 let sym_like = escape_sqlite_like(sym_part);
                 let dot_suffix = format!(".{}", sym_part);
-                let rows = stmt.query_map(params![can_file, sym_part, sym_like], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, usize>(4)?,
-                        r.get::<_, String>(5)?,
-                    ))
-                })?;
+                let rows =
+                    stmt.query_map(params![can_file, sym_part, sym_like, member_pair], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, usize>(4)?,
+                            r.get::<_, String>(5)?,
+                        ))
+                    })?;
                 let matched_rows: Vec<_> = rows
                     .flatten()
-                    .filter(|r| r.2 == sym_part || r.2.ends_with(&dot_suffix))
+                    .filter(|r| {
+                        r.2 == sym_part
+                            || r.2.ends_with(&dot_suffix)
+                            || member_pair.as_deref().is_some_and(|m| r.2 == m)
+                    })
                     .collect();
                 push_direct_entity_rows(matched_rows, &mut target_file, &mut direct_entities);
             } else {
@@ -600,7 +616,16 @@ pub fn compute_impact_cone_with_budget(
                     r.get::<_, String>(5)?,
                 ))
             })?;
-            push_direct_entity_rows(rows.flatten(), &mut target_file, &mut direct_entities);
+            let exact_rows: Vec<EntityLookupRow> = rows.flatten().collect();
+            let exact_checked = if trimmed_target.contains('/')
+                || trimmed_target.contains('\\')
+                || trimmed_target.contains("::")
+            {
+                exact_rows
+            } else {
+                check_qualified_name_ambiguity(trimmed_target, exact_rows)?
+            };
+            push_direct_entity_rows(exact_checked, &mut target_file, &mut direct_entities);
 
             // Receiver/type-qualified suffix match (e.g., Go `MarkFlagsMutuallyExclusive` -> `Command.MarkFlagsMutuallyExclusive`)
             if direct_entities.is_empty()
@@ -613,11 +638,9 @@ pub fn compute_impact_cone_with_budget(
                 push_direct_entity_rows(suffix_rows, &mut target_file, &mut direct_entities);
             }
 
-            // Dotted namespace/module-member match (e.g., `coerce.string` -> `coerce.ts::string`)
+            // Dotted namespace/module-member match (e.g., `coerce.string` or `v4/classic/coerce.string` -> `coerce.ts::string`)
             if direct_entities.is_empty()
                 && trimmed_target.contains('.')
-                && !trimmed_target.contains('/')
-                && !trimmed_target.contains('\\')
                 && !trimmed_target.contains("::")
             {
                 let ns_rows = resolve_dotted_namespace_entities(conn, trimmed_target)?;
@@ -1072,16 +1095,27 @@ pub fn compute_impact_cone_with_budget(
                     }
                 }
             }
+            let curr_is_constant: bool = if !curr_sym_only.is_empty() {
+                conn.query_row(
+                    "SELECT kind FROM entity_versions WHERE path = ?1 AND name = ?2 AND invalidated_at_revision IS NULL LIMIT 1",
+                    params![curr_sym_file_opt.as_deref().unwrap_or(&curr_file), &curr_sym_only],
+                    |r| r.get::<_, String>(0),
+                )
+                .map(|k| k.eq_ignore_ascii_case("CONSTANT"))
+                .unwrap_or(false)
+            } else {
+                false
+            };
             if !curr_sym_only.is_empty() {
                 let mut stmt_sym = conn.prepare_cached(
                     "SELECT source_id, target, kind, evidence, confidence, path, line, is_external
                      FROM relationships
                      WHERE target = ?1
-                       AND (kind = 'CALLS' OR (kind = 'REFERENCES' AND evidence = 'PYTHON_CONSTANT_REFERENCE'))
+                       AND (kind = 'CALLS' OR (kind = 'REFERENCES' AND (evidence = 'PYTHON_CONSTANT_REFERENCE' OR (?2 AND evidence = 'TS_CONSTANT_REFERENCE'))))
                        AND invalidated_at_revision IS NULL",
                 )?;
                 for row in stmt_sym
-                    .query_map(params![&curr_sym_only], map_rel_row)?
+                    .query_map(params![&curr_sym_only, curr_is_constant], map_rel_row)?
                     .flatten()
                 {
                     push_dedup(row);
@@ -1100,9 +1134,11 @@ pub fn compute_impact_cone_with_budget(
                     rel_is_ext_int,
                 ) = row;
                 if !curr_sym_only.is_empty()
-                    && target.trim() == curr_sym_only
+                    && (target.trim() == curr_sym_only || target.trim() == curr_trimmed)
                     && (kind == "CALLS"
-                        || (kind == "REFERENCES" && evidence == "PYTHON_CONSTANT_REFERENCE"))
+                        || (kind == "REFERENCES"
+                            && (evidence == "PYTHON_CONSTANT_REFERENCE"
+                                || (curr_is_constant && evidence == "TS_CONSTANT_REFERENCE"))))
                 {
                     if matches!(
                         evidence.as_str(),
@@ -1786,22 +1822,65 @@ fn push_direct_entity_rows(
 
 fn check_qualified_name_ambiguity(
     raw_target: &str,
-    matches: Vec<EntityLookupRow>,
+    mut matches: Vec<EntityLookupRow>,
 ) -> Result<Vec<EntityLookupRow>> {
     if matches.is_empty() {
         return Ok(matches);
     }
-    let mut distinct: Vec<String> = Vec::new();
-    for m in &matches {
-        if !distinct.contains(&m.2) {
-            distinct.push(m.2.clone());
+    // Prefer production files and non-IMPL defs before flagging ambiguity.
+    let prod_only: Vec<EntityLookupRow> = matches
+        .iter()
+        .filter(|m| {
+            !crate::knowledge_graph::is_demo_or_bench_rel(&m.1)
+                && matches!(
+                    crate::ast_deps::classify_test_role(&m.1),
+                    crate::ast_deps::TestFileRole::Production
+                )
+        })
+        .cloned()
+        .collect();
+    if !prod_only.is_empty() {
+        matches = prod_only;
+    }
+    let non_impl: Vec<EntityLookupRow> = matches
+        .iter()
+        .filter(|m| !m.3.eq_ignore_ascii_case("IMPL"))
+        .cloned()
+        .collect();
+    if !non_impl.is_empty() {
+        matches = non_impl;
+    }
+    if !raw_target.contains('.') {
+        let non_method: Vec<EntityLookupRow> = matches
+            .iter()
+            .filter(|m| !m.3.eq_ignore_ascii_case("METHOD") && !m.0.contains("::METHOD::"))
+            .cloned()
+            .collect();
+        if !non_method.is_empty() {
+            matches = non_method;
         }
     }
-    if distinct.len() > 1 {
+
+    let mut distinct_names: Vec<String> = Vec::new();
+    let mut distinct_files: Vec<String> = Vec::new();
+    let mut formatted_candidates: Vec<String> = Vec::new();
+    for m in &matches {
+        if !distinct_names.contains(&m.2) {
+            distinct_names.push(m.2.clone());
+        }
+        if !distinct_files.contains(&m.1) {
+            distinct_files.push(m.1.clone());
+        }
+        let cand = format!("{}::{}", m.1, m.2);
+        if !formatted_candidates.contains(&cand) {
+            formatted_candidates.push(cand);
+        }
+    }
+    if distinct_names.len() > 1 || distinct_files.len() > 1 {
         return Err(anyhow!(
-            "Target symbol '{}' is ambiguous: matches multiple qualified symbols: {:?}. Specify a qualified name (e.g., Type.Method or path::Symbol).",
+            "Target symbol '{}' is ambiguous across multiple modules/symbols: {:?}. Specify a qualified name (e.g., path::Symbol or variant/module.Symbol).",
             raw_target,
-            distinct
+            formatted_candidates
         ));
     }
     Ok(matches)
@@ -1809,6 +1888,13 @@ fn check_qualified_name_ambiguity(
 
 fn path_matches_namespace(rel_path: &str, ns: &str) -> bool {
     let norm = rel_path.replace('\\', "/");
+    let ns_norm = ns.replace('\\', "/");
+    if ns_norm.contains('/') {
+        let p_low = norm.to_ascii_lowercase();
+        let n_low = ns_norm.to_ascii_lowercase();
+        let p_wo_ext = p_low.rsplit_once('.').map(|(s, _)| s).unwrap_or(&p_low);
+        return p_wo_ext == n_low || p_wo_ext.ends_with(&format!("/{n_low}"));
+    }
     let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
     if parts.is_empty() {
         return false;
@@ -1899,7 +1985,7 @@ fn resolve_dotted_namespace_entities(
             (r.2 == sym_part || r.2.ends_with(&dot_suffix)) && path_matches_namespace(&r.1, ns_part)
         })
         .collect();
-    Ok(rows)
+    check_qualified_name_ambiguity(dotted, rows)
 }
 
 fn resolve_kg_fallback_entities(

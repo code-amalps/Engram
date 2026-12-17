@@ -1,7 +1,7 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "r11-6-query-contract",
+  "development_branch": "r11-7-scoped-impact-mcp",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
@@ -15,8 +15,12 @@
   "r11_4_head_commit": "7baccddc2abd79712f8f70e93ad0ea5ccde1a649",
   "r11_5_head_commit": "db603283b5d029eaa47bd3efe4761d8870b46876",
   "r11_5_candidate_binary_sha256": "6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C",
+  "r11_6_head_commit": "a110ca2675d4a1a1527588e547b1365bfd3311e5",
   "r11_6_rebuilt_release_binary_sha256": "576FDD5410223B36D1713E1653029B63BEFD3C43532AF572489DDB4532F06F09",
-  "current_phase": "R11.6 (Query contract verified with MCP/impact.rs gaps documented; View C 1.0 inspect / 0.7077 caller R; View A NOT_MET; P9 BLOCKED)",
+  "r11_7_code_commit": "3fbc9cadbc3ad787b51b2547d8c5eb7fb50eada2",
+  "r11_7_test_commit": "483dd3e7f2f70f603465b769cecfef9b570d31ba",
+  "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
+  "current_phase": "R11.7 (Scoped impact isolation & MCP/CLI query parity verified; View C 0 cross-variant leaks; View A unchanged NOT_MET; P9 BLOCKED)",
   "last_verified_date": "2026-12-17",
   "work_items": [
     {
@@ -415,6 +419,46 @@
       "next_action": "Decide on MCP/impact.rs scoping closure phase and Stage B qualification/adjudication prior to P9"
     },
     {
+      "id": "R11.7-01",
+      "phase": "R11.7",
+      "description": "Eliminate scoped impact BFS cross-variant leaks and file fallback, add optional `file` scoping and collision parity to MCP `engram_inspect_symbol`/`engram_get_impact`, emit structured stdout JSON ambiguity for `engram graph query --json`, and adjudicate View C strict-test delta.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/impact.rs",
+        "src/guard.rs",
+        "src/mcp.rs",
+        "src/main.rs",
+        "tests/r11_6_query_contract_test.rs",
+        "tests/r11_7_scoped_impact_mcp_test.rs",
+        "README.md",
+        "docs/MCP_INTEGRATION.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.7-A, R11.7-B, R11.7-C, R11.7-D, R11.7-E",
+      "acceptance_criteria": "0 cross-variant leaks across LCASE-1..6 & View C, explicit missing-symbol error instead of file fallback, optional `file` param + bare ambiguity parity in MCP tools, structured stdout JSON ambiguity in CLI graph query, full Cargo & isolated Python scorer tests passing, 0 holdouts accessed.",
+      "tests_required": [
+        "tests/r11_7_scoped_impact_mcp_test.rs",
+        "tests/r11_6_query_contract_test.rs",
+        "full cargo test suite",
+        "../engram-eval/tools/r11_7_validate.py"
+      ],
+      "test_results": "912/912 Cargo across 88 test targets (87 suites + Doc-tests, 1 skipped); 9/9 isolated Python scorer tests (reports/ untouched); 7/7 real-repo Zod & Clap LCASE/MCP parity gates passed; View C 0 cross-variant leaks (vs 2 in R11.6), inspect=49/49=1.0, dc_recall=0.7077, dt_strict_prec=0.4800 (Stage B GT omission/misclassification confirmed); View A unchanged (NOT_MET).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_7_impact_leakage_cases.json",
+        "../engram-eval/reports/r11_7_mcp_contract_matrix.json",
+        "../engram-eval/reports/r11_7_view_c_adjudication.json",
+        "../engram-eval/reports/r11_7_validation_results.json",
+        "../engram-eval/reports/r11_7_implementation_log.md",
+        "../engram-eval/reports/r11_7_integrity_verification.json",
+        "../engram-eval/reports/r11_7_final_report.md"
+      ],
+      "related_commit": "3fbc9cadbc3ad787b51b2547d8c5eb7fb50eada2",
+      "blockers": [],
+      "next_action": "Await owner decision on branch integration, Stage B GT sensitivity protocol, and separate P9 authorization."
+    },
+    {
       "id": "P9-01",
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
@@ -422,13 +466,13 @@
       "status": "BLOCKED",
       "affected_files": [],
       "root_cause_ref": "Programme Section 12",
-      "acceptance_criteria": "R11.6 MCP/impact.rs scoping gaps reviewed/resolved, branch integration approved, and separate explicit owner authorization granted.",
+      "acceptance_criteria": "Branch integration into main approved, Stage B GT / unscoped vs scoped evaluation protocol decided, and separate explicit owner authorization granted.",
       "tests_required": [],
       "test_results": "Holdouts untouched (0 accesses, 0 executions, 0 .engram dirs).",
       "evidence_paths": ["../engram-eval/reports/r11_0_b_holdout_protocol.md"],
       "related_commit": null,
-      "blockers": ["Awaiting owner decision on impact.rs legacy BFS leak, MCP `file`/`engram_get_impact` parity, branch integration, and separate P9 authorization; strictly prohibited in R11.6."],
-      "next_action": "Review R11.6 final verdict and owner decision record"
+      "blockers": ["Awaiting owner decision on branch integration, Stage B GT sensitivity protocol, and separate P9 authorization; strictly prohibited in R11.7."],
+      "next_action": "Review R11.7 final verdict and owner decision record"
     }
   ]
 }

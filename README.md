@@ -3,8 +3,8 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built_with-Rust_1.85%2B-orange.svg)](https://www.rust-lang.org/)
 [![Protocol: MCP](https://img.shields.io/badge/Protocol-MCP_stdio-purple.svg)](https://modelcontextprotocol.io/)
-[![Version: v1.5.5](https://img.shields.io/badge/Crate-v1.5.5_(R11.5)-green.svg)](Cargo.toml)
-[![Tests: 904 Passing](https://img.shields.io/badge/Tests-904_Passing-brightgreen.svg)](docs/PROJECT_TRACKER.md)
+[![Version: v1.5.5](https://img.shields.io/badge/Crate-v1.5.5_(R11.6)-green.svg)](Cargo.toml)
+[![Tests: 908 Passing](https://img.shields.io/badge/Tests-908_Passing-brightgreen.svg)](docs/PROJECT_TRACKER.md)
 
 **Local engineering memory, AST code intelligence, and change boundary controls for AI coding agents.**
 
@@ -140,9 +140,19 @@ engram context "How does the storage engine handle SQLite WAL migrations?"
 # Inspect symbol impact, blast radius, causal provenance, and active contracts
 engram inspect add
 
+# Disambiguate colliding symbols across modules/variants via CLI or embedded target syntax
+engram graph impact ZodError --file packages/zod/src/v3/ZodError.ts
+engram graph query "packages/zod/src/v4/classic/coerce.ts::coerce.string"
+engram graph impact v4/classic/coerce.string
+
 # Run environment, Git, database, and parser health checks
 engram doctor
 ```
+
+#### Scoped Query Contract (CLI & MCP)
+- **Supported Target Forms:** Bare `<Symbol>` (auto-resolves when unique; prefers production over test/bench files, non-`IMPL` over `IMPL`, and bare top-level definitions over same-named methods), `<path>::<Symbol>`, `<path>::<ns>.<member>`, `<variant>/<module>.<Symbol>`, `file:<path>`, and `--file <path>` (`engram graph query` / `engram graph impact`).
+- **Explicit Ambiguity & Agent Workflow:** When an unqualified symbol exists in multiple distinct modules (e.g., Zod `v3` vs `v4`, or `v4/classic` vs `v4/mini`), `KnowledgeGraphIndex` and `engram_inspect_symbol` return deterministic sorted `path::Symbol` candidates so an agent can retry with a qualified `target` (such as `packages/zod/src/v3/ZodError.ts::ZodError` or `v4/classic/coerce.string`). Wrong scopes yield empty matches in `KnowledgeGraphIndex` without falling back across modules.
+- **CLI vs. MCP Differences:** `engram_inspect_symbol` accepts embedded `path::Symbol` and `variant/module.Symbol` inside `target` but does not expose a separate `file` schema parameter (`engram_get_impact` handles `path::symbol` suffix matching only without bare symbol collision detection; see [Known Limitations](#13-known-limitations)).
 
 *For complete step-by-step instructions and exit code definitions, see [`docs/QUICKSTART.md`](docs/QUICKSTART.md).*
 
@@ -266,6 +276,7 @@ Evaluated offline with zero network calls on **50 frozen tasks across 5 independ
 - **Per-repository R11.3 pass summary:** `encode/httpx` (`9/9` gates), `spf13/cobra` (`8/8` gates; `1.00` strict test recall & precision), `clap-rs/clap` (`6/6` R11.1 gates), and separate secondary `TokenGate` (`5/5` gates) pass all R11.1 targeted gates; `expressjs/express` passes `8/9` (`MRR=1.0`, `R@5=1.0`); `colinhacks/zod` retains `9/9` inspect excl. `zod_07` and `0.107 <= 0.12` ambiguous ratio (remaining precision/latency caveats detailed in [Known Limitations](#13-known-limitations)).
 - **R11.4 Evaluation Integrity & Sensitivity Audit:** Independent re-verification of all `101` R11.3 precision false positives (`57` callers + `44` strict tests) attributes `39/57` caller FPs to scorer defects (`15` `gq_file`/`tfile` sibling confluence, `24` Rust type/impl `REFERENCES` merged into callers), `42` across callers/tests to omitted/misclassified frozen Stage B ground truth, `11` to shared-regression/spec ambiguity, and `9` (`zod_08`/`zod_09`/`zod_10`) plus `2` (`zod_05`) to genuine TypeScript symbol-collision and module-constant gaps. With frozen GT untouched, fixing only the scorer's entity matching raises `direct_callers_all` precision from `46/103` (`0.4466`) to `44/86` (`0.5116`); under adjudicated sensitivity it reaches `56/60` (`0.9333`; conservative `56/84 = 0.6667`) callers and `63/68` (`0.9265`; conservative `63/80 = 0.7875`) strict tests.
 - **R11.5 TypeScript Symbol Resolution & Constant Remediation (`r11-5-typescript-resolution`):** Added module-scoped symbol resolution (`path::Symbol`, `variant/module.Symbol`, `--file <path>`), explicit multi-module ambiguity reporting (`ZodError` v3/v4, `coerce.string` classic/mini, `ZodObject` v3/v4), bare top-level function preference parity (`toJSONSchema`), and TypeScript module-constant extraction/usage references (`globalRegistry` from `from-json-schema.ts` & `to-json-schema.ts` on `zod_05`). Under unscoped frozen View A (`N=50`), `direct_caller_precision = 0.4545` (`0.6923` recall), `direct_test_strict_precision = 0.5373` (`0.7500` recall), `inspect_symbol_success_excl_disputed = 0.9388` (`46/49`, failing explicitly on `zod_08`/`zod_09`/`zod_10` when unscoped), while scoped CLI resolution cleanly isolates every target (`0` cross-variant leaks) and View B2 adjudicated sensitivity reaches `56/56` (`1.0`) callers and `55/55` (`1.0`) strict direct tests.
+- **R11.6 Query Contract & Prospective View C (`r11-6-query-contract`):** Audited symbol lookup semantics across library/CLI/MCP and ran a separate prospective View C evaluation (`46` unchanged + `4` grounded qualifications `zod_08`, `zod_09`, `zod_10`, `clap_06`; `0` unresolved scope; `zod_07` unchanged). In View C, `4/4` qualified tasks resolve (`inspect_symbol_success_excl_disputed = 49/49 = 1.0`, `direct_caller_recall = 0.7077`, `direct_caller_precision = 0.4510`, `direct_test_strict_precision = 0.4800`), while `KnowledgeGraphIndex` yields `0` cross-variant leaks and legacy `impact.rs` BFS (`engram_inspect_symbol`) exhibits `2` residual cross-variant/module leaks (`v3/tests/promise.test.ts` on `zod_09`, `v4/classic/tests/number.test.ts` on `zod_10`). Original View A metrics remain unchanged (`NOT_MET`), and View C is prospective rather than frozen release acceptance.
 
 *For complete methodology, paired comparison scripts, and replication commands, see [`docs/benchmarks.md`](docs/benchmarks.md) and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md).*
 
@@ -366,8 +377,8 @@ Engram's modular architecture separates concerns across discrete Rust subsystems
 ## 12. Testing & Verification Evidence
 
 Engram maintains automated unit, integration, and cross-repository verification:
-- **Post-Edit Cargo Suite (`904 passed; 0 failed`):** Verified on `r11-5-typescript-resolution` across `86` Rust test targets (`src/lib.rs` `29/29`, `src/main.rs` `40/40`, plus `82` `tests/*_test.rs` suites including `r10_1`–`r10_5`, `r11_x_p1`–`r11_x_p6`, `r11_3_precision_closure_test`, and `r11_5_typescript_resolution_test`, skipping `1` long-running 300-process live stdio benchmark script `test_rigorous_30_run_live_stdio_benchmark`). `cargo fmt --check` and `cargo clippy --no-deps --locked` both exit `0`.
-- **R11.5 Offline Cross-Repository Validation:** Verified on `N=50` frozen third-party tasks (`httpx`, `zod`, `clap`, `cobra`, `express`), plus `N=49` `zod_07` sensitivity, `N=10` separate secondary `TokenGate` tasks, and scoped Zod `--file` CLI checks (see Section 6 and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md)).
+- **Post-Edit Cargo Suite (`908 passed; 0 failed`):** Verified on `r11-6-query-contract` across `87` Rust test targets (`src/lib.rs` `29/29`, `src/main.rs` `40/40`, plus `83` `tests/*_test.rs` suites including `r10_1`–`r10_5`, `r11_x_p1`–`r11_x_p6`, `r11_3_precision_closure_test`, `r11_5_typescript_resolution_test`, and `r11_6_query_contract_test`, skipping `1` long-running 300-process live stdio benchmark script `test_rigorous_30_run_live_stdio_benchmark`). `cargo fmt --check` and `cargo clippy --no-deps --locked` both exit `0`.
+- **R11.6 Query Contract & Prospective View C Validation:** Verified `4/4` query-contract tests in `tests/r11_6_query_contract_test.rs` (including live stdio MCP ambiguity -> candidate retry workflow), `9/9` R11.4 Python scorer tests, and `N=50` prospective View C vs unchanged `N=50` frozen View A (`5/5` holdouts untouched; see Section 6 and [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md)).
 - **Historical Release Records:** Phase 10.1–10.3 evidence and checksum registries remain preserved in [`docs/TESTING_AND_VALIDATION.md`](docs/TESTING_AND_VALIDATION.md).
 
 ---
@@ -377,6 +388,9 @@ Engram maintains automated unit, integration, and cross-repository verification:
 1. **Cross-Language Precision & Type-Inference Ceilings:** Static AST resolution does not perform full language-server type inference:
    - In TypeScript monorepos with overloaded functions, parallel API versions (`v3` vs `v4`, `classic` vs `mini`), and `export *` barrels (e.g. `colinhacks/zod`), `3,342 / 32,551` (`10.27%`) edges remain `AMBIGUOUS`. R11.5 eliminates silent cross-variant merges by enforcing explicit ambiguity on unqualified bare names (`zod_08` `ZodError`, `zod_09` `coerce.string`, `zod_10` `ZodObject`) and resolving accurately with `path::Symbol`, `variant/module.Symbol`, or `--file <path>`, while restoring `zod_05` module-constant references (`from-json-schema.ts`, `to-json-schema.ts` -> `globalRegistry`). Because the frozen Stage B validation harness issues unqualified bare `engram_inspect_symbol` and `graph impact` queries on those three multi-variant Zod tasks, View A unscoped `inspect_symbol_success_excl_disputed` is `46/49` (`0.9388`) and `direct_caller_recall` is `45/65` (`0.6923`).
    - Under frozen Stage B scoring (`View A`), global micro `direct_caller_precision = 0.4545` (`0.6923` recall) and `direct_test_strict_precision = 0.5373` (`0.7500` recall); R11.4 traced most residual Go/JS/Python/Rust View A precision drag to frozen scorer `gq_file` confluence (`15` FPs), Rust type/impl `REFERENCES` merged into callers (`24` FPs), and omitted Stage B GT entries (on View B2 adjudicated sensitivity, R11.5 reaches `56/56 = 1.0` callers and `55/55 = 1.0` strict direct tests).
+2. **Scoped Query Interface Gaps (Audited in R11.6):**
+   - `engram graph impact/query` support `--file <path>`, whereas MCP `engram_inspect_symbol` and `engram_get_impact` do not yet expose a separate `file` input parameter (agents must pass `path::Symbol` or `variant/module.Symbol` inside `target`).
+   - `engram_inspect_symbol`'s legacy `relationships` BFS (`src/impact.rs:1054,1138`) still allows bare `REFERENCES` / hop-2 edges into `import_dependent_entities`/`test_entities` even on `path::Symbol` queries (`2` leaks in View C vs `0` in `KnowledgeGraphIndex`), and `engram_get_impact` (`src/guard.rs`) does not perform bare symbol-collision detection.
 2. **Non-Code Files:** Markdown, JSON, YAML, and script assets are discovered for context/config awareness rather than AST symbol graph parsing (`engram analyze` skips unsupported non-code files).
 3. **Platform Packaging & Compiler Warnings:** Source builds work across desktop Rust `1.85+` toolchains (`cargo build --release --locked`), while release archives target Windows x64 first; `cargo clippy --no-deps` exits `0` with existing lint warnings in older parser/fixture helpers.
 4. **Sealed Holdout Confirmation Pending:** Confirmatory evaluation on 5 sealed holdout repositories (`psf/requests`, `honojs/hono`, `tokio-rs/bytes`, `go-chi/chi`, `fastify/fastify`) remains blocked pending separate authorization after branch integration.

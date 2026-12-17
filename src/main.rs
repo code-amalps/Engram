@@ -2369,12 +2369,21 @@ fn run() -> Result<()> {
                 let edges = index.neighborhood_with_scope(&target, file.as_deref(), depth, limit);
                 if force_json {
                     if !res.ambiguous_candidates.is_empty() {
-                        eprintln!(
-                            "Ambiguous target '{}': refine with --file or path::Symbol among {:?}",
-                            target, res.ambiguous_candidates
-                        );
+                        let payload = serde_json::json!({
+                            "target": target,
+                            "file": file,
+                            "ambiguous": true,
+                            "ambiguous_candidates": res.ambiguous_candidates,
+                            "edges": edges,
+                            "message": format!(
+                                "Ambiguous target '{}': refine with --file or path::Symbol",
+                                target
+                            ),
+                        });
+                        print_json(&payload)?;
+                    } else {
+                        print_json(&edges)?;
                     }
-                    print_json(&edges)?;
                 } else {
                     println!(
                         "Neighborhood for '{}' (depth {}, limit {}):",

@@ -1,6 +1,6 @@
 //! Change Guard: task tracking, Change Contracts, blast radius validation, and constitution rule checks.
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path};
@@ -12,7 +12,6 @@ use crate::constitution::evaluate_rules;
 use crate::contract::{
     FileValidationCategory, get_active_contract, get_contract, validate_contract_diff,
 };
-use crate::graph::GraphTraversal;
 use crate::storage::{db, git_changed, hash, now, revision, root_path};
 
 pub fn analyze_task(root: &Path, task: &str, budget: usize) -> Result<(String, ContextResult)> {
@@ -125,117 +124,100 @@ pub fn make_contract(root: &Path, id: &str) -> Result<Value> {
     Ok(contract)
 }
 
-enum ResolvedPathTarget {
-    Exact(String),
-    Ambiguous(Vec<String>),
-    NotFound(String),
-}
-
-fn resolve_target_path(
-    conn: &rusqlite::Connection,
-    raw_target: &str,
-) -> Result<ResolvedPathTarget> {
-    let norm = crate::contract::normalize_rel_path(raw_target);
-    let clean = norm.trim().trim_start_matches('/');
-    if clean.is_empty() {
-        return Ok(ResolvedPathTarget::NotFound(raw_target.to_string()));
-    }
-
-    // 1. Qualified symbol: "path::symbol"
-    if let Some((file_part, sym_part)) = clean.split_once("::") {
-        let clean_file = file_part.trim_start_matches('/');
-        let mut exact_stmt = conn.prepare("SELECT path FROM files WHERE path = ?1")?;
-        let exact_opt: Option<String> = exact_stmt.query_row([clean_file], |r| r.get(0)).ok();
-        if let Some(exact_file) = exact_opt {
-            return Ok(ResolvedPathTarget::Exact(format!(
-                "{}::{}",
-                exact_file, sym_part
-            )));
-        }
-
-        let mut suffix_stmt =
-            conn.prepare("SELECT path FROM files WHERE path LIKE '%/' || ?1 ORDER BY path ASC")?;
-        let matches: Vec<String> = suffix_stmt
-            .query_map([clean_file], |r| r.get(0))?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        if matches.len() > 1 {
-            return Ok(ResolvedPathTarget::Ambiguous(matches));
-        } else if let Some(matched_file) = matches.into_iter().next() {
-            return Ok(ResolvedPathTarget::Exact(format!(
-                "{}::{}",
-                matched_file, sym_part
-            )));
-        } else {
-            return Ok(ResolvedPathTarget::NotFound(format!(
-                "{}::{}",
-                clean_file, sym_part
-            )));
-        }
-    }
-
-    // 2. Exact match in files table
-    let mut exact_stmt = conn.prepare("SELECT path FROM files WHERE path = ?1")?;
-    let exact_opt: Option<String> = exact_stmt.query_row([clean], |r| r.get(0)).ok();
-    if let Some(exact) = exact_opt {
-        return Ok(ResolvedPathTarget::Exact(exact));
-    }
-
-    // 3. Suffix match in files table
-    let mut suffix_stmt =
-        conn.prepare("SELECT path FROM files WHERE path LIKE '%/' || ?1 ORDER BY path ASC")?;
-    let matches: Vec<String> = suffix_stmt
-        .query_map([clean], |r| r.get(0))?
-        .filter_map(|r| r.ok())
-        .collect();
-
-    if matches.len() > 1 {
-        Ok(ResolvedPathTarget::Ambiguous(matches))
-    } else if let Some(matched) = matches.into_iter().next() {
-        Ok(ResolvedPathTarget::Exact(matched))
-    } else {
-        Ok(ResolvedPathTarget::NotFound(clean.to_string()))
-    }
-}
-
 pub fn impact(root: &Path, id_or_symbol: &str) -> Result<Value> {
+    impact_with_scope(root, id_or_symbol, None)
+}
+
+pub fn impact_with_scope(
+    root: &Path,
+    id_or_symbol: &str,
+    file_scope: Option<&str>,
+) -> Result<Value> {
     let root = root_path(root)?;
     ensure_fresh(&root)?;
     let conn = db(&root)?;
 
     // Check if target is a task_id or a symbol/file for reverse dependency query
-    let is_task = id_or_symbol.starts_with("task_");
+    let is_task = file_scope.is_none() && id_or_symbol.starts_with("task_");
     if !is_task {
         // Reverse dependency query: "Who will break if I change this?"
-        let target_node = match resolve_target_path(&conn, id_or_symbol)? {
-            ResolvedPathTarget::Exact(resolved) => resolved,
-            ResolvedPathTarget::Ambiguous(matches) => {
+        let outcome = crate::impact::resolve_target_resolution_scoped(
+            &conn,
+            &root,
+            id_or_symbol,
+            file_scope,
+        )?;
+        let (resolved_target, lookup_nodes): (String, Vec<String>) = match outcome {
+            crate::impact::TargetResolutionOutcome::Ambiguous {
+                candidates,
+                message,
+            } => {
                 return Ok(json!({
                     "target": id_or_symbol,
                     "ambiguous": true,
-                    "matches": matches,
+                    "matches": candidates,
+                    "ambiguous_candidates": candidates,
                     "reverse_dependencies": Vec::<Value>::new(),
-                    "message": format!(
-                        "Target '{}' is ambiguous and matches multiple files: {:?}. Specify the exact canonical path.",
-                        id_or_symbol, matches
-                    )
+                    "message": message,
                 }));
             }
-            ResolvedPathTarget::NotFound(raw) => raw,
+            crate::impact::TargetResolutionOutcome::NotFound { message } => {
+                bail!("{}", message);
+            }
+            crate::impact::TargetResolutionOutcome::MatchedFile { path } => {
+                (path.clone(), vec![path])
+            }
+            crate::impact::TargetResolutionOutcome::MatchedSymbols { rows } => {
+                let mut nodes: Vec<String> = Vec::new();
+                for r in &rows {
+                    let key = format!("{}::{}", r.1, r.2);
+                    if !nodes.contains(&key) {
+                        nodes.push(key);
+                    }
+                }
+                let primary = nodes
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| id_or_symbol.to_string());
+                (primary, nodes)
+            }
         };
 
-        let traversal = GraphTraversal::new(&conn);
-        let callers = traversal.reverse_dependencies(&target_node)?;
+        let mut workspace_files: HashSet<String> = HashSet::new();
+        {
+            let mut stmt = conn.prepare("SELECT path FROM files")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for r in rows.flatten() {
+                workspace_files.insert(r.replace('\\', "/"));
+            }
+        }
+
+        let mut seen: HashSet<(String, String, usize)> = HashSet::new();
+        let mut combined_callers = Vec::new();
+        for node in &lookup_nodes {
+            let deps =
+                crate::impact::collect_direct_reverse_dependencies(&conn, node, &workspace_files)?;
+            for dep in deps {
+                if seen.insert((dep.0.clone(), dep.1.clone(), dep.4)) {
+                    combined_callers.push(dep);
+                }
+            }
+        }
+        combined_callers.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.4.cmp(&b.4))
+        });
+
         return Ok(json!({
             "target": id_or_symbol,
-            "resolved_target": target_node,
-            "reverse_dependencies": callers.iter().map(|e| json!({
-                "source": e.source,
-                "relationship": e.kind,
-                "evidence": format!("{:?}", e.evidence_tier),
-                "confidence": e.confidence,
-                "line": e.line
+            "resolved_target": resolved_target,
+            "reverse_dependencies": combined_callers.iter().map(|(src, kind, tier, conf, line)| json!({
+                "source": src,
+                "relationship": kind,
+                "evidence": format!("{:?}", tier),
+                "confidence": conf,
+                "line": line
             })).collect::<Vec<_>>()
         }));
     }

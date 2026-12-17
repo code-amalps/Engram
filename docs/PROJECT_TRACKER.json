@@ -1,7 +1,7 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "r11-4-evaluation-integrity",
+  "development_branch": "r11-5-typescript-resolution",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
@@ -12,8 +12,10 @@
   "main_release_binary_sha256": "0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563",
   "r11_3_candidate_binary_sha256": "DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3",
   "r11_3_head_commit": "5e04b24e135ff57f568643d3f8b2413f15b9321d",
-  "current_phase": "R11.4 (VERIFIED; R11.5 TypeScript scoping/constant remediation queued before P9; P9 BLOCKED)",
-  "last_verified_date": "2026-12-14",
+  "r11_4_head_commit": "7baccddc2abd79712f8f70e93ad0ea5ccde1a649",
+  "r11_5_candidate_binary_sha256": "6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C",
+  "current_phase": "R11.5 (D1/D2 VERIFIED; 904/904 tests; View A unscoped gate decision & P9 BLOCKED)",
+  "last_verified_date": "2026-12-17",
   "work_items": [
     {
       "id": "P0-01",
@@ -323,6 +325,59 @@
       "next_action": "Execute R11.5 TypeScript scoping/constant remediation, re-validate on primary 5 repos, then request owner approval for P9."
     },
     {
+      "id": "R11.5-D1",
+      "phase": "R11.5",
+      "description": "Enforce module/variant scope and explicit ambiguity reporting in TypeScript symbol resolution (resolve_node_ids_scoped, impact.rs, --file CLI scoping, call_path reachability).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/knowledge_graph.rs",
+        "src/impact.rs",
+        "src/main.rs",
+        "tests/r11_5_typescript_resolution_test.rs"
+      ],
+      "root_cause_ref": "R11.5-D1",
+      "acceptance_criteria": "v3 vs v4 and classic vs mini symbol collisions prevented; path::Symbol, variant/module.Symbol, and --file supported; ambiguous bare queries explicit; top-level toJSONSchema over method preserved; call_path preserved.",
+      "tests_required": ["tests/r11_5_typescript_resolution_test.rs", "tests/r10_2_python_alias_resolution_test.rs", "tests/impact_test.rs", "full cargo test suite"],
+      "test_results": "5/5 r11_5_typescript_resolution_test; 6/6 r10_2; 904/904 across 86 suites (1 skipped); scoped Zod CLI checks eliminate zod_08/zod_09/zod_10 cross-variant FPs.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_5_scoped_zod_verification.json",
+        "../engram-eval/reports/r11_5_validation_comparison.md",
+        "../engram-eval/reports/r11_5_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Under frozen unscoped View A benchmark execution, explicit ambiguity lowers inspect_symbol_success_excl_disputed (0.9388) and direct_caller_recall (0.6923) vs frozen 1.0/0.70 targets."
+      ],
+      "next_action": "Await owner decision on branch integration and P9"
+    },
+    {
+      "id": "R11.5-D2",
+      "phase": "R11.5",
+      "description": "Index top-level TypeScript UPPER_SNAKE_CASE non-callable constants and extract lexically scoped TS_CONSTANT_REFERENCE usage edges in expression/argument positions.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/analyzer.rs",
+        "src/ast_deps.rs",
+        "src/knowledge_graph.rs",
+        "src/impact.rs",
+        "tests/r11_5_typescript_resolution_test.rs"
+      ],
+      "root_cause_ref": "R11.5-D2",
+      "acceptance_criteria": "from-json-schema.ts and to-json-schema.ts produce REFERENCES edges to CONSTANT::globalRegistry without unused-import or shadowing false positives.",
+      "tests_required": ["tests/r11_5_typescript_resolution_test.rs", "tests/inspect_symbol_budget_test.rs", "full cargo test suite"],
+      "test_results": "5/5 r11_5_typescript_resolution_test; 13/13 inspect_symbol_budget_test; 904/904 across 86 suites; zod_05 scoped verification returns both from-json-schema.ts and to-json-schema.ts.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_5_scoped_zod_verification.json",
+        "../engram-eval/reports/r11_5_regression_results.json",
+        "../engram-eval/reports/r11_5_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [],
+      "next_action": "Complete"
+    },
+    {
       "id": "P9-01",
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
@@ -330,13 +385,13 @@
       "status": "BLOCKED",
       "affected_files": [],
       "root_cause_ref": "Programme Section 12",
-      "acceptance_criteria": "R11.5 TS remediation verified and separate explicit owner authorization granted.",
+      "acceptance_criteria": "R11.5 verified, owner review of View A/B trade-offs complete, and separate explicit owner authorization granted.",
       "tests_required": [],
       "test_results": "Holdouts untouched (0 accesses, 0 executions, 0 .engram dirs).",
       "evidence_paths": ["../engram-eval/reports/r11_0_b_holdout_protocol.md"],
       "related_commit": null,
-      "blockers": ["Awaiting R11.5 TypeScript fix and separate owner authorization; strictly prohibited in current phase."],
-      "next_action": "Recommend decision after R11.5 completion"
+      "blockers": ["Awaiting separate owner authorization after R11.5 completion; strictly prohibited in current phase."],
+      "next_action": "Present R11.5 findings and holdout recommendation to owner"
     }
   ]
 }

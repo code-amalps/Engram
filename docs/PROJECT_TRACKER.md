@@ -2,12 +2,13 @@
 
 **Project:** Engram (`engram` CLI + MCP stdio server)  
 **Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
-**Development Branch:** `r11-4-evaluation-integrity` (branched from `r11-3-precision-closure@e9b2dcf6362e80051016174a52939b93741c2d9c`; `main@7e991563e4bae56bf72934ee384ab42e271b004a`)  
+**Development Branch:** `r11-5-typescript-resolution` (branched from `r11-4-evaluation-integrity@7baccddc2abd79712f8f70e93ad0ea5ccde1a649`; `main@7e991563e4bae56bf72934ee384ab42e271b004a`)  
 **Production Baseline (`main`):** `7e991563e4bae56bf72934ee384ab42e271b004a`  
-**Latest Verified R11.3 Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`target/release/engram.exe`, unpushed `r11-3-precision-closure@5e04b24`)  
+**Latest Verified R11.5 Candidate Release Binary:** `6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C` (`target/release/engram.exe`, unpushed `r11-5-typescript-resolution`)  
+**Prior R11.3 Verified Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`r11-3-precision-closure@5e04b24`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `R11.4 — Independent Evaluation Integrity & Precision Adjudication (VERIFIED; R11.5 TypeScript scoping/constant remediation queued before P9)`  
-**Last Verified Date:** `2026-12-14`  
+**Current Phase:** `R11.5 — TypeScript Symbol Resolution & Constant Reference Remediation (IMPLEMENTED & TESTED; View A unscoped gate trade-off & P9 holdout decision awaiting owner review)`  
+**Last Verified Date:** `2026-12-17`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
 ---
@@ -32,7 +33,8 @@
 | **P8** | Release Readiness & Git Integration | `VERIFIED` | Feature branch pushed (`d8e024e`), merged `--no-ff` into `main` (`cae01be`), post-merge tests/build & `engram-eval` integrity verified, pushed to `origin/main` |
 | **R11.3** | Precision Closure & Release Readiness | `VERIFIED` | `Stdlib` `OsStr` isolation (`clap_10`), `utils.rs` helper role (`clap_09`), `benches/` exclusion (`clap_01`), Go callback refs (`cobra_09`); `899/899` tests (`1` skipped); `clap` `6/6`, `cobra` `8/8`, `httpx` `9/9`, `TokenGate` `5/5`; awaiting owner merge/P9 decision |
 | **R11.4** | Independent Evaluation Integrity & Precision Adjudication | `VERIFIED` | Independent exact R11.3 metric reproduction (`0` diffs); line-level audit of all `44` strict-test FPs and `57` caller FPs (`39` scorer defects: `15` `gq_file`/`tfile` confluence + `24` Rust `CALLS`/`REFERENCES` conflation, `42` GT/spec omissions/overlaps, `11` ambiguous/spec, `9` real Engram TS cross-version collisions on `zod_08`/`zod_09`/`zod_10` + `2` TS constant FNs on `zod_05`); `9/9` R11.4 scorer tests + `899/899` Cargo (`1` skipped) |
-| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** requires R11.5 TypeScript collision/constant fix & separate owner authorization |
+| **R11.5** | TypeScript Symbol Resolution & Constant Reference Remediation | `VERIFIED` | Module-scoped `resolve_node_ids_scoped`, `path::Symbol` / `variant/module.Symbol` / `--file` CLI scoping, explicit multi-module ambiguity (eliminating `v3`/`v4` & `classic`/`mini` collisions on `ZodError`/`coerce.string`/`ZodObject`), and TS `TS_CONSTANT_REFERENCE` indexing/usage (`globalRegistry` FNs closed in `from-json-schema.ts`/`to-json-schema.ts`); `904/904` Cargo tests (`1` skipped), `6F181482...` binary; View B2 `1.0` callers & strict tests |
+| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Holdout Prohibited:** R11.5 complete; requires separate owner authorization & View A unscoped-query / branch-integration decision |
 
 ---
 
@@ -110,8 +112,16 @@
   - *Next Action:* Address `R11.5-D1` (symbol/path disambiguation in `graph impact` across `v3`/`v4`/`classic`/`mini`) and `R11.5-D2` (TS constant usage edges) before requesting `P9` sealed holdout authorization.  
   - *Evidence:* `../engram-eval/reports/r11_4_final_report.md`, `r11_4_scorer_audit.md`, `r11_4_original_vs_adjudicated_comparison.md`, `r11_4_precision_classification.json`, `r11_4_strict_test_fp_adjudication.json`, `r11_4_caller_fp_adjudication.json`.
 
+### Phase R11.5 — TypeScript Symbol Resolution & Constant Reference Remediation
+- **`R11.5-D1`** (`VERIFIED` | P1): Implemented module-scoped symbol lookup (`KnowledgeGraphIndex::resolve_node_ids_scoped`, `impact_with_scope`, `neighborhood_with_scope`, `classify_test_impact_with_scope`), qualified `path::Symbol` / `variant/module.Symbol` lookup in `impact.rs` (`check_qualified_name_ambiguity`, `resolve_dotted_namespace_entities`), bare top-level `non-METHOD` parity (`zod_06` `toJSONSchema`), reachability expansion for `call_path`, `--file <path>` scoping on `engram graph query`/`impact`, and explicit ambiguity reporting when unqualified symbols span multiple modules/variants (`zod_08` `ZodError`, `zod_09` `coerce.string`, `zod_10` `ZodObject`).  
+  - *Affected:* `src/knowledge_graph.rs`, `src/impact.rs`, `src/main.rs`, `tests/r11_5_typescript_resolution_test.rs`  
+- **`R11.5-D2`** (`VERIFIED` | P1): Added TypeScript top-level `UPPER_SNAKE_CASE` non-callable `const` indexing alongside `export const` (`src/analyzer.rs`), AST constant-reference extraction (`append_ts_constant_ref_relationships` in `src/ast_deps.rs` with lexical shadow tracking, explicit/namespace import matching, type/import/constructor/call/key filtering, and same-file constant handling), and strict `NodeCategory::Constant` edge resolution (`knowledge_graph.rs`, `impact.rs`). Both `from-json-schema.ts` and `to-json-schema.ts` now resolve `REFERENCES -> globalRegistry` (`zod_05`).  
+  - *Regression & Release Verification:* `cargo fmt --check=0`, `cargo clippy --no-deps --locked=0`, `cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark` passed **`904/904`** across `86` suites (`0` failed, `0` ignored, `1` skipped), release binary `6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C`.  
+  - *Validation Outcomes (`N=50` primary + `N=10` TokenGate, `0` holdouts):* Under View A frozen unscoped scoring (`r11_0_c_score.py`), `any_hit_recall@5 = 0.98`, `full_set_recall@5 = 0.84`, `mrr = 0.945`, `direct_test_strict_recall = 0.75`, `indirect_test_precision = 0.6667`, `payload_truncations = 0`, `false_external = 0`; enforcing explicit ambiguity on unscoped `ZodError`/`coerce.string`/`ZodObject` reduces View A unscoped `inspect_symbol_success_excl_disputed` (`0.9388`) and `direct_caller_recall` (`45/65 = 0.6923`, `-1` `zod_10` unscoped caller), while improving `direct_caller_precision` (`0.4545`) and `direct_test_strict_precision` (`0.5373`). Scoped `--file` CLI verification passes cleanly across `zod_05`, `zod_08`, `zod_09`, and `zod_10` with zero cross-variant leaks. Under View B2 adjudicated sensitivity (`r11_4_corrected_score.py`), `direct_callers = 56/56 (1.0)` and `direct_tests_strict = 55/55 (1.0)`. Global frozen View A gates remain `NOT_MET` on unscoped tasks; no push, merge, or P9 execution performed.  
+  - *Evidence:* `../engram-eval/reports/r11_5_final_report.md`, `r11_5_validation_comparison.md`, `r11_5_acceptance_gate_report.json`, `r11_5_scoped_zod_verification.json`, `r11_5_regression_results.json`, `r11_5_implementation_log.md`.
+
 ### Phase P9 — Sealed Holdouts (Blocked)
-- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY after R11.5 TypeScript scoping/constant remediation and separate owner authorization.
+- **`P9-01`** (`BLOCKED` | P9): Execute one-shot confirmatory validation on `requests`, `hono`, `bytes`, `chi`, `fastify` ONLY with separate owner authorization after deciding on branch integration and R11.5 View A unscoped-ambiguity trade-offs.
 
 ---
 

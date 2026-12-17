@@ -444,10 +444,11 @@ fn test_r11_6_mcp_agent_ambiguity_and_qualified_retry_workflow() {
         .iter()
         .find(|t| t["name"] == "engram_inspect_symbol")
         .expect("engram_inspect_symbol present");
-    // Documented MCP gap check: `file` is NOT in engram_inspect_symbol inputSchema properties
-    assert!(
-        inspect_tool["inputSchema"]["properties"]["file"].is_null(),
-        "Verify whether MCP schema exposes `file` (currently embedded syntax only)"
+    // R11.7 MCP parity check: `file` IS exposed on engram_inspect_symbol inputSchema properties
+    assert_eq!(
+        inspect_tool["inputSchema"]["properties"]["file"]["type"],
+        json!("string"),
+        "MCP schema must expose optional `file` parameter"
     );
 
     // Step 1: Agent requests unqualified ambiguous symbol `ZodError`
@@ -495,9 +496,7 @@ fn test_r11_6_mcp_agent_ambiguity_and_qualified_retry_workflow() {
         "expected v3/types.ts in impact_cone: {:?}",
         step4_body["impact_cone"]
     );
-    // Notice: direct_entities & caller_entities stay isolated to v3, while impact.rs's legacy
-    // `relationships` BFS (lines 1054 & 1138) currently leaks `v4/classic/parse.ts` into
-    // `import_dependent_entities` via bare `REFERENCES -> ZodError` (recorded as R11.6 MCP gap).
+    // R11.7 isolation check: scoped v3 ZodError must keep both caller_entities and import_dependent_entities free of /v4/ leaks.
     let caller_paths: Vec<&str> = step4_body["impact_cone"]["caller_entities"]
         .as_array()
         .unwrap()
@@ -506,13 +505,14 @@ fn test_r11_6_mcp_agent_ambiguity_and_qualified_retry_workflow() {
         .collect();
     assert!(!caller_paths.iter().any(|p| p.contains("/v4/")));
     assert!(
-        step4_body["impact_cone"]["import_dependent_entities"]
+        !step4_body["impact_cone"]["import_dependent_entities"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|e| e["path"].as_str())
-            .any(|p| p == "packages/zod/src/v4/classic/parse.ts"),
-        "documenting R11.6 observed REFERENCES leak in impact.rs import_dependent_entities"
+            .any(|p| p.contains("/v4/") || p.contains("/mini/")),
+        "R11.7 scoped v3 ZodError must not leak /v4/ or /mini/ paths into import_dependent_entities: {:?}",
+        step4_body["impact_cone"]["import_dependent_entities"]
     );
 
     // Also verify dotted `variant/module.Symbol` works end-to-end in MCP retry
@@ -567,7 +567,7 @@ fn test_r11_6_mcp_agent_ambiguity_and_qualified_retry_workflow() {
         step6_body["impact_cone"]
     );
 
-    // Contrast: `engram_get_impact` does NOT detect symbol collisions on bare `ZodError`
+    // R11.7 parity: `engram_get_impact` detects symbol collisions on bare `ZodError` cleanly
     let gap_impact = send(json!({
         "jsonrpc": "2.0",
         "id": 8,
@@ -577,7 +577,23 @@ fn test_r11_6_mcp_agent_ambiguity_and_qualified_retry_workflow() {
     assert_eq!(gap_impact["result"]["isError"], json!(false));
     let gap_body: Value =
         serde_json::from_str(gap_impact["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(gap_body["ambiguous"].is_null());
+    assert_eq!(gap_body["ambiguous"], json!(true));
+    assert!(
+        gap_body["ambiguous_candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .any(|c| c == "packages/zod/src/v3/ZodError.ts::ZodError"),
+        "expected v3 candidate in engram_get_impact ambiguity output: {:?}",
+        gap_body
+    );
+    assert!(
+        gap_body["reverse_dependencies"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     drop(stdin);
     let _ = child.wait();

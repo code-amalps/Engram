@@ -1,7 +1,7 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "r11-7-scoped-impact-mcp",
+  "development_branch": "r11-8-p9-protocol-review",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
@@ -19,8 +19,9 @@
   "r11_6_rebuilt_release_binary_sha256": "576FDD5410223B36D1713E1653029B63BEFD3C43532AF572489DDB4532F06F09",
   "r11_7_code_commit": "3fbc9cadbc3ad787b51b2547d8c5eb7fb50eada2",
   "r11_7_test_commit": "483dd3e7f2f70f603465b769cecfef9b570d31ba",
+  "r11_7_head_commit": "5a2d9554d0b5f996bbcf6eb619d55cd21932ea46",
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
-  "current_phase": "R11.7 (Scoped impact isolation & MCP/CLI query parity verified; View C 0 cross-variant leaks; View A unchanged NOT_MET; P9 BLOCKED)",
+  "current_phase": "R11.8 (P9 protocol finalized & release readiness reviewed; Views A/B1/B2/C reconciled; R11.7 unmerged pending owner review; P9 BLOCKED)",
   "last_verified_date": "2026-12-17",
   "work_items": [
     {
@@ -459,20 +460,58 @@
       "next_action": "Await owner decision on branch integration, Stage B GT sensitivity protocol, and separate P9 authorization."
     },
     {
+      "id": "R11.8-01",
+      "phase": "R11.8",
+      "description": "Audit baseline integrity and R11.7 implementation, bit-exact reproduce View A/B1/B2/C metrics, formalize non-mixing four-view evaluation protocol, author offline P9 execution specification, and review release readiness without touching holdout sources.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.8 Protocol Finalization & Release Readiness Review",
+      "acceptance_criteria": "0 protected hash mismatches since R11.7, focused R11.7 code review completed with explicit caveats, 0-diff View A/B1/B2/C metric reproduction with conservative View B2 bounds restored, complete offline P9 spec with CP-1..CP-3 owner gates, 5/5 holdouts untouched, checks green with 0 Rust changes.",
+      "tests_required": [
+        "../engram-eval/tools/r11_8_reproduce_metrics.py",
+        "cargo fmt --check",
+        "cargo clippy --no-deps --locked --all-targets",
+        "JSON/Python/tracker consistency verification"
+      ],
+      "test_results": "0 reproduction mismatches; View A 7/12 (NOT_MET), View B1 45/82=0.5488 callers, View B2 VA conservative 56/82=0.6829 callers / 55/67=0.8209 strict tests (10/12), View C 10/12 frozen scorer / 12/12 under View B2 conservative bounds (58/84=0.6905 callers / 63/75=0.8400 tests), 0 holdouts touched, 0 Rust code changes since R11.7 (912/912 Cargo, 1 skipped).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_8_baseline_integrity.json",
+        "../engram-eval/reports/r11_8_metric_reproduction.json",
+        "../engram-eval/reports/r11_8_evaluation_protocol.md",
+        "../engram-eval/reports/r11_8_evaluation_protocol.json",
+        "../engram-eval/reports/r11_8_p9_execution_spec.md",
+        "../engram-eval/reports/r11_8_p9_execution_spec.json",
+        "../engram-eval/reports/r11_8_implementation_log.md",
+        "../engram-eval/reports/r11_8_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [],
+      "next_action": "Await explicit owner CP-1..CP-3 decisions on main branch integration and P9 sealed holdout execution."
+    },
+    {
       "id": "P9-01",
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
       "priority": "P9",
       "status": "BLOCKED",
       "affected_files": [],
-      "root_cause_ref": "Programme Section 12",
-      "acceptance_criteria": "Branch integration into main approved, Stage B GT / unscoped vs scoped evaluation protocol decided, and separate explicit owner authorization granted.",
+      "root_cause_ref": "Programme Section 12 & R11.8 P9 Spec",
+      "acceptance_criteria": "Owner CP-1 integration review decision, CP-2 holdout task + independent native AST GT freeze before Engram runs, and CP-3 explicit single-shot P9 execution authorization.",
       "tests_required": [],
-      "test_results": "Holdouts untouched (0 accesses, 0 executions, 0 .engram dirs).",
-      "evidence_paths": ["../engram-eval/reports/r11_0_b_holdout_protocol.md"],
+      "test_results": "Holdouts untouched (0 source reads, 0 executions, 0 .engram dirs, clean SHA-verified checkouts).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_0_b_holdout_protocol.md",
+        "../engram-eval/reports/r11_8_p9_execution_spec.md",
+        "../engram-eval/reports/r11_8_p9_execution_spec.json"
+      ],
       "related_commit": null,
-      "blockers": ["Awaiting owner decision on branch integration, Stage B GT sensitivity protocol, and separate P9 authorization; strictly prohibited in R11.7."],
-      "next_action": "Review R11.7 final verdict and owner decision record"
+      "blockers": ["Awaiting owner CP-1 integration review and explicit CP-2/CP-3 authorization per R11.8 P9 specification; P9 strictly prohibited in R11.8."],
+      "next_action": "Review R11.8 final verdict and approve CP-1..CP-3 sequence if proceeding to P9"
     }
   ]
 }

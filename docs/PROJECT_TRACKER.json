@@ -21,7 +21,17 @@
   "r11_7_test_commit": "483dd3e7f2f70f603465b769cecfef9b570d31ba",
   "r11_7_head_commit": "5a2d9554d0b5f996bbcf6eb619d55cd21932ea46",
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
-  "current_phase": "R11.8 (P9 protocol finalized & release readiness reviewed; Views A/B1/B2/C reconciled; R11.7 unmerged pending owner review; P9 BLOCKED)",
+  "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
+  "current_phase": "R11.9 (Independent Protocol Audit & Cumulative Integration Readiness verified: R11_9_READY_FOR_CP2_WITH_INTEGRATION_CONDITIONS; P9 NOT authorized)",
+  "governance_statuses": {
+    "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
+    "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
+    "prospective_view_c_status": "PROSPECTIVE_ONLY_10_OF_12_FROZEN_SCORER_12_OF_12_VIEW_B2_DIAGNOSTIC",
+    "integration_readiness": "CP1_READY_WITH_DOCUMENTED_CONDITIONS",
+    "cp2_authorization_status": "AWAITING_EXPLICIT_OWNER_AUTHORIZATION",
+    "cp3_authorization_status": "BLOCKED_REQUIRES_SEPARATE_POST_CP2_AUTHORIZATION",
+    "release_status": "UNMERGED_AND_UNRELEASED"
+  },
   "last_verified_date": "2026-12-17",
   "work_items": [
     {
@@ -489,9 +499,47 @@
         "../engram-eval/reports/r11_8_implementation_log.md",
         "../engram-eval/reports/r11_8_final_report.md"
       ],
+      "related_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
+      "blockers": [],
+      "next_action": "Reviewed independently under R11.9-01."
+    },
+    {
+      "id": "R11.9-01",
+      "phase": "R11.9",
+      "description": "Independent audit of R11.8 four-view protocol, cumulative main..HEAD branch diff (13 commits, 16 files), clean-room 36-check metric verification, 17-point P9 protocol review, and CP-2 holdout decision package.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.9 Audit & Governance Gate",
+      "acceptance_criteria": "Clean cumulative main..HEAD audit, 0 clean-room metric discrepancies, documented P9-G1..P9-G8 protocol addenda, CP-2 decision package separating metadata/GT prep from CP-3 execution, 5/5 holdouts untouched, 0 src/tests edits.",
+      "tests_required": [
+        "../engram-eval/tools/r11_9_independent_audit.py",
+        "JSON schema & cross-document consistency check",
+        "Post-edit holdout & protected artifact integrity check"
+      ],
+      "test_results": "36/36 clean-room metric checks passed (0 diffs; TokenGate View B1 14/14=1.0 P / 14/16=0.875 R); CP-1 recommendation = CP1_READY_WITH_DOCUMENTED_CONDITIONS; 8 P9 addenda P9-G1..P9-G8 documented; overall verdict R11_9_READY_FOR_CP2_WITH_INTEGRATION_CONDITIONS; 5/5 holdouts untouched; 0 Rust source/test changes.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_9_baseline_integrity.json",
+        "../engram-eval/reports/r11_9_baseline_integrity.md",
+        "../engram-eval/reports/r11_9_cumulative_integration_audit.json",
+        "../engram-eval/reports/r11_9_cumulative_integration_audit.md",
+        "../engram-eval/reports/r11_9_four_view_protocol_audit.json",
+        "../engram-eval/reports/r11_9_four_view_protocol_audit.md",
+        "../engram-eval/reports/r11_9_metric_audit.json",
+        "../engram-eval/reports/r11_9_metric_audit.md",
+        "../engram-eval/reports/r11_9_p9_protocol_audit.json",
+        "../engram-eval/reports/r11_9_p9_protocol_audit.md",
+        "../engram-eval/reports/r11_9_cp2_decision_package.json",
+        "../engram-eval/reports/r11_9_cp2_decision_package.md",
+        "../engram-eval/reports/r11_9_implementation_log.md",
+        "../engram-eval/reports/r11_9_final_report.md"
+      ],
       "related_commit": null,
       "blockers": [],
-      "next_action": "Await explicit owner CP-1..CP-3 decisions on main branch integration and P9 sealed holdout execution."
+      "next_action": "Await separate explicit owner decisions for CP-1 merge timing, CP-2 holdout GT prep, and post-CP-2 CP-3 execution."
     },
     {
       "id": "P9-01",
@@ -500,18 +548,22 @@
       "priority": "P9",
       "status": "BLOCKED",
       "affected_files": [],
-      "root_cause_ref": "Programme Section 12 & R11.8 P9 Spec",
-      "acceptance_criteria": "Owner CP-1 integration review decision, CP-2 holdout task + independent native AST GT freeze before Engram runs, and CP-3 explicit single-shot P9 execution authorization.",
+      "root_cause_ref": "Programme Section 12, R11.8 P9 Spec & R11.9 P9-G1..P9-G8 Addenda",
+      "acceptance_criteria": "Explicit CP-1 decision, explicit CP-2 approval for metadata/GT prep ONLY (with native-AST p9_view_c_mapping freeze and P9-G1..P9-G8 addenda), and separate post-CP-2 explicit CP-3 execution authorization.",
       "tests_required": [],
-      "test_results": "Holdouts untouched (0 source reads, 0 executions, 0 .engram dirs, clean SHA-verified checkouts).",
+      "test_results": "Not executed, not authorized (5/5 holdouts untouched, 0 source reads, 0 .engram dirs, clean SHA-verified checkouts).",
       "evidence_paths": [
         "../engram-eval/reports/r11_0_b_holdout_protocol.md",
         "../engram-eval/reports/r11_8_p9_execution_spec.md",
-        "../engram-eval/reports/r11_8_p9_execution_spec.json"
+        "../engram-eval/reports/r11_9_p9_protocol_audit.md",
+        "../engram-eval/reports/r11_9_cp2_decision_package.md"
       ],
       "related_commit": null,
-      "blockers": ["Awaiting owner CP-1 integration review and explicit CP-2/CP-3 authorization per R11.8 P9 specification; P9 strictly prohibited in R11.8."],
-      "next_action": "Review R11.8 final verdict and approve CP-1..CP-3 sequence if proceeding to P9"
+      "blockers": [
+        "CP-2 holdout GT/metadata authorization not yet granted",
+        "CP-3 single-shot P9 execution blocked until separate post-CP-2 authorization and P9-G1..P9-G8 addenda lock"
+      ],
+      "next_action": "Present R11.9 final verdict and decoupled CP-1 / CP-2 / CP-3 decision items to owner."
     }
   ]
 }

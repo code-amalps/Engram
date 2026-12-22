@@ -1719,7 +1719,14 @@ fn extract_js_ts_value_symbols(n: Node, src: &[u8], path: &str, out: &mut Vec<Sy
                     .is_some_and(is_js_ts_callable_node);
                 if val_callable {
                     push_js_ts_sym(out, path, name, "FUNCTION", ch, src);
-                } else if is_exported {
+                } else if is_exported
+                    || ((path.ends_with(".ts")
+                        || path.ends_with(".tsx")
+                        || path.ends_with(".mts")
+                        || path.ends_with(".cts"))
+                        && parent_kind == Some("program")
+                        && crate::ast_deps::is_upper_snake_case_const(&name))
+                {
                     push_js_ts_sym(out, path, name, "CONSTANT", ch, src);
                 }
             }
@@ -2039,6 +2046,17 @@ fn parse_file_ast_with_manifests(
 
     // Enrich cross-file paths on disk & resolve test-to-target relationships cleanly
     crate::ast_deps::enrich_paths_with_root(root, rel, lang, &mut rels, &symbols);
+
+    if lang == "typescript" {
+        crate::ast_deps::append_ts_constant_ref_relationships(
+            root,
+            tree.root_node(),
+            source.as_bytes(),
+            rel,
+            &symbols,
+            &mut rels,
+        );
+    }
 
     let (python_aliases, python_calls, python_refs) = if lang == "python" {
         let (aliases, calls, refs) = crate::ast_deps::extract_python_scope_calls_and_refs(

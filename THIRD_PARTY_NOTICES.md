@@ -1,6 +1,6 @@
 # Engram Third-Party Software Notices and License Attribution
 
-**Product:** Engram (Developer Preview v1.5.5)
+**Product:** Engram (`v1.6.0` Stable Release)
 **Authoritative Root Product License:** GNU Affero General Public License Version 3 or later (`AGPL-3.0-or-later`)
 **Target Distribution Platform:** Windows x64 (`x86_64-pc-windows-msvc`)
 **Audit Phase:** 10.2.2.4

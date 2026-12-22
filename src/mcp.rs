@@ -10,7 +10,7 @@ use std::{
 use crate::compiler::context;
 use crate::constitution::evaluate_rules;
 use crate::git_history::get_cochanges_for_file;
-use crate::guard::impact;
+use crate::guard::impact_with_scope;
 use crate::memory::{load_durable_memories, query_relevant_memories, record_provisional_decision};
 use crate::storage::{db, root_path};
 
@@ -1251,6 +1251,16 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 bail!("Target symbol or file must not be empty");
             }
             validate_target_path_if_file_like(&root, target)?;
+            if !args["file"].is_null() && !args["file"].is_string() {
+                bail!("Optional parameter 'file' must be a string");
+            }
+            let file_scope = args["file"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(f) = file_scope {
+                validate_workspace_path(&root, f)?;
+            }
             let depth = args["depth"].as_u64().unwrap_or(2).clamp(1, 3) as usize;
             let entity_limit = args["max_entities"].as_u64().unwrap_or(10).clamp(1, 50) as usize;
             let byte_limit = args["max_bytes"]
@@ -1271,8 +1281,13 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 max_relationships_per_entity: 5,
                 prioritize_workspace: true,
             };
-            let (cone, mut omissions) =
-                crate::impact::compute_impact_cone_with_budget(&conn, &root, target, budget_opts)?;
+            let (cone, mut omissions) = crate::impact::compute_impact_cone_with_budget_scoped(
+                &conn,
+                &root,
+                target,
+                file_scope,
+                budget_opts,
+            )?;
             let active_contract = crate::contract::get_active_contract(&root).ok().flatten();
             let authorization = active_contract
                 .as_ref()
@@ -1528,8 +1543,18 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 bail!("Target symbol or file must not be empty");
             }
             validate_target_path_if_file_like(&root, target)?;
+            if !args["file"].is_null() && !args["file"].is_string() {
+                bail!("Optional parameter 'file' must be a string");
+            }
+            let file_scope = args["file"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(f) = file_scope {
+                validate_workspace_path(&root, f)?;
+            }
             crate::analyzer::ensure_fresh(&root)?;
-            Ok(impact(&root, target)?)
+            Ok(impact_with_scope(&root, target, file_scope)?)
         }
         "engram_get_cochanges" => {
             let file_path = args["file_path"].as_str().unwrap_or("").trim();
@@ -2031,7 +2056,8 @@ pub fn core_tools_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "Target symbol or file path" },
+                    "target": { "type": "string", "description": "Target symbol, qualified target (path::Symbol or variant/module.Symbol), or file path" },
+                    "file": { "type": "string", "description": "Optional relative file path or suffix used to disambiguate colliding symbol names across modules or variants" },
                     "depth": { "type": "integer", "description": "Dependency depth (1-3, default 2)" },
                     "max_entities": { "type": "integer", "description": "Maximum entities per category (default 10)" },
                     "max_bytes": { "type": "integer", "description": "Maximum response size in bytes (default 16384)" },
@@ -2130,7 +2156,8 @@ pub fn all_tools_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "Target symbol or file path to inspect" },
+                    "target": { "type": "string", "description": "Target symbol, qualified target (path::Symbol or variant/module.Symbol), or file path to inspect" },
+                    "file": { "type": "string", "description": "Optional relative file path or suffix used to disambiguate colliding symbol names across modules or variants" },
                     "depth": { "type": "integer", "minimum": 1, "maximum": 3, "description": "Dependency traversal depth (default 2)" },
                     "max_entities": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum entities per category (default 10)" },
                     "max_bytes": { "type": "integer", "minimum": 1024, "maximum": 65536, "description": "Maximum response size in bytes (default 16384)" },
@@ -2157,7 +2184,8 @@ pub fn all_tools_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "target": { "type": "string", "description": "Symbol name or relative file path" }
+                    "target": { "type": "string", "description": "Symbol name, qualified target (path::Symbol or variant/module.Symbol), or relative file path" },
+                    "file": { "type": "string", "description": "Optional relative file path or suffix used to disambiguate colliding symbol names across modules or variants" }
                 },
                 "required": ["target"]
             }

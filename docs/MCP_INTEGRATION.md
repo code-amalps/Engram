@@ -58,10 +58,11 @@ Compiles focused context with durable memories and co-change alerts.
 #### 4. `engram_inspect_symbol`
 Queries blast radius impact, contract authorization, and memory lookup for a target symbol or file.
 - **Parameters:**
-  - `target` (*string*, required): Target symbol name or file path.
+  - `target` (*string*, required): Target symbol name, qualified target (`path::Symbol` or `variant/module.Symbol`), or relative file path.
+  - `file` (*string*, optional): Relative file path or unambiguous suffix used to disambiguate colliding symbols across modules or variants.
   - `depth` (*integer*, optional): Traversal depth (1–3, default 2).
   - `max_entities` (*integer*, optional): Maximum entities per category (default 10).
-- **Returns:** Downstream dependents, impact categories, and contract status.
+- **Returns:** Downstream dependents, impact categories, and contract status. Returns an explicit MCP tool error (`isError: true`) with sorted candidate suggestions on bare ambiguity or nonexistent `path::Symbol` targets.
 
 #### 5. `engram_why`
 Architectural archaeology: explains rationale, governing decisions, and commit history for a symbol or file.
@@ -72,8 +73,9 @@ Architectural archaeology: explains rationale, governing decisions, and commit h
 #### 6. `engram_get_impact`
 Fast 1-hop reverse dependency and blast radius impact query for a target symbol or file.
 - **Parameters:**
-  - `target` (*string*, required): Target symbol or file path.
-- **Returns:** Immediate callers, interface implementers, and dependent tests.
+  - `target` (*string*, required): Target symbol, qualified target (`path::Symbol` or `variant/module.Symbol`), or relative file path.
+  - `file` (*string*, optional): Relative file path or unambiguous suffix used to disambiguate colliding symbols across modules or variants.
+- **Returns:** Immediate callers, interface implementers, importers, and dependent tests. Surfaces structured ambiguity metadata (`"ambiguous": true`, sorted `"matches"` / `"ambiguous_candidates"`, empty `"reverse_dependencies"`) when an unqualified bare symbol or file suffix matches multiple modules, and returns an MCP tool error if the requested symbol does not exist inside a scoped file.
 
 #### 7. `engram_get_cochanges`
 Retrieves historical Git co-change coupling signals and statistics for a given file.

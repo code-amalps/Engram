@@ -260,7 +260,7 @@ enum CommandLine {
     },
     /// Start the Model Context Protocol (MCP) server over stdio
     Mcp {
-        /// Expose all 16 specialist tools instead of the lean default 4-tool surface
+        /// Expose all 17 tools instead of the lean default 5-tool surface
         #[arg(long)]
         all_tools: bool,
     },
@@ -397,6 +397,8 @@ pub enum GraphAction {
     /// Query neighborhood around a file or symbol
     Query {
         target: String,
+        #[arg(long)]
+        file: Option<String>,
         #[arg(long, default_value_t = 2)]
         depth: usize,
         #[arg(long, default_value_t = 50)]
@@ -405,6 +407,8 @@ pub enum GraphAction {
     /// Query change impact, callers, dependent files, tests, and governing contracts
     Impact {
         target: String,
+        #[arg(long)]
+        file: Option<String>,
         #[arg(long, default_value_t = 2)]
         depth: usize,
     },
@@ -2355,20 +2359,45 @@ fn run() -> Result<()> {
             }
             GraphAction::Query {
                 target,
+                file,
                 depth,
                 limit,
             } => {
                 let conn = knowledge_graph::open_graph_db(root)?;
                 let index = knowledge_graph::KnowledgeGraphIndex::load_from_db(&conn)?;
-                let edges = index.neighborhood(&target, depth, limit);
+                let res = index.resolve_node_ids_scoped(&target, file.as_deref());
+                let edges = index.neighborhood_with_scope(&target, file.as_deref(), depth, limit);
                 if force_json {
-                    print_json(&edges)?;
+                    if !res.ambiguous_candidates.is_empty() {
+                        let payload = serde_json::json!({
+                            "target": target,
+                            "file": file,
+                            "ambiguous": true,
+                            "ambiguous_candidates": res.ambiguous_candidates,
+                            "edges": edges,
+                            "message": format!(
+                                "Ambiguous target '{}': refine with --file or path::Symbol",
+                                target
+                            ),
+                        });
+                        print_json(&payload)?;
+                    } else {
+                        print_json(&edges)?;
+                    }
                 } else {
                     println!(
                         "Neighborhood for '{}' (depth {}, limit {}):",
                         target, depth, limit
                     );
-                    if edges.is_empty() {
+                    if !res.ambiguous_candidates.is_empty() {
+                        println!(
+                            "  Target '{}' is ambiguous across multiple modules. Specify --file or path::Symbol:",
+                            target
+                        );
+                        for cand in &res.ambiguous_candidates {
+                            println!("    - {cand}");
+                        }
+                    } else if edges.is_empty() {
                         println!("  No connected edges found.");
                     } else {
                         for e in &edges {
@@ -2384,10 +2413,14 @@ fn run() -> Result<()> {
                     }
                 }
             }
-            GraphAction::Impact { target, depth } => {
+            GraphAction::Impact {
+                target,
+                file,
+                depth,
+            } => {
                 let conn = knowledge_graph::open_graph_db(root)?;
                 let index = knowledge_graph::KnowledgeGraphIndex::load_from_db(&conn)?;
-                let report = index.impact(&target, depth);
+                let report = index.impact_with_scope(&target, file.as_deref(), depth);
                 if force_json {
                     print_json(&report)?;
                 } else {
@@ -2395,6 +2428,15 @@ fn run() -> Result<()> {
                         "Change Impact Analysis for '{}' (depth {}):",
                         report.target, depth
                     );
+                    if report.ambiguous {
+                        println!(
+                            "  Target '{}' is ambiguous across modules. Specify --file or path::Symbol:",
+                            report.target
+                        );
+                        for cand in &report.ambiguous_candidates {
+                            println!("    - {cand}");
+                        }
+                    }
                     println!("  Affected Files ({}):", report.affected_files.len());
                     for f in &report.affected_files {
                         println!("    - {f}");

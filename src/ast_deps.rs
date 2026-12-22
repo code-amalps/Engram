@@ -774,6 +774,16 @@ fn extract_simple_type_name(n: Node, src: &[u8]) -> Option<String> {
     }
 }
 
+fn is_rust_stdlib_path(raw: &str) -> bool {
+    let clean = raw
+        .trim()
+        .trim_start_matches('&')
+        .trim_start_matches("mut")
+        .trim()
+        .trim_start_matches("::");
+    clean.starts_with("std::") || clean.starts_with("core::") || clean.starts_with("alloc::")
+}
+
 fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<String>) {
     match n.kind() {
         "identifier" | "type_identifier" => {
@@ -798,12 +808,13 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             return;
         }
         "generic_type" => {
-            if let Some(base) = n
-                .child_by_field_name("name")
-                .and_then(|x| extract_simple_type_name(x, src))
-            {
-                if !is_primitive_or_builtin(&base, lang) {
-                    out.push(base);
+            if let Some(nm) = n.child_by_field_name("name") {
+                if !(lang == "rust" && is_rust_stdlib_path(&node_text(nm, src))) {
+                    if let Some(base) = extract_simple_type_name(nm, src) {
+                        if !is_primitive_or_builtin(&base, lang) {
+                            out.push(base);
+                        }
+                    }
                 }
             }
             if let Some(ta) = n.child_by_field_name("type_arguments") {
@@ -812,6 +823,9 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             return;
         }
         "scoped_type_identifier" | "nested_type_identifier" | "qualified_name" => {
+            if lang == "rust" && is_rust_stdlib_path(&node_text(n, src)) {
+                return;
+            }
             if let Some(base) = extract_simple_type_name(n, src) {
                 if !is_primitive_or_builtin(&base, lang) {
                     out.push(base);
@@ -1743,12 +1757,57 @@ fn extract_rust_node(
             if let Some(func) = n.child_by_field_name("function") {
                 if func.kind() == "scoped_identifier" {
                     let full = node_text(func, src);
-                    if let Some((qual, _method)) = full.rsplit_once("::") {
+                    if !is_rust_stdlib_path(&full) {
+                        if let Some((qual, _method)) = full.rsplit_once("::") {
+                            let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                            if type_seg
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase())
+                                && !is_primitive_or_builtin(type_seg, "rust")
+                                && !matches!(
+                                    type_seg,
+                                    "Self"
+                                        | "Default"
+                                        | "Clone"
+                                        | "From"
+                                        | "Into"
+                                        | "TryFrom"
+                                        | "TryInto"
+                                        | "AsRef"
+                                        | "Deref"
+                                )
+                            {
+                                rels.push(Relationship {
+                                    source: path.into(),
+                                    target: type_seg.to_string(),
+                                    kind: "REFERENCES".into(),
+                                    evidence: "RUST_TYPE_REF".into(),
+                                    confidence: 0.92,
+                                    line,
+                                    is_external: false,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        "scoped_identifier" => {
+            if n.parent().is_some_and(|p| p.kind() == "arguments") {
+                let full = node_text(n, src);
+                if !is_rust_stdlib_path(&full) {
+                    if let Some((qual, item)) = full.rsplit_once("::") {
+                        let item_trim = item.trim();
                         let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                        if type_seg
+                        if item_trim
                             .chars()
                             .next()
-                            .is_some_and(|c| c.is_ascii_uppercase())
+                            .is_some_and(|c| c.is_ascii_lowercase())
+                            && type_seg
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase())
                             && !is_primitive_or_builtin(type_seg, "rust")
                             && !matches!(
                                 type_seg,
@@ -1768,52 +1827,11 @@ fn extract_rust_node(
                                 target: type_seg.to_string(),
                                 kind: "REFERENCES".into(),
                                 evidence: "RUST_TYPE_REF".into(),
-                                confidence: 0.92,
+                                confidence: 0.90,
                                 line,
                                 is_external: false,
                             });
                         }
-                    }
-                }
-            }
-        }
-        "scoped_identifier" => {
-            if n.parent().is_some_and(|p| p.kind() == "arguments") {
-                let full = node_text(n, src);
-                if let Some((qual, item)) = full.rsplit_once("::") {
-                    let item_trim = item.trim();
-                    let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                    if item_trim
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_lowercase())
-                        && type_seg
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c.is_ascii_uppercase())
-                        && !is_primitive_or_builtin(type_seg, "rust")
-                        && !matches!(
-                            type_seg,
-                            "Self"
-                                | "Default"
-                                | "Clone"
-                                | "From"
-                                | "Into"
-                                | "TryFrom"
-                                | "TryInto"
-                                | "AsRef"
-                                | "Deref"
-                        )
-                    {
-                        rels.push(Relationship {
-                            source: path.into(),
-                            target: type_seg.to_string(),
-                            kind: "REFERENCES".into(),
-                            evidence: "RUST_TYPE_REF".into(),
-                            confidence: 0.90,
-                            line,
-                            is_external: false,
-                        });
                     }
                 }
             }
@@ -1919,7 +1937,7 @@ fn extract_rust_node(
                     {
                         continue;
                     }
-                    if seen_targets.insert(target.to_string()) {
+                    if !is_rust_stdlib_path(target) && seen_targets.insert(target.to_string()) {
                         rels.push(Relationship {
                             source: path.into(),
                             target: target.to_string(),
@@ -1997,6 +2015,8 @@ pub fn classify_test_role(rel_path: &str) -> TestFileRole {
             }
             if file_name == "mod.rs"
                 || file_name == "common.rs"
+                || file_name == "utils.rs"
+                || file_name == "util.rs"
                 || file_name.starts_with("common.")
                 || file_name.starts_with("helper")
                 || file_name.starts_with("fixture")
@@ -2495,7 +2515,7 @@ enum PyScopeBinding {
     LocalVar,
 }
 
-fn is_upper_snake_case_const(name: &str) -> bool {
+pub(crate) fn is_upper_snake_case_const(name: &str) -> bool {
     if name.is_empty() || name == "_" || (name.starts_with("__") && name.ends_with("__")) {
         return false;
     }
@@ -2544,15 +2564,30 @@ fn is_py_const_ident_or_expr(node: Node, src: &[u8], depth: usize) -> bool {
     }
 }
 
+fn is_snake_or_lower_ident(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 fn is_py_const_constructor_call(node: Node, src: &[u8], depth: usize) -> bool {
     let Some(func) = node.child_by_field_name("function") else {
         return false;
     };
     let callee_ok = match func.kind() {
-        "identifier" => is_pascal_case_ident(&node_text(func, src)),
-        "attribute" => func
-            .child_by_field_name("attribute")
-            .is_some_and(|a| is_pascal_case_ident(&node_text(a, src))),
+        "identifier" => {
+            let nm = node_text(func, src);
+            is_pascal_case_ident(&nm) || is_snake_or_lower_ident(&nm)
+        }
+        "attribute" => func.child_by_field_name("attribute").is_some_and(|a| {
+            let nm = node_text(a, src);
+            is_pascal_case_ident(&nm) || is_snake_or_lower_ident(&nm)
+        }),
         _ => false,
     };
     if !callee_ok {
@@ -4061,4 +4096,380 @@ pub fn apply_python_call_resolutions(calls: &[PythonCallSite], rels: &mut Vec<Re
             r.is_external = false;
         }
     }
+}
+
+fn collect_ts_pattern_idents(node: Node, src: &[u8], out: &mut HashSet<String>) {
+    match node.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => {
+            let name = node_text(node, src).trim().to_string();
+            if !name.is_empty() {
+                out.insert(name);
+            }
+        }
+        "pair_pattern" => {
+            if let Some(val) = node.child_by_field_name("value") {
+                collect_ts_pattern_idents(val, src, out);
+            }
+        }
+        "object_assignment_pattern" | "assignment_pattern" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                collect_ts_pattern_idents(left, src, out);
+            }
+        }
+        _ => {
+            let mut c = node.walk();
+            for ch in node.named_children(&mut c) {
+                collect_ts_pattern_idents(ch, src, out);
+            }
+        }
+    }
+}
+
+fn collect_ts_scope_bindings(node: Node, src: &[u8], out: &mut HashSet<String>) {
+    let mut w = node.walk();
+    for ch in node.named_children(&mut w) {
+        match ch.kind() {
+            "lexical_declaration" | "variable_declaration" => {
+                let mut vw = ch.walk();
+                for decl in ch.named_children(&mut vw) {
+                    if decl.kind() == "variable_declarator" {
+                        if let Some(nm) = decl.child_by_field_name("name") {
+                            collect_ts_pattern_idents(nm, src, out);
+                        }
+                    }
+                }
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "class_declaration"
+            | "abstract_class_declaration" => {
+                if let Some(nm) = ch.child_by_field_name("name") {
+                    let s = node_text(nm, src).trim().to_string();
+                    if !s.is_empty() {
+                        out.insert(s);
+                    }
+                }
+            }
+            "export_statement" => {
+                if ch.child_by_field_name("source").is_none() {
+                    collect_ts_scope_bindings(ch, src, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_ts_param_bindings(fn_node: Node, src: &[u8], out: &mut HashSet<String>) {
+    if let Some(params) = fn_node.child_by_field_name("parameters") {
+        let mut w = params.walk();
+        for ch in params.named_children(&mut w) {
+            if let Some(pat) = ch.child_by_field_name("pattern") {
+                collect_ts_pattern_idents(pat, src, out);
+            } else {
+                collect_ts_pattern_idents(ch, src, out);
+            }
+        }
+    }
+    if let Some(param) = fn_node.child_by_field_name("parameter") {
+        collect_ts_pattern_idents(param, src, out);
+    }
+}
+
+struct TsConstRefContext<'a> {
+    path: &'a str,
+    src: &'a [u8],
+    imported_named: &'a HashMap<String, (String, String)>,
+    imported_namespaces: &'a HashMap<String, String>,
+    local_consts: &'a HashSet<String>,
+    scope_stack: Vec<HashSet<String>>,
+    seen: HashSet<(usize, String)>,
+    out_rels: &'a mut Vec<Relationship>,
+}
+
+impl<'a> TsConstRefContext<'a> {
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.scope_stack.iter().rev().any(|s| s.contains(name))
+    }
+
+    fn emit_if_candidate(&mut self, ident: &str, line: usize) {
+        if self.is_shadowed(ident) {
+            return;
+        }
+        let target = if let Some((mod_target, orig_name)) = self.imported_named.get(ident) {
+            format!("{mod_target}::{orig_name}")
+        } else if self.local_consts.contains(ident) {
+            format!("{}::{ident}", self.path)
+        } else {
+            return;
+        };
+        if self.seen.insert((line, target.clone())) {
+            self.out_rels.push(Relationship {
+                source: self.path.into(),
+                target,
+                kind: "REFERENCES".into(),
+                evidence: "TS_CONSTANT_REFERENCE".into(),
+                confidence: 0.94,
+                line,
+                is_external: false,
+            });
+        }
+    }
+
+    fn emit_namespace_member(&mut self, ns_ident: &str, member_ident: &str, line: usize) {
+        if self.is_shadowed(ns_ident) {
+            return;
+        }
+        if let Some(mod_target) = self.imported_namespaces.get(ns_ident) {
+            let target = format!("{mod_target}::{member_ident}");
+            if self.seen.insert((line, target.clone())) {
+                self.out_rels.push(Relationship {
+                    source: self.path.into(),
+                    target,
+                    kind: "REFERENCES".into(),
+                    evidence: "TS_CONSTANT_REFERENCE".into(),
+                    confidence: 0.94,
+                    line,
+                    is_external: false,
+                });
+            }
+        }
+    }
+
+    fn walk_node(&mut self, n: Node, skip_ident_node_id: Option<usize>) {
+        match n.kind() {
+            // Never treat import specifiers, heritage clauses, or type annotations as runtime constant references
+            "import_statement"
+            | "class_heritage"
+            | "extends_clause"
+            | "implements_clause"
+            | "extends_type_clause"
+            | "type_annotation"
+            | "type_alias_declaration"
+            | "interface_declaration"
+            | "type_parameters"
+            | "type_arguments" => return,
+            "export_statement" if n.child_by_field_name("source").is_some() => return,
+            "new_expression" => {
+                // Skip bare constructor identifier (`new Foo(...)` is handled as TS_NEW_EXPRESSION), keep args
+                let ctor_skip_id = n
+                    .child_by_field_name("constructor")
+                    .filter(|c| c.kind() == "identifier")
+                    .map(|c| c.id());
+                let mut w = n.walk();
+                for ch in n.named_children(&mut w) {
+                    self.walk_node(ch, ctor_skip_id);
+                }
+                return;
+            }
+            "statement_block" => {
+                let mut local = HashSet::new();
+                collect_ts_scope_bindings(n, self.src, &mut local);
+                self.scope_stack.push(local);
+                let mut w = n.walk();
+                for ch in n.named_children(&mut w) {
+                    self.walk_node(ch, None);
+                }
+                self.scope_stack.pop();
+                return;
+            }
+            "function_declaration"
+            | "generator_function_declaration"
+            | "function_expression"
+            | "arrow_function"
+            | "method_definition" => {
+                let mut params = HashSet::new();
+                collect_ts_param_bindings(n, self.src, &mut params);
+                self.scope_stack.push(params);
+                if let Some(body) = n.child_by_field_name("body") {
+                    self.walk_node(body, None);
+                }
+                self.scope_stack.pop();
+                return;
+            }
+            "catch_clause" => {
+                let mut bindings = HashSet::new();
+                if let Some(p) = n.child_by_field_name("parameter") {
+                    collect_ts_pattern_idents(p, self.src, &mut bindings);
+                }
+                self.scope_stack.push(bindings);
+                if let Some(body) = n.child_by_field_name("body") {
+                    self.walk_node(body, None);
+                }
+                self.scope_stack.pop();
+                return;
+            }
+            "variable_declarator" => {
+                if let Some(val) = n.child_by_field_name("value") {
+                    self.walk_node(val, None);
+                }
+                return;
+            }
+            "pair" => {
+                if let Some(val) = n.child_by_field_name("value") {
+                    self.walk_node(val, None);
+                }
+                return;
+            }
+            "call_expression" => {
+                // Skip bare callee ident (`foo(...)` is handled as CALLS), but keep args and member receivers
+                let fn_skip_id = n
+                    .child_by_field_name("function")
+                    .filter(|f| f.kind() == "identifier")
+                    .map(|f| f.id());
+                let mut w = n.walk();
+                for ch in n.named_children(&mut w) {
+                    self.walk_node(ch, fn_skip_id);
+                }
+                return;
+            }
+            "member_expression" => {
+                if let (Some(obj), Some(prop)) = (
+                    n.child_by_field_name("object"),
+                    n.child_by_field_name("property"),
+                ) {
+                    let line = n.start_position().row + 1;
+                    if obj.kind() == "identifier"
+                        && matches!(prop.kind(), "property_identifier" | "identifier")
+                    {
+                        let obj_txt = node_text(obj, self.src).trim().to_string();
+                        let prop_txt = node_text(prop, self.src).trim().to_string();
+                        self.emit_namespace_member(&obj_txt, &prop_txt, line);
+                    }
+                    self.walk_node(obj, None);
+                }
+                return;
+            }
+            "shorthand_property_identifier" | "identifier" => {
+                if skip_ident_node_id == Some(n.id()) {
+                    return;
+                }
+                let txt = node_text(n, self.src).trim().to_string();
+                let line = n.start_position().row + 1;
+                if !txt.is_empty() {
+                    self.emit_if_candidate(&txt, line);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let mut w = n.walk();
+        for ch in n.named_children(&mut w) {
+            self.walk_node(ch, None);
+        }
+    }
+}
+
+/// Extract TypeScript constant usage references (`import { C }`, `import * as ns -> ns.C`, and local `CONSTANT`s)
+/// while strictly ignoring unused imports, type annotations, object keys, and locally shadowed names.
+pub fn append_ts_constant_ref_relationships(
+    root: &Path,
+    root_node: Node,
+    src: &[u8],
+    path: &str,
+    symbols: &[Symbol],
+    rels: &mut Vec<Relationship>,
+) {
+    let mut imported_named: HashMap<String, (String, String)> = HashMap::new();
+    let mut imported_namespaces: HashMap<String, String> = HashMap::new();
+
+    let mut stack = vec![root_node];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "import_statement" {
+            // Skip `import type ...` statement completely
+            let is_stmt_type_only = node
+                .children(&mut node.walk())
+                .any(|c| c.kind() == "type" || node_text(c, src).trim() == "type");
+            if is_stmt_type_only {
+                continue;
+            }
+            let Some(src_node) = node.child_by_field_name("source") else {
+                continue;
+            };
+            let raw = node_text(src_node, src);
+            let spec = raw.trim_matches(|c| c == '\'' || c == '"' || c == ' ');
+            if spec.is_empty() {
+                continue;
+            }
+            let resolved_mod = {
+                let raw_target = resolve_import_path(path, spec);
+                if is_known_external_package(&raw_target, "typescript") {
+                    continue;
+                }
+                probe_ts_path_on_disk(root, path, &raw_target).unwrap_or(raw_target)
+            };
+
+            let mut w = node.walk();
+            for ch in node.children(&mut w) {
+                if ch.kind() == "import_clause" {
+                    let mut ic = ch.walk();
+                    for ic_child in ch.children(&mut ic) {
+                        if ic_child.kind() == "namespace_import" {
+                            if let Some(ns_id) = ic_child
+                                .children(&mut ic_child.walk())
+                                .filter(|c| c.kind() == "identifier")
+                                .last()
+                            {
+                                let alias = node_text(ns_id, src).trim().to_string();
+                                if !alias.is_empty() {
+                                    imported_namespaces.insert(alias, resolved_mod.clone());
+                                }
+                            }
+                        } else if ic_child.kind() == "named_imports" {
+                            let mut ni = ic_child.walk();
+                            for spec_node in ic_child.children(&mut ni) {
+                                if spec_node.kind() != "import_specifier" {
+                                    continue;
+                                }
+                                let spec_is_type = spec_node
+                                    .children(&mut spec_node.walk())
+                                    .any(|c| node_text(c, src).trim() == "type");
+                                if spec_is_type {
+                                    continue;
+                                }
+                                let orig = spec_node
+                                    .child_by_field_name("name")
+                                    .map(|x| node_text(x, src).trim().to_string())
+                                    .unwrap_or_default();
+                                let local = spec_node
+                                    .child_by_field_name("alias")
+                                    .map(|x| node_text(x, src).trim().to_string())
+                                    .unwrap_or_else(|| orig.clone());
+                                if !orig.is_empty() && !local.is_empty() {
+                                    imported_named.insert(local, (resolved_mod.clone(), orig));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        let mut c = node.walk();
+        for ch in node.children(&mut c) {
+            stack.push(ch);
+        }
+    }
+
+    let local_consts: HashSet<String> = symbols
+        .iter()
+        .filter(|s| s.kind.eq_ignore_ascii_case("CONSTANT"))
+        .map(|s| s.name.clone())
+        .collect();
+
+    if imported_named.is_empty() && imported_namespaces.is_empty() && local_consts.is_empty() {
+        return;
+    }
+
+    let mut ctx = TsConstRefContext {
+        path,
+        src,
+        imported_named: &imported_named,
+        imported_namespaces: &imported_namespaces,
+        local_consts: &local_consts,
+        scope_stack: Vec::new(),
+        seen: HashSet::new(),
+        out_rels: rels,
+    };
+    ctx.walk_node(root_node, None);
 }

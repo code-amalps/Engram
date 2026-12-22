@@ -1,17 +1,66 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "feature/phase2-stage5-remediation",
-  "production_baseline_commit": "b748d24c3eb7bf677aeba7537035140498060182",
-  "main_branch_baseline_commit": "f5d51ae",
+  "development_branch": "r11-8-p9-protocol-review",
+  "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
+  "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
   "p6_commit": "461093ae5abe400731364ad6c6ecfc22fd70b6e4",
   "p7_commit": "d8e024ec240c400731364ad6c6ecfc22fd70b6e4",
   "main_merge_commit": "cae01be",
   "p6_candidate_binary_sha256": "0E1027453B905B2326F47BC848F965E97B8C9CEC2729CF982A1270755F80DC03",
   "main_release_binary_sha256": "0FDDE7784D02E5661ED74C02F7A0BEA501D2E855A88190CDC791F7259652D563",
-  "current_phase": "P8 (VERIFIED; P9 BLOCKED)",
-  "last_verified_date": "2026-12-14",
+  "r11_3_candidate_binary_sha256": "DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3",
+  "r11_3_head_commit": "5e04b24e135ff57f568643d3f8b2413f15b9321d",
+  "r11_4_head_commit": "7baccddc2abd79712f8f70e93ad0ea5ccde1a649",
+  "r11_5_head_commit": "db603283b5d029eaa47bd3efe4761d8870b46876",
+  "r11_5_candidate_binary_sha256": "6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C",
+  "r11_6_head_commit": "a110ca2675d4a1a1527588e547b1365bfd3311e5",
+  "r11_6_rebuilt_release_binary_sha256": "576FDD5410223B36D1713E1653029B63BEFD3C43532AF572489DDB4532F06F09",
+  "r11_7_code_commit": "3fbc9cadbc3ad787b51b2547d8c5eb7fb50eada2",
+  "r11_7_test_commit": "483dd3e7f2f70f603465b769cecfef9b570d31ba",
+  "r11_7_head_commit": "5a2d9554d0b5f996bbcf6eb619d55cd21932ea46",
+  "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
+  "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
+  "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
+  "current_phase": "FINAL COMPLETION PROGRAMME — R14 INTEGRATION IN PROGRESS (R13 P9 Passed; R13-Rem Verified; Preparing v1.6.0)",
+  "governance_statuses": {
+    "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
+    "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
+    "prospective_view_c_status": "PROSPECTIVE_ONLY_10_OF_12_FROZEN_SCORER_12_OF_12_VIEW_B2_DIAGNOSTIC",
+    "integration_readiness": "CP1_READY_WITH_DOCUMENTED_CONDITIONS",
+    "cp2_preparation_status": "COMPLETE_READY_FOR_OWNER_REVIEW",
+    "cp2_ground_truth_completion": "COMPLETE_50_OF_50_VERIFIED",
+    "cp2_view_c_mapping_completion": "COMPLETE_50_OF_50_PREFROZEN",
+    "cp2_protocol_addenda_completion": "COMPLETE_P9_G1_TO_G8_LOCKED",
+    "cp2_artifact_freeze_status": "FROZEN_MANIFEST_SHA256_LOCKED",
+    "cp2_independent_verification_status": "PASSED_12_OF_12_CHECKS",
+    "r12_1_runner_validation_status": "PASSED_16_OF_16_SYNTHETIC_AND_10_OF_10_SELFTEST",
+    "r12_2_live_readiness_verdict": "R12_2_READY_WITH_DOCUMENTED_BLOCKERS",
+    "r12_3_remediation_verdict": "R12_3_REMEDIATION_COMPLETE_READY_FOR_INDEPENDENT_AUDIT",
+    "r12_4_audit_verdict": "R12_4_READY_WITH_DOCUMENTED_OWNER_PREREQUISITES",
+    "r12_4_runner_v2_1_sha256": "90c77120c29726fc27fe7931f4b453950a552b4caec065faeaefb020c00ae329",
+    "r12_5_verdict": "R12_5_READY_FOR_OWNER_CP3_DECISION",
+    "r12_5_runner_v2_2_sha256": "30eb0a65ee63d2edf5f1eee252d0cea21cdb4b04fb9619d6906f5430017d84fb",
+    "r12_6_verdict": "R12_6_READY_WITHOUT_OWNER_SIGNATURE",
+    "r12_6_runner_v2_2_sha256": "5afa76b20ef7b5d03da86ef396cfb2a65c539506fad0289d819140282f74c7e3",
+    "r12_6_signature_status": "OWNER_SIGNATURE_NOT_PROVIDED",
+    "r12_6_execution_plan_status": "PREPARED_NOT_EXECUTED",
+    "auth_schema_version": "1.1.0",
+    "b2_signature_prerequisite": "OWNER_PUBLIC_KEY_PREREQUISITE_NO_EMBEDDED_SECRET",
+    "cp1_decision_confirmed": "OPTION_A_ACCEPT_FROZEN_DIRTY_CANDIDATE",
+    "b5_decision_confirmed": 2,
+    "b6_decision_confirmed": "core_sidecar_false",
+    "r12_7_signature_status": "SIGNATURE_VERIFIED_NOT_CONSUMED",
+    "r12_7_key_id": "ed25519-e40f729db30d589d",
+    "r13_p9_status": "PASSED_ONCE_EXACT_MATCH_DISCLOSED_ENGRAMIGNORE",
+    "r13_rem_status": "PASSED_19_OF_19_TARGETED",
+    "target_version": "1.6.0",
+    "cp3_authorization_status": "CONSUMED_SINGLE_SHOT_p9-cp3-20261222-001",
+    "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
+    "release_status": "UNMERGED_AND_UNRELEASED"
+  },
+  "last_verified_date": "2026-12-22",
   "work_items": [
     {
       "id": "P0-01",
@@ -255,20 +304,535 @@
       "next_action": "Await separate owner authorization for P9 sealed holdout confirmatory evaluation"
     },
     {
+      "id": "R11.3-01",
+      "phase": "R11.3",
+      "description": "Close remaining Engram precision gaps (Rust stdlib path isolation, utils.rs helper role, benches/ exclusion, Go callback arguments), adjudicate frozen GT discrepancies, and run full regression + 50+10 validation on dedicated branch.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/ast_deps.rs",
+        "src/knowledge_graph.rs",
+        "src/go_parser.rs",
+        "tests/r11_3_precision_closure_test.rs",
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.3-D1, R11.3-D3, R11.3-D4, R11.3-D5",
+      "acceptance_criteria": "10/12 proposed release-readiness gates pass; clap 6/6, cobra 8/8, httpx 9/9, TokenGate 5/5 pass; remaining frozen-GT precision ceilings adjudicated without suppressing valid edges; no push/merge/holdout access.",
+      "tests_required": ["tests/r11_3_precision_closure_test.rs", "full cargo test suite", "R11.3 validation suite"],
+      "test_results": "fmt=0, clippy=0, cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark passed 899/899 across 85 suites (0 failed, 1 skipped); R11.3 (bin DE5C5840...): Any-Hit R@5 0.98, MRR 0.945, Direct Caller P/R 0.4466/0.7077, Direct Test Strict P/R 0.4500/0.7500, clap 6/6, cobra 8/8, httpx 9/9, TokenGate 5/5, express 8/9, zod GT+contention ceilings.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_3_precision_analysis.md",
+        "../engram-eval/reports/r11_3_ground_truth_adjudication.md",
+        "../engram-eval/reports/r11_3_validation_comparison.md",
+        "../engram-eval/reports/r11_3_acceptance_gate_report.json",
+        "../engram-eval/reports/r11_3_final_report.md"
+      ],
+      "related_commit": "5e04b24e135ff57f568643d3f8b2413f15b9321d",
+      "blockers": [
+        "Frozen Stage B GT omissions & gq_file sibling confluence cap direct_caller_precision (0.4466) and direct_test_strict_precision (0.4500) under frozen scoring; branch push/merge and P9 holdout execution require separate owner authorization."
+      ],
+      "next_action": "Request owner approval on branch merge and P9 holdout authorization"
+    },
+    {
+      "id": "R11.4-01",
+      "phase": "R11.4",
+      "description": "Independently verify R11.3 evaluation integrity, audit r11_0_c_score.py, adjudicate all 44 strict-test FPs and 57 caller FPs with source line evidence, and classify residual Engram defects.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "../engram-eval/tools/r11_4_reproduce_metrics.py",
+        "../engram-eval/tools/r11_4_corrected_score.py",
+        "../engram-eval/tools/test_r11_4_scorer.py",
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "S1-S4 (r11_0_c_score.py), R11.5-D1 (TS v3/v4/mini symbol collisions), R11.5-D2 (TS constant edge attribution)",
+      "acceptance_criteria": "Exact R11.3 reproduction (0 diffs); 100% of 44 strict-test FPs and 57 caller FPs audited; View A & View B separated; 0 mutations to frozen GT or r11_0_c_score.py; all regression gates pass.",
+      "tests_required": ["../engram-eval/tools/test_r11_4_scorer.py", "full cargo test suite"],
+      "test_results": "9/9 Python R11.4 scorer tests (8 synthetic fixtures) passed; View A (46/103=0.4466 callers, 36/80=0.4500 strict tests) vs View B1 scorer fix only (44/86=0.5116 callers) vs View B2 adjudicated (56/60=0.9333 callers / 56/84=0.6667 conservative, 63/68=0.9265 strict tests / 63/80=0.7875 conservative); 9 real TS collision FPs + 2 TS constant FNs queued for R11.5.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_4_baseline_integrity.json",
+        "../engram-eval/reports/r11_4_metric_reproduction.json",
+        "../engram-eval/reports/r11_4_strict_test_fp_adjudication.json",
+        "../engram-eval/reports/r11_4_caller_fp_adjudication.json",
+        "../engram-eval/reports/r11_4_scorer_audit.md",
+        "../engram-eval/reports/r11_4_precision_classification.json",
+        "../engram-eval/reports/r11_4_original_vs_adjudicated_comparison.md",
+        "../engram-eval/reports/r11_4_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Residual R11.5-D1 (9 cross-version TS collisions on zod_08/zod_09/zod_10) and R11.5-D2 (2 TS constant FNs on zod_05) require targeted remediation before P9 holdout evaluation."
+      ],
+      "next_action": "Execute R11.5 TypeScript scoping/constant remediation, re-validate on primary 5 repos, then request owner approval for P9."
+    },
+    {
+      "id": "R11.5-D1",
+      "phase": "R11.5",
+      "description": "Enforce module/variant scope and explicit ambiguity reporting in TypeScript symbol resolution (resolve_node_ids_scoped, impact.rs, --file CLI scoping, call_path reachability).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/knowledge_graph.rs",
+        "src/impact.rs",
+        "src/main.rs",
+        "tests/r11_5_typescript_resolution_test.rs"
+      ],
+      "root_cause_ref": "R11.5-D1",
+      "acceptance_criteria": "v3 vs v4 and classic vs mini symbol collisions prevented; path::Symbol, variant/module.Symbol, and --file supported; ambiguous bare queries explicit; top-level toJSONSchema over method preserved; call_path preserved.",
+      "tests_required": ["tests/r11_5_typescript_resolution_test.rs", "tests/r10_2_python_alias_resolution_test.rs", "tests/impact_test.rs", "full cargo test suite"],
+      "test_results": "5/5 r11_5_typescript_resolution_test; 6/6 r10_2; 904/904 across 86 suites (1 skipped); scoped Zod CLI checks eliminate zod_08/zod_09/zod_10 cross-variant FPs.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_5_scoped_zod_verification.json",
+        "../engram-eval/reports/r11_5_validation_comparison.md",
+        "../engram-eval/reports/r11_5_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Under frozen unscoped View A benchmark execution, explicit ambiguity lowers inspect_symbol_success_excl_disputed (0.9388) and direct_caller_recall (0.6923) vs frozen 1.0/0.70 targets."
+      ],
+      "next_action": "Await owner decision on branch integration and P9"
+    },
+    {
+      "id": "R11.5-D2",
+      "phase": "R11.5",
+      "description": "Index top-level TypeScript UPPER_SNAKE_CASE non-callable constants and extract lexically scoped TS_CONSTANT_REFERENCE usage edges in expression/argument positions.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/analyzer.rs",
+        "src/ast_deps.rs",
+        "src/knowledge_graph.rs",
+        "src/impact.rs",
+        "tests/r11_5_typescript_resolution_test.rs"
+      ],
+      "root_cause_ref": "R11.5-D2",
+      "acceptance_criteria": "from-json-schema.ts and to-json-schema.ts produce REFERENCES edges to CONSTANT::globalRegistry without unused-import or shadowing false positives.",
+      "tests_required": ["tests/r11_5_typescript_resolution_test.rs", "tests/inspect_symbol_budget_test.rs", "full cargo test suite"],
+      "test_results": "5/5 r11_5_typescript_resolution_test; 13/13 inspect_symbol_budget_test; 904/904 across 86 suites; zod_05 scoped verification returns both from-json-schema.ts and to-json-schema.ts.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_5_scoped_zod_verification.json",
+        "../engram-eval/reports/r11_5_regression_results.json",
+        "../engram-eval/reports/r11_5_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [],
+      "next_action": "Complete"
+    },
+    {
+      "id": "R11.6-01",
+      "phase": "R11.6",
+      "description": "Audit query contract across KG/CLI/MCP/Guard, verify scoped ambiguity/retry workflows with deterministic tests, and execute separate prospective View C evaluation without altering frozen View A metrics.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "tests/r11_6_query_contract_test.rs",
+        "../engram-eval/tools/r11_6_view_c.py",
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.6-A, R11.6-B, R11.6-C, R11.6-D, R11.6-E",
+      "acceptance_criteria": "Full CLI/MCP/KG query contract matrix, deterministic ambiguity/scope tests passing, View C mapping independently grounded from frozen Stage B metadata, View A untouched, 0 holdouts accessed.",
+      "tests_required": [
+        "tests/r11_6_query_contract_test.rs",
+        "../engram-eval/tools/test_r11_4_scorer.py",
+        "full cargo test suite"
+      ],
+      "test_results": "4/4 r11_6_query_contract_test; 9/9 test_r11_4_scorer.py; 908/908 Cargo across 87 suites (1 skipped); View C: 4/4 qualified resolved (inspect=49/49=1.0, dc_recall=0.7077, dc_prec=0.4510, dt_strict_prec=0.4800, 2 impact.rs cross-variant leaks vs 0 in KG); View A unchanged (NOT_MET).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_6_query_contract_matrix.json",
+        "../engram-eval/reports/r11_6_view_c_mapping.json",
+        "../engram-eval/reports/r11_6_view_c_results.json",
+        "../engram-eval/reports/r11_6_implementation_log.md",
+        "../engram-eval/reports/r11_6_integrity_verification.json",
+        "../engram-eval/reports/r11_6_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "MCP tools lack optional `file` schema parameter parity with CLI `--file`, `engram_get_impact` (`guard.rs`) ignores bare symbol collisions, and `impact.rs` legacy BFS (`lines 1054 & 1138`) leaks bare `REFERENCES` across variants into `import_dependent_entities` (`2` leaks in zod_09/zod_10)."
+      ],
+      "next_action": "Decide on MCP/impact.rs scoping closure phase and Stage B qualification/adjudication prior to P9"
+    },
+    {
+      "id": "R11.7-01",
+      "phase": "R11.7",
+      "description": "Eliminate scoped impact BFS cross-variant leaks and file fallback, add optional `file` scoping and collision parity to MCP `engram_inspect_symbol`/`engram_get_impact`, emit structured stdout JSON ambiguity for `engram graph query --json`, and adjudicate View C strict-test delta.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "src/impact.rs",
+        "src/guard.rs",
+        "src/mcp.rs",
+        "src/main.rs",
+        "tests/r11_6_query_contract_test.rs",
+        "tests/r11_7_scoped_impact_mcp_test.rs",
+        "README.md",
+        "docs/MCP_INTEGRATION.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.7-A, R11.7-B, R11.7-C, R11.7-D, R11.7-E",
+      "acceptance_criteria": "0 cross-variant leaks across LCASE-1..6 & View C, explicit missing-symbol error instead of file fallback, optional `file` param + bare ambiguity parity in MCP tools, structured stdout JSON ambiguity in CLI graph query, full Cargo & isolated Python scorer tests passing, 0 holdouts accessed.",
+      "tests_required": [
+        "tests/r11_7_scoped_impact_mcp_test.rs",
+        "tests/r11_6_query_contract_test.rs",
+        "full cargo test suite",
+        "../engram-eval/tools/r11_7_validate.py"
+      ],
+      "test_results": "912/912 Cargo across 88 test targets (87 suites + Doc-tests, 1 skipped); 9/9 isolated Python scorer tests (reports/ untouched); 7/7 real-repo Zod & Clap LCASE/MCP parity gates passed; View C 0 cross-variant leaks (vs 2 in R11.6), inspect=49/49=1.0, dc_recall=0.7077, dt_strict_prec=0.4800 (Stage B GT omission/misclassification confirmed); View A unchanged (NOT_MET).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_7_impact_leakage_cases.json",
+        "../engram-eval/reports/r11_7_mcp_contract_matrix.json",
+        "../engram-eval/reports/r11_7_view_c_adjudication.json",
+        "../engram-eval/reports/r11_7_validation_results.json",
+        "../engram-eval/reports/r11_7_implementation_log.md",
+        "../engram-eval/reports/r11_7_integrity_verification.json",
+        "../engram-eval/reports/r11_7_final_report.md"
+      ],
+      "related_commit": "3fbc9cadbc3ad787b51b2547d8c5eb7fb50eada2",
+      "blockers": [],
+      "next_action": "Await owner decision on branch integration, Stage B GT sensitivity protocol, and separate P9 authorization."
+    },
+    {
+      "id": "R11.8-01",
+      "phase": "R11.8",
+      "description": "Audit baseline integrity and R11.7 implementation, bit-exact reproduce View A/B1/B2/C metrics, formalize non-mixing four-view evaluation protocol, author offline P9 execution specification, and review release readiness without touching holdout sources.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "README.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.8 Protocol Finalization & Release Readiness Review",
+      "acceptance_criteria": "0 protected hash mismatches since R11.7, focused R11.7 code review completed with explicit caveats, 0-diff View A/B1/B2/C metric reproduction with conservative View B2 bounds restored, complete offline P9 spec with CP-1..CP-3 owner gates, 5/5 holdouts untouched, checks green with 0 Rust changes.",
+      "tests_required": [
+        "../engram-eval/tools/r11_8_reproduce_metrics.py",
+        "cargo fmt --check",
+        "cargo clippy --no-deps --locked --all-targets",
+        "JSON/Python/tracker consistency verification"
+      ],
+      "test_results": "0 reproduction mismatches; View A 7/12 (NOT_MET), View B1 45/82=0.5488 callers, View B2 VA conservative 56/82=0.6829 callers / 55/67=0.8209 strict tests (10/12), View C 10/12 frozen scorer / 12/12 under View B2 conservative bounds (58/84=0.6905 callers / 63/75=0.8400 tests), 0 holdouts touched, 0 Rust code changes since R11.7 (912/912 Cargo, 1 skipped).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_8_baseline_integrity.json",
+        "../engram-eval/reports/r11_8_metric_reproduction.json",
+        "../engram-eval/reports/r11_8_evaluation_protocol.md",
+        "../engram-eval/reports/r11_8_evaluation_protocol.json",
+        "../engram-eval/reports/r11_8_p9_execution_spec.md",
+        "../engram-eval/reports/r11_8_p9_execution_spec.json",
+        "../engram-eval/reports/r11_8_implementation_log.md",
+        "../engram-eval/reports/r11_8_final_report.md"
+      ],
+      "related_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
+      "blockers": [],
+      "next_action": "Reviewed independently under R11.9-01."
+    },
+    {
+      "id": "R11.9-01",
+      "phase": "R11.9",
+      "description": "Independent audit of R11.8 four-view protocol, cumulative main..HEAD branch diff (13 commits, 16 files), clean-room 36-check metric verification, 17-point P9 protocol review, and CP-2 holdout decision package.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "root_cause_ref": "R11.9 Audit & Governance Gate",
+      "acceptance_criteria": "Clean cumulative main..HEAD audit, 0 clean-room metric discrepancies, documented P9-G1..P9-G8 protocol addenda, CP-2 decision package separating metadata/GT prep from CP-3 execution, 5/5 holdouts untouched, 0 src/tests edits.",
+      "tests_required": [
+        "../engram-eval/tools/r11_9_independent_audit.py",
+        "JSON schema & cross-document consistency check",
+        "Post-edit holdout & protected artifact integrity check"
+      ],
+      "test_results": "36/36 clean-room metric checks passed (0 diffs; TokenGate View B1 14/14=1.0 P / 14/16=0.875 R); CP-1 recommendation = CP1_READY_WITH_DOCUMENTED_CONDITIONS; 8 P9 addenda P9-G1..P9-G8 documented; overall verdict R11_9_READY_FOR_CP2_WITH_INTEGRATION_CONDITIONS; 5/5 holdouts untouched; 0 Rust source/test changes.",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_9_baseline_integrity.json",
+        "../engram-eval/reports/r11_9_baseline_integrity.md",
+        "../engram-eval/reports/r11_9_cumulative_integration_audit.json",
+        "../engram-eval/reports/r11_9_cumulative_integration_audit.md",
+        "../engram-eval/reports/r11_9_four_view_protocol_audit.json",
+        "../engram-eval/reports/r11_9_four_view_protocol_audit.md",
+        "../engram-eval/reports/r11_9_metric_audit.json",
+        "../engram-eval/reports/r11_9_metric_audit.md",
+        "../engram-eval/reports/r11_9_p9_protocol_audit.json",
+        "../engram-eval/reports/r11_9_p9_protocol_audit.md",
+        "../engram-eval/reports/r11_9_cp2_decision_package.json",
+        "../engram-eval/reports/r11_9_cp2_decision_package.md",
+        "../engram-eval/reports/r11_9_implementation_log.md",
+        "../engram-eval/reports/r11_9_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [],
+      "next_action": "Await separate explicit owner decisions for CP-1 merge timing, CP-2 holdout GT prep, and post-CP-2 CP-3 execution."
+    },
+    {
+      "id": "R12.0-01",
+      "phase": "R12.0",
+      "description": "Execute CP-2 authorized read-only holdout task preparation, native-AST ground truth, deterministic View C scope mapping, P9-G1..P9-G8 protocol freeze, and independent verification.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.0 CP-2 Authorization & R11.9 P9-G1..P9-G8 Addenda",
+      "acceptance_criteria": "50 holdout tasks (10/repo), native-AST verified GT with CONFIRMED/AMBIGUOUS/NOT_PRESENT/UNVERIFIABLE classifications, pre-frozen View C mapping (0 Engram calls), locked P9-G1..P9-G8 addenda + isolated p9_corrected_score.py, SHA-256 artifact manifest, 12/12 verifier pass, 5/5 holdouts clean & unexecuted, CP-3 BLOCKED_PENDING_OWNER_APPROVAL.",
+      "tests_required": [
+        "../engram-eval/tools/r12_0_build_holdout_gt.py",
+        "../engram-eval/tools/p9_corrected_score.py --self-test",
+        "../engram-eval/tools/r12_0_verify_cp2.py"
+      ],
+      "test_results": "50/50 tasks built; 205 structured relationships (180 CONFIRMED, 18 NOT_PRESENT, 6 AMBIGUOUS, 1 UNVERIFIABLE); 378 pinned source evidence entries; View C: 37 unchanged / 13 qualified / 0 unresolved; p9_corrected_score.py --self-test PASSED; r12_0_verify_cp2.py PASSED 12/12 checks; 5/5 holdout repos unchanged (0 .engram/, dirty=0); 0 Engram runs.",
+      "evidence_paths": [
+        "../engram-eval/reports/r12_0_pre_inspection_baseline.json",
+        "../engram-eval/reports/p9_holdout_tasks.json",
+        "../engram-eval/reports/p9_ground_truth.json",
+        "../engram-eval/reports/p9_view_c_mapping.json",
+        "../engram-eval/reports/p9_evidence_index.json",
+        "../engram-eval/reports/p9_adjudication_log.md",
+        "../engram-eval/reports/p9_protocol_addenda.md",
+        "../engram-eval/reports/p9_artifact_manifest.json",
+        "../engram-eval/reports/r12_0_cp2_verification.json",
+        "../engram-eval/reports/r12_0_implementation_log.md",
+        "../engram-eval/reports/r12_0_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [],
+      "next_action": "Await explicit owner decision on CP-1 merge timing and separate CP-3 single-shot holdout execution approval."
+    },
+    {
+      "id": "R12.1-01",
+      "phase": "R12.1",
+      "description": "Implement fail-closed single-shot P9 runner (tools/p9_execute.py v1.0.0), isolated synthetic validation suite (16/16), and independent CP-3 readiness self-test (10/10).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.1 P9 Runner Engineering",
+      "acceptance_criteria": "16/16 synthetic tests covering P9-G1..P9-G8, 10/10 selftest checks, --mode execute disabled (AuthorizationError), zero holdout/Engram executions.",
+      "tests_required": [
+        "../engram-eval/tools/p9_runner_synthetic_tests.py",
+        "../engram-eval/tools/p9_runner_selftest.py"
+      ],
+      "test_results": "16/16 synthetic tests PASSED; 10/10 selftest checks PASSED; runner SHA-256 9de9ef8e332011311589fa7f8f47ab0c88c9be822bd34da23745b67a8f52c2ec.",
+      "evidence_paths": [
+        "../engram-eval/tools/p9_execute.py",
+        "../engram-eval/reports/r12_1_runner_design.md",
+        "../engram-eval/reports/r12_1_runner_validation.json",
+        "../engram-eval/reports/r12_1_integrity_report.json",
+        "../engram-eval/reports/r12_1_cp3_readiness.md",
+        "../engram-eval/reports/r12_1_implementation_log.md",
+        "../engram-eval/reports/r12_1_final_report.md"
+      ],
+      "related_commit": null,
+      "blockers": [],
+      "next_action": "Audited in R12.2-01."
+    },
+    {
+      "id": "R12.2-01",
+      "phase": "R12.2",
+      "description": "Independent live P9 execution readiness audit, P9-G1..P9-G8 traceability matrix, candidate CLI --help/--version inspection, CP-1 analysis, and draft CP-3 authorization record (no P9 execution).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.2 Live Readiness Audit",
+      "acceptance_criteria": "Verify baseline/hashes, produce G1-G8 traceability and adversarial negative tests, record NOT_EXECUTED CLI templates, analyze CP-1, draft CP-3 auth, keep CP-3 blocked and frozen artifacts unchanged.",
+      "tests_required": [
+        "../engram-eval/tools/r12_2_audit_checks.py"
+      ],
+      "test_results": "19/19 manifest entries intact; redirected CP-2 12/12, R12.1 synthetic 16/16, R12.1 selftest 10/10; R12.2 integrity 9/10 (disclosed non-manifest r12_0_cp2_verification.json timestamp refresh via selftest subprocess); 6 blockers B1-B6 documented; verdict R12_2_READY_WITH_DOCUMENTED_BLOCKERS.",
+      "evidence_paths": [
+        "../engram-eval/tools/r12_2_audit_checks.py",
+        "../engram-eval/reports/r12_2_final_report.md",
+        "../engram-eval/reports/r12_2_runner_audit.md",
+        "../engram-eval/reports/r12_2_g1_g8_traceability.json",
+        "../engram-eval/reports/r12_2_live_execution_readiness.json",
+        "../engram-eval/reports/r12_2_cp3_authorization_draft.md",
+        "../engram-eval/reports/r12_2_cp1_decision.md",
+        "../engram-eval/reports/r12_2_integrity_report.json"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "B1: Live dispatch and disposable-workspace lifecycle not wired",
+        "B2: Authorization gate lacks hash-bound non-replayable single-shot record",
+        "B3: Windows terminate_process_tree() not wired for MCP/CLI timeouts",
+        "B4: verify_manifest_and_assets() relative_path escape & score_view_outputs() duplicate/missing/seed guards",
+        "B5: r11_8_p9_execution_spec.json impact_depth=1 vs default graph impact --depth=2",
+        "B6: Candidate binary --version embeds commit a110ca26 with dirty=true"
+      ],
+      "next_action": "Owner decides CP-1 Option A vs B, impact --depth, optional sidecar probes, and authorizes pre-CP-3 hardening pass for B1-B4 before signed CP-3 authorization."
+    },
+    {
+      "id": "R12.3-01",
+      "phase": "R12.3",
+      "description": "Remediate R12.2 blockers B1-B6 in isolated evaluation tooling (workspace lifecycle, canonical hash-bound auth & replay store, Windows Job Object tree-kill, manifest containment, scorer completeness & bootstrap runtime assertions, explicit --depth 2 config v2, side-effect-free verification).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.2 B1-B6",
+      "acceptance_criteria": "All B1-B6 addressed; 43/43 R12.3 + 16/16 R12.1 (x2 identical) + 10/10 side-effect-free selftest + 9/9 integrity; 0 drift on frozen CP-2 and historical R12.0-R12.2 reports; live holdout dispatch stays disabled.",
+      "tests_required": [
+        "../engram-eval/tools/r12_3_full_validation.py"
+      ],
+      "test_results": "py_compile=0, ruff=0, R12.3 43/43 (x2), R12.1 synthetic 16/16 (x2 deterministic), selftest 10/10 side-effect-free, integrity 9/9 (0 protected drift); 3 real bugs caught and fixed (.git/ lstrip, grandchild pipe hang, exited Popen handle check); verdict R12_3_REMEDIATION_COMPLETE_READY_FOR_INDEPENDENT_AUDIT.",
+      "evidence_paths": [
+        "../engram-eval/tools/p9_workspace.py",
+        "../engram-eval/tools/p9_authorization.py",
+        "../engram-eval/tools/p9_config_v2.json",
+        "../engram-eval/tools/p9_execute.py",
+        "../engram-eval/tools/r12_3_full_validation.py",
+        "../engram-eval/reports/r12_3_final_report.md",
+        "../engram-eval/reports/r12_3_implementation_log.md",
+        "../engram-eval/reports/r12_3_b1_b6_remediation.json",
+        "../engram-eval/reports/r12_3_g1_g8_validation.json",
+        "../engram-eval/reports/r12_3_authorization_tests.json",
+        "../engram-eval/reports/r12_3_process_lifecycle_tests.json",
+        "../engram-eval/reports/r12_3_workspace_integrity.json",
+        "../engram-eval/reports/r12_3_protocol_decisions.md",
+        "../engram-eval/reports/r12_3_integrity_report.json",
+        "../engram-eval/reports/r12_3_cp3_readiness.md"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "OWNER_PUBLIC_KEY_PREREQUISITE_NO_EMBEDDED_SECRET (B2 signature verification key)",
+        "Pending independent R12.4 audit and explicit owner CP-1/B5/B6/CP-3 authorization"
+      ],
+      "next_action": "Execute independent R12.4 audit, then request owner CP-1/B5/B6/B2 decisions and signed single-shot CP-3 authorization."
+    },
+    {
+      "id": "R12.4-01",
+      "phase": "R12.4",
+      "description": "Independent red-team audit of R12.3 infrastructure, fixing 6 real defects (A1-A6), verifying 42 fresh adversarial synthetic tests twice, clean-room bootstrap oracle, and 0 protected drift.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.4 Independent Security Audit",
+      "acceptance_criteria": "Fix discovered tooling defects safely, pass all new adversarial tests twice, verify clean-room bootstrap oracle and G1-G8, preserve all frozen CP-2 & historical R12.0-R12.3 files, keep CP-3 blocked.",
+      "tests_required": [
+        "../engram-eval/tools/r12_4_independent_audit.py"
+      ],
+      "test_results": "py_compile=0, ruff=0, R12.4 42/42 (x2 identical), R12.1 synthetic 16/16 + selftest 10/10 side-effect-free, integrity 10/10 (0 protected drift across 18 files); clean-room bootstrap matched exactly; 0/50 dotted holdout tasks (zero G8 short_sym impact); verdict R12_4_READY_WITH_DOCUMENTED_OWNER_PREREQUISITES.",
+      "evidence_paths": [
+        "../engram-eval/tools/p9_authorization.py",
+        "../engram-eval/tools/p9_workspace.py",
+        "../engram-eval/tools/p9_execute.py",
+        "../engram-eval/tools/r12_4_independent_audit.py",
+        "../engram-eval/reports/r12_4_final_report.md",
+        "../engram-eval/reports/r12_4_independent_audit.md",
+        "../engram-eval/reports/r12_4_authorization_security.json",
+        "../engram-eval/reports/r12_4_windows_process_audit.json",
+        "../engram-eval/reports/r12_4_workspace_security.json",
+        "../engram-eval/reports/r12_4_scorer_protocol_audit.json",
+        "../engram-eval/reports/r12_4_synthetic_e2e_results.json",
+        "../engram-eval/reports/r12_4_g1_g8_independent_validation.json",
+        "../engram-eval/reports/r12_4_side_effect_integrity.json",
+        "../engram-eval/reports/r12_4_cp3_authorization_draft.md",
+        "../engram-eval/reports/r12_4_owner_decisions.md",
+        "../engram-eval/reports/r12_4_integrity_report.json"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Owner asymmetric signing key / offline verification mechanism (B2)",
+        "Explicit owner decisions for CP-1, impact_depth=2, core MCP surface, and signed single-shot CP-3 authorization"
+      ],
+      "next_action": "Present R12.4 verdict, owner decision record, and CP-3 draft authorization for explicit owner review."
+    },
+    {
+      "id": "R12.5-01",
+      "phase": "R12.5",
+      "description": "Final regression closure: nondict/invalid lifecycle input guards, auth schema v1.1.0 (21 fields, 11 hashes, 8 execution_config keys), zero-dependency OpenSSH Ed25519 verifier, offline signing guide, owner handoff package, and historical script separation.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.5 Final Closure & CP-3 Readiness",
+      "acceptance_criteria": "All nondict/invalid inputs fail closed pre-workspace; real ephemeral OpenSSH Ed25519 adversarial suite passes twice; R12.1 synthetic & selftest pass side-effect-free; preflight reports PREFLIGHT_OK_CP3_STILL_BLOCKED; 24/24 protected files untouched; CP-3 remains blocked; zero owner key generated.",
+      "tests_required": [
+        "../engram-eval/tools/r12_5_final_validation.py"
+      ],
+      "test_results": "py_compile=0, ruff=0, nondict 4/4 (x2), adversarial real ephemeral OpenSSH Ed25519 12/12 (x2, passed_twice=true), R12.1 synthetic 16/16 + selftest 10/10 side-effect-free, preflight PREFLIGHT_OK_CP3_STILL_BLOCKED (v2.2.0 / auth v1.1.0), integrity 10/10 (0 drift across 24 files); initial transient task-97041 WP3 failure disclosed; verdict R12_5_READY_FOR_OWNER_CP3_DECISION.",
+      "evidence_paths": [
+        "../engram-eval/tools/p9_workspace.py",
+        "../engram-eval/tools/p9_authorization.py",
+        "../engram-eval/tools/p9_execute.py",
+        "../engram-eval/tools/r12_5_final_validation.py",
+        "../engram-eval/reports/r12_5_final_report.md",
+        "../engram-eval/reports/r12_5_owner_handoff.md",
+        "../engram-eval/reports/r12_5_offline_signing_guide.md",
+        "../engram-eval/reports/r12_5_baseline_integrity.json",
+        "../engram-eval/reports/r12_5_nondict_validation.json",
+        "../engram-eval/reports/r12_5_historical_regression.json",
+        "../engram-eval/reports/r12_5_authorization_consistency.json",
+        "../engram-eval/reports/r12_5_execution_config_audit.json",
+        "../engram-eval/reports/r12_5_adversarial_results.json",
+        "../engram-eval/reports/r12_5_preflight_results.json",
+        "../engram-eval/reports/r12_5_integrity_report.json"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Owner offline Ed25519 public key / allowed_signers & signed v1.1.0 authorization (B2)",
+        "Explicit owner decisions for CP-1, impact_depth=2, core MCP surface, and separate CP-3 single-shot authorization"
+      ],
+      "next_action": "Present R12.5 verdict, offline signing guide, and unsigned v1.1.0 owner handoff package for explicit owner decision."
+    },
+    {
+      "id": "R12.6-01",
+      "phase": "R12.6",
+      "description": "Final owner handoff, direct-bypass & replay audit (3 hardening fixes), 21/11/8 live binding audit, PREPARED_NOT_EXECUTED 5-repo/50-task plan, and side-effect-free validation.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "affected_files": [],
+      "root_cause_ref": "R12.6 Final Handoff & Bypass Audit",
+      "acceptance_criteria": "39/39 R12.5 baseline intact pre-edit; bypass routes closed and tested twice; 21/11/8 bindings match runtime; execution plan PREPARED_NOT_EXECUTED; 36/36 immutables untouched; live dispatch disabled.",
+      "tests_required": [
+        "../engram-eval/tools/r12_6_readiness_audit.py"
+      ],
+      "test_results": "py_compile=0, ruff=0, R12.6 bypass/no-dispatch 8/8 (x2 identical), R12.1 synthetic 16/16 + selftest 10/10 side-effect-free, preflight deterministic PREFLIGHT_OK_CP3_STILL_BLOCKED, integrity 10/10 (36/36 immutables unchanged); signature OWNER_SIGNATURE_NOT_PROVIDED; verdict R12_6_READY_WITHOUT_OWNER_SIGNATURE.",
+      "evidence_paths": [
+        "../engram-eval/tools/p9_workspace.py",
+        "../engram-eval/tools/p9_authorization.py",
+        "../engram-eval/tools/p9_execute.py",
+        "../engram-eval/tools/r12_6_readiness_audit.py",
+        "../engram-eval/reports/r12_6_final_report.md",
+        "../engram-eval/reports/r12_6_owner_decisions.md",
+        "../engram-eval/reports/r12_6_cp3_handoff.md",
+        "../engram-eval/reports/r12_6_baseline_integrity.json",
+        "../engram-eval/reports/r12_6_signature_verification.json",
+        "../engram-eval/reports/r12_6_authorization_binding.json",
+        "../engram-eval/reports/r12_6_replay_safety.json",
+        "../engram-eval/reports/r12_6_execution_plan.json",
+        "../engram-eval/reports/r12_6_preflight_results.json",
+        "../engram-eval/reports/r12_6_synthetic_no_dispatch_results.json",
+        "../engram-eval/reports/r12_6_integrity_report.json"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "OWNER_SIGNATURE_NOT_PROVIDED (allowed_signers + signed_cp3_auth.json under engram-eval/handoff/)",
+        "PENDING_EXPLICIT_OWNER_CONFIRMATION for CP-1, B5, B6, and separate CP-3 single-shot execution approval"
+      ],
+      "next_action": "Owner confirms CP-1/B5/B6, signs v1.1.0 JSON offline with Ed25519 key, supplies public allowed_signers + signed_cp3_auth.json, requests readonly verification, then separately approves CP-3."
+    },
+    {
       "id": "P9-01",
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
       "priority": "P9",
       "status": "BLOCKED",
       "affected_files": [],
-      "root_cause_ref": "Programme Section 12",
-      "acceptance_criteria": "Separate explicit owner authorization granted; single-shot execution only after P6-P8 gates pass.",
+      "root_cause_ref": "Programme Section 12, R11.8 P9 Spec & R12.0 CP-2 Freeze",
+      "acceptance_criteria": "CP-2 complete & verified (DONE); requires separate explicit post-CP-2 CP-3 owner execution authorization.",
       "tests_required": [],
-      "test_results": "Holdouts untouched (0 accesses, 0 executions).",
-      "evidence_paths": ["../engram-eval/reports/r11_0_b_holdout_protocol.md"],
+      "test_results": "Not executed, not authorized (CP-3 = BLOCKED_PENDING_OWNER_APPROVAL; 5/5 holdouts untouched, 0 .engram dirs, 0 P9 workspaces).",
+      "evidence_paths": [
+        "../engram-eval/reports/r11_0_b_holdout_protocol.md",
+        "../engram-eval/reports/r11_8_p9_execution_spec.md",
+        "../engram-eval/reports/p9_protocol_addenda.md",
+        "../engram-eval/reports/p9_artifact_manifest.json"
+      ],
       "related_commit": null,
-      "blockers": ["Awaiting separate owner authorization; strictly prohibited in current programme."],
-      "next_action": "Recommend decision after P8 completion"
+      "blockers": [
+        "BLOCKED_PENDING_OWNER_APPROVAL (CP-3 single-shot P9 execution requires separate explicit owner authorization)"
+      ],
+      "next_action": "Present R12.0 CP-2 frozen package, verifier evidence, and explicit CP-3 owner decision prompt."
     }
   ]
 }

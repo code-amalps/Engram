@@ -1,0 +1,165 @@
+{
+  "programme": "Engram Final Completion Programme",
+  "programme_status": "R14_INTEGRATION_IN_PROGRESS",
+  "last_updated": "2026-12-22",
+  "spend_usd": 0.0,
+  "main_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
+  "active_branch": "r11-8-p9-protocol-review",
+  "active_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
+  "frozen_p9_candidate_binary": {
+    "sha256": "c3cfd92082b94c20954ea936aac40af1a7c087061f513d380429bb4c08ddf7a7",
+    "version": "1.5.5",
+    "embedded_commit": "a110ca2675d4a1a1527588e547b1365bfd3311e5",
+    "dirty": true,
+    "mtime_utc": "2026-12-17T13:01:18Z",
+    "eligible_as_v1_6_release_artifact": false
+  },
+  "owner_confirmed_decisions": {
+    "cp1": "OPTION_A_ACCEPT_FROZEN_DIRTY_CANDIDATE",
+    "b5_impact_depth": 2,
+    "b6_mcp_tool_surface": "core",
+    "include_optional_get_impact_sidecar": false,
+    "signing_algorithm": "ED25519",
+    "p9_cohort_repos": 5,
+    "p9_cohort_tasks": 50,
+    "views_share_same_cohort": true,
+    "conditional_release_instruction": "Release v1.6.0 from clean integrated main commit only if all mandatory gates pass",
+    "cp3_signature_supplied": true,
+    "cp3_signature_status": "SIGNATURE_VERIFIED_NOT_CONSUMED",
+    "cp3_signature_key_id": "ed25519-e40f729db30d589d",
+    "cp3_openssh_fingerprint": "SHA256:hBetAp8tE6iQPTunipvfEJqS90G0vIBd0DmktQr6qeg",
+    "cp3_verification_report": "../engram-eval/reports/r12_7_signature_verification.json",
+    "cp3_verification_report_sha256": "8d3d6b0229c56f0adb2c366e63b56a75c290e532c310fe91e258bc03f768d1ba"
+  },
+  "unsigned_cp3_handoff": {
+    "directory": "C:\\Users\\Amal P S\\OneDrive\\Projects\\engram-eval\\handoff",
+    "proposed_run_id": "p9-cp3-20261222-001",
+    "issued_at_utc": "2026-12-22T10:00:00Z",
+    "expires_at_utc": "2026-12-24T10:00:00Z",
+    "unsigned_json_sha256": "54639d4ddfdb85ca30a6c080ee03d50a36320a75f0236a514ba85dd76cfe13ff",
+    "payload_to_sign_bin_bytes": 1503,
+    "payload_to_sign_sha256": "4ff6f3b8581d328954f14109cf2e21daeabd4a987cdbec1f8b09ce3d10b5d3c4",
+    "required_owner_files": ["allowed_signers", "signed_cp3_auth.json"]
+  },
+  "fresh_test_evidence_task_97207": {
+    "commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
+    "cargo_fmt_exit": 0,
+    "cargo_clippy_exit": 0,
+    "cargo_clippy_warning_lines": 498,
+    "cargo_test_exit": 0,
+    "targets": 88,
+    "suites_excl_doctests": 87,
+    "passed": 912,
+    "failed": 0,
+    "ignored": 0,
+    "filtered": 1,
+    "filtered_test": "test_rigorous_30_run_live_stdio_benchmark"
+  },
+  "workstreams": [
+    {
+      "phase": "R11.3-R11.9",
+      "objective": "Precision closure, TS resolution, scoped impact isolation, MCP parity, Four-View & P9 protocol",
+      "status": "Passed",
+      "stages": {"implemented": true, "tested": true, "independently_verified": true, "accepted": true, "released": false},
+      "blocks_release": false,
+      "dependencies": [],
+      "git_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
+      "artifact_hashes": {},
+      "known_risks": ["Unmerged into main until R14 completes post-P9"],
+      "remaining_work": "Merge into main during R14 after P9"
+    },
+    {
+      "phase": "R12.0-R12.6",
+      "objective": "CP-2 freeze (19/19), hardened P9 runner v2.2.0, auth schema v1.1.0, bypass audit, PREPARED_NOT_EXECUTED plan",
+      "status": "Passed",
+      "stages": {"implemented": true, "tested": true, "independently_verified": true, "accepted": true, "released": false},
+      "blocks_release": false,
+      "dependencies": ["R11.3-R11.9"],
+      "git_commit": null,
+      "artifact_hashes": {
+        "cp2_manifest": "8717853ac8488144d788558d09248ba13c6fdb7c052c10bee815af97b08cde6d",
+        "p9_execute_py": "5afa76b20ef7b5d03da86ef396cfb2a65c539506fad0289d819140282f74c7e3",
+        "p9_authorization_py": "058b9a4135ac9586604f3fa8fbf0c21e5dca4280d40d7bb1256affd0661a7f20",
+        "p9_workspace_py": "503df04704a2f73d8ec75818c6f951c829cfaac4fa376b0bf391bc7946c5dcdf",
+        "p9_config_v2_json": "d09818fc04108e85eb44b5355382db46f684bd6a1008777df39f6d08b0c2a845"
+      },
+      "known_risks": [],
+      "remaining_work": "None"
+    },
+    {
+      "phase": "R12.7",
+      "objective": "Strictly non-consuming verification of owner Ed25519 CP-3 signature",
+      "status": "Passed",
+      "stages": {"implemented": true, "tested": true, "independently_verified": true, "accepted": true, "released": false},
+      "blocks_release": false,
+      "dependencies": ["R12.0-R12.6"],
+      "git_commit": null,
+      "artifact_hashes": {
+        "r12_7_signature_verification_json": "8d3d6b0229c56f0adb2c366e63b56a75c290e532c310fe91e258bc03f768d1ba",
+        "payload_to_sign_bin": "4ff6f3b8581d328954f14109cf2e21daeabd4a987cdbec1f8b09ce3d10b5d3c4"
+      },
+      "known_risks": [],
+      "remaining_work": "None"
+    },
+    {
+      "phase": "R13",
+      "objective": "One-shot frozen P9 holdout execution (5 repos, 50 tasks, VIEW_A + VIEW_C)",
+      "status": "Passed",
+      "stages": {"implemented": true, "tested": true, "independently_verified": true, "accepted": true, "released": false},
+      "blocks_release": false,
+      "dependencies": ["R12.7"],
+      "git_commit": null,
+      "artifact_hashes": {},
+      "known_risks": ["indirect_tests recall 3/25 (0.12) and tokio-rs/bytes direct test recall 2/9 documented as conservative known limits"],
+      "remaining_work": "None (executed once; immutable outputs preserved under engram-eval/reports/r13_p9_outputs/)"
+    },
+    {
+      "phase": "R13-Rem",
+      "objective": "Remediate genuine defect req_07 (Python UPPER_SNAKE_CASE helper-call constants) and engram mcp --help 4-vs-5 tool text",
+      "status": "Passed",
+      "stages": {"implemented": true, "tested": true, "independently_verified": true, "accepted": true, "released": false},
+      "blocks_release": false,
+      "dependencies": ["R13"],
+      "git_commit": null,
+      "artifact_hashes": {},
+      "known_risks": [],
+      "remaining_work": "None"
+    },
+    {
+      "phase": "R14",
+      "objective": "Integrate approved R11.3-R13 work cleanly into main (preserving user dirty files)",
+      "status": "Blocked",
+      "stages": {"implemented": false, "tested": true, "independently_verified": false, "accepted": false, "released": false},
+      "blocks_release": true,
+      "dependencies": ["R13", "R13-Rem"],
+      "git_commit": null,
+      "artifact_hashes": {},
+      "known_risks": ["Preserve docs/TESTING_AND_VALIDATION.md, phase_8_1_1_2_raw_results.json, package_manifest.json, 11 .engram dirs"],
+      "remaining_work": "Merge into main post-P9/remediation and run full suite on main"
+    },
+    {
+      "phase": "R15",
+      "objective": "Product-wide acceptance audit across 42 modules, 7 languages, MCP, contracts, recovery, performance",
+      "status": "In progress",
+      "stages": {"implemented": true, "tested": true, "independently_verified": false, "accepted": false, "released": false},
+      "blocks_release": true,
+      "dependencies": ["R14"],
+      "git_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
+      "artifact_hashes": {},
+      "known_risks": ["Provider token/turn/tool-call reduction metrics are UNVERIFIED_AT_ZERO_SPEND without paid API telemetry"],
+      "remaining_work": "Complete clean-release validation overhead & fault-injection recovery checks post-P9"
+    },
+    {
+      "phase": "R16",
+      "objective": "Clean v1.6.0 release build, CycloneDX SBOM, doc/license sync, tag, and GitHub Release via release.yml",
+      "status": "In progress",
+      "stages": {"implemented": true, "tested": false, "independently_verified": false, "accepted": false, "released": false},
+      "blocks_release": true,
+      "dependencies": ["R13", "R13-Rem", "R14", "R15"],
+      "git_commit": null,
+      "artifact_hashes": {},
+      "known_risks": ["Do not ship dirty P9 binary c3cfd920... as v1.6.0; refresh stale docs (SECURITY_AND_LIMITATIONS.md, CHANGELOG.md, README.md, TESTING_AND_VALIDATION.md)"],
+      "remaining_work": "Sync docs/version to 1.6.0, generate SBOM from Cargo.lock, clean build/tag/push/publish after R13-R15 pass"
+    }
+  ]
+}

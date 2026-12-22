@@ -10,6 +10,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.6.0] - 2026-12-22
+
+### Engram v1.6.0 Stable Release
+
+#### Added
+- **Module-Scoped Symbol Resolution & Explicit Ambiguity (R11.5–R11.7):** `path::Symbol`, `variant/module.Symbol`, and `--file <path>` support across CLI (`engram graph query`/`impact`) and MCP (`engram_inspect_symbol`, `engram_get_impact`), structured stdout JSON ambiguity on `engram graph query --json`, and blocking `path::MissingSymbol` file-node fallbacks.
+- **Cross-Language Extraction & Ownership Improvements (R11.3–R11.5):** Rust `std::`/`core::`/`alloc::` stdlib isolation, `utils.rs` helper role classification, `benches/` exclusion, Go exported callback argument refs, and TypeScript `UPPER_SNAKE_CASE`/exported constant reference indexing (`globalRegistry`).
+- **Python Helper-Call Module Constants (R13-Rem):** Indexes `UPPER_SNAKE_CASE` module-level constants initialized via simple zero-arg/const-arg helper calls (e.g. `DEFAULT_TIMEOUT = get_default_timeout()`, `DEFAULT_CONFIG_PATH = paths.where()`) while continuing to exclude class aliases (`ALIAS_TARGET = HelperClass`), lowercase variables (`logger = build_logger()`), and dynamic-argument calls.
+
+#### Changed
+- **Scoped Impact Isolation (`src/impact.rs`):** Span- and import/barrel-isolated BFS eliminates cross-variant/module `REFERENCES` leaks (`2 -> 0` on multi-variant Zod View C).
+- **MCP Help Text (`src/main.rs`):** Corrected `engram mcp --help` from `"16 specialist tools ... 4-tool surface"` to `"all 17 tools ... 5-tool surface"` matching `src/mcp.rs`.
+- **Upgrade Note:** Pre-existing `.engram/` caches created under earlier versions should run `engram analyze --force` (or `engram graph reindex`) after upgrading. No SQLite schema breaking changes were introduced.
+
+#### Verification Summary (Offline, `$0.00`)
+- **R13 Sealed Holdout Evaluation (P9, `5` repos / `50` tasks, `VIEW_A` + `VIEW_C`, frozen R11.7 candidate `c3cfd920...`):** Any-Hit R@5 **`1.00`**, R@1 **`0.96`**, MRR **`0.98`** (`95%` CI `[0.96, 1.00]`), `0` false externals, `0` payload truncations, View B1 direct-test strict precision **`1.0000`** (`47/47` VA, `52/52` VC; recall `0.7581` VA / `0.8387` VC), View B1 direct-caller P/R **`0.8636`/`0.8143`** VA and **`0.8493`/`0.8857`** VC (`CALLS`-only P `0.9057` VA / `0.9074` VC). Known conservative limits: `indirect_tests` recall `3/25` (`0.12`), `tokio-rs/bytes` Rust direct-test recall `2/9`.
+- **Automated Tests:** `914 passed; 0 failed; 0 ignored; 1 filtered out` (`test_rigorous_30_run_live_stdio_benchmark` skipped to preserve user-modified raw results).
+- **Live Provider Telemetry Disclosure:** Provider-billed LLM token reduction, agent turn count, and tool-call reduction remain **unverified** without a completed live provider benchmark (`$0.00` budget).
+
+---
+
 ## [1.5.5] - 2026-11-27
 
 ### Engram Stable Release

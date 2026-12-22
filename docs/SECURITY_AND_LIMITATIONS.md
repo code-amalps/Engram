@@ -41,12 +41,11 @@ To prevent directory traversal loops and path-escape attacks:
 
 ## 3. Known Limitations
 
-Documented limitations for the `v1.5.5-rc2` release:
+Documented limitations for the `v1.6.0` release:
 
-### 1. 403 Compiler Warnings in Release Build
-- The release build emits **403 compiler warnings** during `cargo build --release`.
-- **Cause:** Harmless unused struct fields, dead code warnings, and missing documentation comments across generated or auxiliary Tree-sitter grammar modules.
-- **Impact:** Non-blocking. All 800+ test functions pass, and zero warnings cause runtime errors.
+### 1. Pre-Existing Compiler & Clippy Warnings
+- `cargo clippy --no-deps --locked --all-targets` exits `0` with zero errors (`498` warning lines / `1,692` summed across targets in legacy parsers and `build.rs`).
+- **Impact:** Non-blocking. All `914` executed tests pass (`1` live stdio benchmark filtered to preserve user raw results).
 
 ### 2. 82 Non-Code Repository Files Not Indexed
 - The repository contains **82 non-code files** (documentation `.md` files, configuration `.json`/`.yaml` files, test fixtures, and shell scripts) that are skipped by AST parsers.

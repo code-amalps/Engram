@@ -2564,15 +2564,30 @@ fn is_py_const_ident_or_expr(node: Node, src: &[u8], depth: usize) -> bool {
     }
 }
 
+fn is_snake_or_lower_ident(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 fn is_py_const_constructor_call(node: Node, src: &[u8], depth: usize) -> bool {
     let Some(func) = node.child_by_field_name("function") else {
         return false;
     };
     let callee_ok = match func.kind() {
-        "identifier" => is_pascal_case_ident(&node_text(func, src)),
-        "attribute" => func
-            .child_by_field_name("attribute")
-            .is_some_and(|a| is_pascal_case_ident(&node_text(a, src))),
+        "identifier" => {
+            let nm = node_text(func, src);
+            is_pascal_case_ident(&nm) || is_snake_or_lower_ident(&nm)
+        }
+        "attribute" => func.child_by_field_name("attribute").is_some_and(|a| {
+            let nm = node_text(a, src);
+            is_pascal_case_ident(&nm) || is_snake_or_lower_ident(&nm)
+        }),
         _ => false,
     };
     if !callee_ok {

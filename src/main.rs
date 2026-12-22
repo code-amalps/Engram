@@ -260,7 +260,7 @@ enum CommandLine {
     },
     /// Start the Model Context Protocol (MCP) server over stdio
     Mcp {
-        /// Expose all 16 specialist tools instead of the lean default 4-tool surface
+        /// Expose all 17 tools instead of the lean default 5-tool surface
         #[arg(long)]
         all_tools: bool,
     },

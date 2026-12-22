@@ -86,7 +86,7 @@ fn run_build_rs(
 
 #[test]
 fn test_live_repository_root_build_metadata() {
-    assert_eq!(engram::build_info::VERSION, "1.5.5");
+    assert_eq!(engram::build_info::VERSION, env!("CARGO_PKG_VERSION"));
     assert_eq!(
         engram::build_info::PROVENANCE_SOURCE,
         "LocalGitRepository",

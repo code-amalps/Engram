@@ -2,15 +2,15 @@
 
 **Project:** Engram (`engram` CLI + MCP stdio server)  
 **Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
-**Development Branch:** `r11-8-p9-protocol-review` (branched from `r11-7-scoped-impact-mcp@5a2d9554d0b5f996bbcf6eb619d55cd21932ea46`; R11.8 commit `dfb8af363a3051b1fd3975676041df8eb2efe802`; `main@7e991563e4bae56bf72934ee384ab42e271b004a` unchanged)  
-**Production Baseline (`main`):** `7e991563e4bae56bf72934ee384ab42e271b004a`  
-**Latest Verified Candidate Release Binary:** `C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7` (`target/release/engram.exe`, inherited from R11.7; `0` Rust edits in R11.8–R11.9)  
+**Development Branch:** `main` (merged `r11-8-p9-protocol-review` via `--no-ff` `63a73dadb82e30d8c9eff1a90392088170ef5fde`, test fix `8418b1c566db0527daba2d7adc6e9da3bd748a81`; prior `main` baseline `7e991563e4bae56bf72934ee384ab42e271b004a`)  
+**Production Release (`v1.6.0`):** `https://github.com/code-amalps/Engram/releases/tag/v1.6.0` (tag `v1.6.0` -> `8418b1c566db0527daba2d7adc6e9da3bd748a81`; `4/4` platforms built, smoke-tested, checksummed, Sigstore-attested in run `51104846265` attempt `3`; Windows `engram.exe` `0d5c0a58...`, `dirty: false`)  
+**Frozen P9 Evaluation Candidate Binary (NOT Shipped):** `C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7` (`target/release/engram.exe`, `engram 1.5.5`, `commit: a110ca26...`, `dirty: true`)  
 **Prior R11.6 Verified Release Binary:** `576FDD5410223B36D1713E1653029B63BEFD3C43532AF572489DDB4532F06F09` (`r11-6-query-contract@a110ca26`)  
 **Prior R11.5 Verified Release Binary:** `6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C` (`r11-5-typescript-resolution@db603283`)  
 **Prior R11.3 Verified Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`r11-3-precision-closure@5e04b24`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `FINAL COMPLETION PROGRAMME — R14 INTEGRATION IN PROGRESS (R13 P9 Passed & Reproduced; R13-Rem Verified; Preparing v1.6.0)`  
-**Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help, 19/19 targeted)` | `Version = 1.6.0` | `Release = IN_PROGRESS_PENDING_R14_R15_R16`  
+**Current Phase:** `ENGRAM_V1_6_STABLE_RELEASED`  
+**Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help)` | `R14 = PASSED (914/914, 1 filtered)` | `R15 = PASSED_OFFLINE (provider metrics UNVERIFIED_AT_ZERO_SPEND)` | `R16 = RELEASED (v1.6.0)`  
 **Last Verified Date:** `2026-12-22`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
@@ -48,7 +48,8 @@
 | **R12.4** | Independent Security & Integrity Audit | `VERIFIED` | Red-team audited R12.3 code & remediated `6` real defects (`A1`–`A6`): zero-race Win32 `CREATE_SUSPENDED` -> `AssignProcessToJobObject` -> `ResumeThread`, strict JSON duplicate-key/`NaN`/unknown-field/`bool`-as-`int`/NFC checks, asymmetric-only default signature allowlist, reparse-safe full-SHA256 replay markers, Windows reserved names & trailing dot/space guards + `pre_run_integrity_hook`, pinned `p9_corrected_score.py` hash (`p9_execute.py v2.1.0`, `90c77120...`); **`42/42`** new adversarial tests (`x2` identical), clean-room bootstrap oracle exact match, `G8` `0/50` dotted holdout tasks proven, **`16/16`** R12.1 + **`10/10`** selftest + **`10/10`** integrity (`0` drift); verdict **`R12_4_READY_WITH_DOCUMENTED_OWNER_PREREQUISITES`** |
 | **R12.5** | Final Regression Closure & CP-3 Readiness | `VERIFIED` | Closed nondict/invalid lifecycle inputs (`p9_workspace.py`, `4/4 x2`), upgraded auth schema **`v1.1.0`** (`21` fields, `11` hashes incl. module/config SHA-256s, `8` `execution_config` keys) + OpenSSH Ed25519 verifier (`p9_authorization.py`, `p9_execute.py v2.2.0` `30eb0a65...`), wrote offline signing guide & owner handoff (`NO` owner key generated), separated historical regression scripts; **`12/12`** real ephemeral Ed25519 adversarial tests (`x2`), **`16/16`** R12.1 + **`10/10`** selftest + preflight `PREFLIGHT_OK_CP3_STILL_BLOCKED` + **`10/10`** integrity (`0` drift across `24` files); verdict **`R12_5_READY_FOR_OWNER_CP3_DECISION`** |
 | **R12.6** | Owner Handoff, Bypass Audit & Execution Plan | `VERIFIED` | Audited R12.5 baseline (`39/39` exact match), closed `3` tooling bypass/hardening edges (`allow_holdout_source=True` disabled + case-normalized `repo_id`, non-consuming `verify_authorization_readonly()` + unknown `execution_config` keys rejected, strict-bool `execute_plan()` hook + 8-key `exec_manifest`; `p9_execute.py` `5afa76b2...`), verified `21`/`11`/`8` bindings against live plans, prepared `PREPARED_NOT_EXECUTED` `5`-repo/`50`-task plan (`r12_6_execution_plan.json`); **`8/8 x2`**, **`16/16`** R12.1, **`10/10`** selftest, **`10/10`** integrity (`36/36` immutables untouched); signature **`OWNER_SIGNATURE_NOT_PROVIDED`**; verdict **`R12_6_READY_WITHOUT_OWNER_SIGNATURE`** |
-| **P9** | Sealed Holdout Confirmatory Evaluation | `BLOCKED` | **Not executed / NOT authorized:** `R12.6` ready without signature (`R12_6_READY_WITHOUT_OWNER_SIGNATURE`, plan `PREPARED_NOT_EXECUTED`); awaits owner confirmation of `CP-1`/`B5`/`B6`, offline Ed25519 `allowed_signers` + `signed_cp3_auth.json`, and separate explicit **`CP-3`** approval |
+| **P9** | Sealed Holdout Confirmatory Evaluation | `VERIFIED` | Executed once (`p9-cp3-20261222-001`, Ed25519 verified `4ff6f3b8...`, `exact_match: true`, `1.00` R@5, `0.98` MRR, `100%` strict test P, `0` false ext, `0` trunc; benign `.engramignore` disclosed; `req_07` fixed in R13-Rem) |
+| **R14–R16** | Integration, Acceptance & `v1.6.0` Release | `VERIFIED` | Merged & pushed `main@8418b1c5...` (`914/914`, `1` filtered), tagged & published `v1.6.0` (`4/4` platforms + `SHA256SUMS` + `release-manifest.json` + Sigstore attestations `85306109`/`85306124`/`85306138`/`85306152`, CycloneDX SBOM, `0` non-permissive deps) |
 
 ---
 
@@ -208,8 +209,9 @@
   - *Verdict:* **`R12_6_READY_WITHOUT_OWNER_SIGNATURE`** (`CP-3 = BLOCKED_PENDING_OWNER_APPROVAL`; `authorization_consumed = false`)
   - *Evidence:* `../engram-eval/tools/r12_6_readiness_audit.py`, `../engram-eval/reports/r12_6_final_report.md`, `r12_6_owner_decisions.md`, `r12_6_cp3_handoff.md`, `r12_6_baseline_integrity.json`, `r12_6_signature_verification.json`, `r12_6_authorization_binding.json`, `r12_6_replay_safety.json`, `r12_6_execution_plan.json`, `r12_6_preflight_results.json`, `r12_6_synthetic_no_dispatch_results.json`, `r12_6_integrity_report.json`.
 
-### Phase P9 — Sealed Holdouts (Blocked / Not Authorized)
-- **`P9-01`** (`BLOCKED` | P9): **Not completed and not authorized (`CP-3 = BLOCKED_PENDING_OWNER_APPROVAL`).** Pre-execution `CP-2` holdout ground truth (`50` tasks), deterministic `p9_view_c_mapping.json`, and `P9-G1`–`P9-G8` addenda are frozen and independently verified (`12/12`). Requires separate explicit owner authorization for **`CP-3`** single-shot execution before running any Engram binary on disposable holdout copies.
+### Phase P9 — Sealed Holdouts (Executed Once & Verified)
+- **`P9-01`** (`VERIFIED` | P9): Executed once under owner-signed Ed25519 authorization (`p9-cp3-20261222-001`, `4ff6f3b8...`, consumed atomically once) across all `5` frozen holdout repositories (`50` tasks, `VIEW_A` + `VIEW_C`). Independent reproduction `exact_match: true`; `1.00` Any-Hit R@5, `0.98` MRR, `100%` direct-test strict precision (`47/47` VA, `52/52` VC), `0` false externals, `0` truncations; `req_07` fixed generically in R13-Rem; `v1.6.0` released cleanly from `8418b1c566db0527daba2d7adc6e9da3bd748a81` (`dirty: false`, https://github.com/code-amalps/Engram/releases/tag/v1.6.0).
+  - *Evidence:* `../engram-eval/reports/r13_p9_final_report.md`, `r14_integration_report.md`, `r15_product_acceptance_report.md`, `r16_release_readiness_report.md`, `final_completion_report.md`.
 
 ---
 

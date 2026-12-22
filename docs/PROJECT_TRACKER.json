@@ -1,7 +1,10 @@
 {
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
-  "development_branch": "r11-8-p9-protocol-review",
+  "development_branch": "main",
+  "release_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
+  "release_tag": "v1.6.0",
+  "release_url": "https://github.com/code-amalps/Engram/releases/tag/v1.6.0",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
@@ -23,7 +26,7 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "FINAL COMPLETION PROGRAMME — R14 INTEGRATION IN PROGRESS (R13 P9 Passed; R13-Rem Verified; Preparing v1.6.0)",
+  "current_phase": "ENGRAM_V1_6_STABLE_RELEASED",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -58,7 +61,7 @@
     "target_version": "1.6.0",
     "cp3_authorization_status": "CONSUMED_SINGLE_SHOT_p9-cp3-20261222-001",
     "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
-    "release_status": "UNMERGED_AND_UNRELEASED"
+    "release_status": "ENGRAM_V1_6_STABLE_RELEASED"
   },
   "last_verified_date": "2026-12-22",
   "work_items": [
@@ -816,23 +819,22 @@
       "phase": "P9",
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
       "priority": "P9",
-      "status": "BLOCKED",
-      "affected_files": [],
+      "status": "VERIFIED",
+      "affected_files": ["src/ast_deps.rs", "src/main.rs", "tests/r13_remediation_test.rs", "tests/build_identity_isolation_test.rs"],
       "root_cause_ref": "Programme Section 12, R11.8 P9 Spec & R12.0 CP-2 Freeze",
-      "acceptance_criteria": "CP-2 complete & verified (DONE); requires separate explicit post-CP-2 CP-3 owner execution authorization.",
-      "tests_required": [],
-      "test_results": "Not executed, not authorized (CP-3 = BLOCKED_PENDING_OWNER_APPROVAL; 5/5 holdouts untouched, 0 .engram dirs, 0 P9 workspaces).",
+      "acceptance_criteria": "One-shot Ed25519-authorized P9 execution, independent reproduction, remediation, main integration, product acceptance, and clean v1.6.0 release.",
+      "tests_required": ["tests/r13_remediation_test.rs", "full cargo test suite"],
+      "test_results": "P9 executed once (exact_match: true; R@5=1.00, MRR=0.98, B1 strict test P=1.0000, 0 false ext, 0 trunc); clean v1.6.0 Cargo suite 914/914 passed (1 filtered); GitHub Release v1.6.0 published across 4 platforms with Sigstore attestations (run 51104846265 attempt 3).",
       "evidence_paths": [
-        "../engram-eval/reports/r11_0_b_holdout_protocol.md",
-        "../engram-eval/reports/r11_8_p9_execution_spec.md",
-        "../engram-eval/reports/p9_protocol_addenda.md",
-        "../engram-eval/reports/p9_artifact_manifest.json"
+        "../engram-eval/reports/r13_p9_final_report.md",
+        "../engram-eval/reports/r14_integration_report.md",
+        "../engram-eval/reports/r15_product_acceptance_report.md",
+        "../engram-eval/reports/r16_release_readiness_report.md",
+        "../engram-eval/reports/final_completion_report.md"
       ],
-      "related_commit": null,
-      "blockers": [
-        "BLOCKED_PENDING_OWNER_APPROVAL (CP-3 single-shot P9 execution requires separate explicit owner authorization)"
-      ],
-      "next_action": "Present R12.0 CP-2 frozen package, verifier evidence, and explicit CP-3 owner decision prompt."
+      "related_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
+      "blockers": [],
+      "next_action": "None (programme complete; optional v1.6.1 CI Clippy 1.100.0 legacy backlog cleanup)."
     }
   ]
 }

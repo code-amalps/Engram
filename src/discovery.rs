@@ -91,8 +91,19 @@ fn default_true() -> bool {
 /// Normalizes a path on Windows by resolving canonical paths across existing ancestors
 /// and stripping any leading verbatim `\\?\` prefix.
 pub fn normalize_path(p: &Path) -> PathBuf {
+    // Strip a leading Windows verbatim prefix (`\\?\`) before walking ancestors
+    // when the literal path does not exist (e.g., Unix/macOS where `/var` is a symlink
+    // to `/private/var` so `canonicalize` must run on the stripped path).
+    let stripped_storage;
+    let mut curr = if !p.exists()
+        && let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+    {
+        stripped_storage = PathBuf::from(rest);
+        stripped_storage.as_path()
+    } else {
+        p
+    };
     let mut ancestors = Vec::new();
-    let mut curr = p;
     while !curr.exists() {
         if let Some(file_name) = curr.file_name() {
             ancestors.push(file_name);

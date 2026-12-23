@@ -14,16 +14,23 @@ engram init
 ```
 
 ### What happens:
-- Creates the local configuration and database directory: `.engram/`
-- Generates a default `.engramignore` file containing sensible exclusions (`node_modules`, `target`, `.git`, `.env`, keys, certificates, binaries).
-- Initializes the empty SQLite WAL database schema (`.engram/index.db`).
-- Creates the architectural decision register template (`.engram/memory.yaml`).
+- Creates the local configuration directory: `.engram/`
+- Writes `.engram/constitution.yaml` and `.engram/config.yaml` (preserving any existing user files).
+- Generates a default `.engramignore` file containing sensible exclusions (`node_modules`, `target`, `.git`, `.env`, keys, certificates, binaries) unless already present or `--no-engramignore` is passed.
+- Reports exact JSON fields `mode`, `mutated`, `authorized_files`, `planned_files`, `created_files`, and `preserved_files`.
 
-### Expected Output:
-```text
-Initialized empty Engram workspace in /path/to/your/project/.engram
-Created .engramignore with standard defaults.
-Database initialized at .engram/index.db (WAL mode enabled).
+Use `engram init --read-only` to inspect planned files without modifying the workspace, or `engram init --no-engramignore` to keep initialization strictly inside `.engram/`.
+
+### Expected Output (JSON):
+```json
+{
+  "initialized": true,
+  "mode": "authorized",
+  "mutated": true,
+  "authorized_files": [".engram/constitution.yaml", ".engram/config.yaml", ".engramignore"],
+  "created_files": [".engram/constitution.yaml", ".engram/config.yaml", ".engramignore"],
+  "preserved_files": []
+}
 ```
 
 ---
@@ -37,7 +44,7 @@ engram analyze
 ```
 
 ### What happens:
-- Discovers all source files matching supported languages (Rust, TypeScript, JavaScript, Python, Go, Java, C#, C/C++).
+- Discovers all source files matching the 7 supported languages (Rust, TypeScript, JavaScript, Python, Go, Java, C#).
 - Parses Abstract Syntax Trees via Tree-sitter.
 - Extracts symbols (functions, structs, classes, interfaces, traits, methods).
 - Maps directional relationships (`Imports`, `Calls`, `Extends`, `Implements`, `Instantiates`, `UsesType`, `Overrides`).

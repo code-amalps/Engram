@@ -39,47 +39,91 @@ fn find_build_script_binary() -> PathBuf {
     } else {
         "release"
     };
-    let other_profile = if cfg!(debug_assertions) {
-        "release"
-    } else {
-        "debug"
-    };
-    let mut build_dirs = vec![
-        target_root.join(preferred_profile).join("build"),
-        target_root.join(other_profile).join("build"),
-    ];
-    if let Ok(entries) = fs::read_dir(&target_root) {
+
+    fn is_build_script_file(path: &Path) -> bool {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        #[cfg(windows)]
+        let matches_name = name == "build-script-build.exe"
+            || name == "build_script_build.exe"
+            || ((name.starts_with("build-script-build-")
+                || name.starts_with("build_script_build-"))
+                && name.ends_with(".exe"));
+        #[cfg(not(windows))]
+        let matches_name = !name.contains('.')
+            && (name == "build-script-build"
+                || name == "build_script_build"
+                || name.starts_with("build-script-build-")
+                || name.starts_with("build_script_build-"));
+        if !matches_name {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let is_exec = path
+                .metadata()
+                .map(|m| m.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false);
+            if !is_exec {
+                return false;
+            }
+        }
+        let comps: Vec<String> = path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        comps
+            .windows(2)
+            .any(|w| w[0] == "build" && (w[1] == "engram" || w[1].starts_with("engram-")))
+    }
+
+    fn walk_candidates(
+        dir: &Path,
+        depth: usize,
+        preferred_profile: &str,
+        out: &mut Vec<(bool, std::time::SystemTime, PathBuf)>,
+    ) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
         for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                build_dirs.push(p.join(preferred_profile).join("build"));
-                build_dirs.push(p.join(other_profile).join("build"));
-            }
-        }
-    }
-    let mut candidates = Vec::new();
-    for build_dir in build_dirs {
-        if let Ok(entries) = fs::read_dir(&build_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir()
-                    && path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().starts_with("engram-"))
-                        .unwrap_or(false)
+            let path = entry.path();
+            if path.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str())
+                    && matches!(
+                        name,
+                        "deps"
+                            | "incremental"
+                            | ".fingerprint"
+                            | "doc"
+                            | "tmp"
+                            | "test_nested_snapshot_isolation"
+                    )
                 {
-                    let bin = path.join(exe_name);
-                    if bin.exists()
-                        && let Ok(meta) = bin.metadata()
-                        && let Ok(mtime) = meta.modified()
-                    {
-                        candidates.push((mtime, bin));
-                    }
+                    continue;
                 }
+                walk_candidates(&path, depth + 1, preferred_profile, out);
+            } else if path.is_file()
+                && is_build_script_file(&path)
+                && let Ok(meta) = path.metadata()
+                && let Ok(mtime) = meta.modified()
+            {
+                let in_preferred = path
+                    .components()
+                    .any(|c| c.as_os_str() == preferred_profile);
+                out.push((in_preferred, mtime, path));
             }
         }
     }
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
+
+    let mut candidates = Vec::new();
+    walk_candidates(&target_root, 0, preferred_profile, &mut candidates);
+    candidates.sort_by_key(|c| (std::cmp::Reverse(c.0), std::cmp::Reverse(c.1)));
     candidates
         .first()
         .unwrap_or_else(|| {
@@ -88,7 +132,7 @@ fn find_build_script_binary() -> PathBuf {
                 target_root.display()
             )
         })
-        .1
+        .2
         .clone()
 }
 

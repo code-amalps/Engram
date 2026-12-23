@@ -1119,14 +1119,14 @@ fn test_cli_and_mcp_graph_endpoints() {
     repo.commit("init");
 
     // Verify ENGRAM_GRAPH_TOOLS=1 registers engram_graph_explain without altering default core tool list
-    let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/engram.exe");
+    let bin = Path::new(env!("CARGO_BIN_EXE_engram"));
     assert!(
         bin.exists(),
         "Built binary {:?} must exist for CLI tests",
         bin
     );
 
-    let deps_out = Command::new(&bin)
+    let deps_out = Command::new(bin)
         .args([
             "--root",
             repo.path().to_str().unwrap(),
@@ -1146,7 +1146,7 @@ fn test_cli_and_mcp_graph_endpoints() {
     assert_eq!(deps_json["schema_version"], GRAPH_SCHEMA_VERSION);
     assert!(!deps_json["dependencies"].as_array().unwrap().is_empty());
 
-    let rdeps_out = Command::new(&bin)
+    let rdeps_out = Command::new(bin)
         .args([
             "--root",
             repo.path().to_str().unwrap(),
@@ -1166,7 +1166,7 @@ fn test_cli_and_mcp_graph_endpoints() {
             .is_empty()
     );
 
-    let qual_rdeps_out = Command::new(&bin)
+    let qual_rdeps_out = Command::new(bin)
         .args([
             "--root",
             repo.path().to_str().unwrap(),
@@ -1188,7 +1188,7 @@ fn test_cli_and_mcp_graph_endpoints() {
         "reverse-dependencies must include qualified symbol references declared in target file"
     );
 
-    let explain_out = Command::new(&bin)
+    let explain_out = Command::new(bin)
         .args([
             "--root",
             repo.path().to_str().unwrap(),

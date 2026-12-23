@@ -300,7 +300,7 @@ pub fn save_durable_memories(root: &Path, doc: &DurableMemoryDocument) -> Result
             fs::write(&path, serialized.as_bytes())?;
             let _ = fs::remove_file(&tmp_path);
         }
-    } else if let Err(_) = fs::rename(&tmp_path, &path) {
+    } else if fs::rename(&tmp_path, &path).is_err() {
         fs::write(&path, serialized.as_bytes())?;
         let _ = fs::remove_file(&tmp_path);
     }
@@ -308,6 +308,8 @@ pub fn save_durable_memories(root: &Path, doc: &DurableMemoryDocument) -> Result
 }
 
 /// Record a scoped architectural decision directly into durable memory.
+// Public API compatibility across CLI/MCP callers and tests.
+#[allow(clippy::too_many_arguments)]
 pub fn record_scoped_decision(
     root: &Path,
     id: Option<&str>,
@@ -372,6 +374,8 @@ pub fn record_scoped_decision(
 }
 
 /// Record an explicit human / architectural decision directly into durable memory (legacy helper).
+// Public API compatibility across CLI/MCP callers and tests.
+#[allow(clippy::too_many_arguments)]
 pub fn record_decision(
     root: &Path,
     title: &str,
@@ -412,6 +416,8 @@ pub fn record_decision(
 
 /// Record a provisional architectural decision proposed via MCP or automated agents.
 /// Strictly marked as PROVISIONAL and requires explicit human CLI ratification to become DURABLE.
+// Public API compatibility across CLI/MCP callers and tests.
+#[allow(clippy::too_many_arguments)]
 pub fn record_provisional_decision(
     root: &Path,
     title: &str,
@@ -562,6 +568,8 @@ pub fn supersede_memory(
 }
 
 /// Record a candidate memory derived from an agent task (isolated from durable memory).
+// Public API compatibility across CLI/MCP callers and tests.
+#[allow(clippy::too_many_arguments)]
 pub fn record_task_candidate(
     root: &Path,
     task_id: &str,
@@ -632,14 +640,12 @@ pub fn list_candidates(root: &Path) -> Result<Vec<MemoryCandidate>> {
     if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "json") {
-                if let Ok(content) = fs::read_to_string(&path) {
-                    if let Ok(cand) = serde_json::from_str::<MemoryCandidate>(&content) {
-                        if cand.lifecycle_state == MemoryLifecycleState::Candidate {
-                            candidates.push(cand);
-                        }
-                    }
-                }
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Ok(content) = fs::read_to_string(&path)
+                && let Ok(cand) = serde_json::from_str::<MemoryCandidate>(&content)
+                && cand.lifecycle_state == MemoryLifecycleState::Candidate
+            {
+                candidates.push(cand);
             }
         }
     }
@@ -810,12 +816,11 @@ fn detect_statement_conflict(a: &DurableMemory, b: &DurableMemory) -> Option<boo
         }
     }
 
-    if !topic_overlap {
-        if let (Some(ta), Some(tb)) = (&a.scope.target, &b.scope.target) {
-            if ta.eq_ignore_ascii_case(tb) {
-                topic_overlap = true;
-            }
-        }
+    if !topic_overlap
+        && let (Some(ta), Some(tb)) = (&a.scope.target, &b.scope.target)
+        && ta.eq_ignore_ascii_case(tb)
+    {
+        topic_overlap = true;
     }
 
     if !topic_overlap {
@@ -997,10 +1002,10 @@ pub fn query_scoped_memories(
             }
             ScopeLevel::Module => {
                 let mut mod_names = mem.scope.modules.clone();
-                if let Some(t) = &mem.scope.target {
-                    if !mod_names.contains(t) {
-                        mod_names.push(t.clone());
-                    }
+                if let Some(t) = &mem.scope.target
+                    && !mod_names.contains(t)
+                {
+                    mod_names.push(t.clone());
                 }
                 for m in &mod_names {
                     let m_l = m.to_ascii_lowercase();
@@ -1068,12 +1073,11 @@ pub fn query_scoped_memories(
         }
 
         // Textual fallback match on title / statement
-        if !matches {
-            if task_lower.contains(&mem.title.to_ascii_lowercase())
-                || mem.statement.to_ascii_lowercase().contains(&task_lower)
-            {
-                matches = true;
-            }
+        if !matches
+            && (task_lower.contains(&mem.title.to_ascii_lowercase())
+                || mem.statement.to_ascii_lowercase().contains(&task_lower))
+        {
+            matches = true;
         }
 
         if matches {

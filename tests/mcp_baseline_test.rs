@@ -1030,18 +1030,10 @@ fn test_p1_14_symlink_escape_rejected() {
             // but can create directory junctions via mklink /J without elevation.
             let junc_link = fixture.temp_dir.join("src").join("external_junction");
             let junc_str = junc_link.to_string_lossy();
-            let clean_junc_raw = if junc_str.starts_with(r"\\?\") {
-                &junc_str[4..]
-            } else {
-                &junc_str
-            };
+            let clean_junc_raw = junc_str.strip_prefix(r"\\?\").unwrap_or(&junc_str);
             let clean_junc = clean_junc_raw.replace('/', "\\");
             let ext_str = external_dir.to_string_lossy();
-            let clean_ext_raw = if ext_str.starts_with(r"\\?\") {
-                &ext_str[4..]
-            } else {
-                &ext_str
-            };
+            let clean_ext_raw = ext_str.strip_prefix(r"\\?\").unwrap_or(&ext_str);
             let clean_ext = clean_ext_raw.replace('/', "\\");
             let status = std::process::Command::new("cmd")
                 .args(["/c", "mklink", "/J", &clean_junc, &clean_ext])
@@ -1108,11 +1100,7 @@ fn test_p1_14_symlink_escape_rejected() {
     {
         let junc_link = fixture.temp_dir.join("src").join("external_junction");
         let junc_str = junc_link.to_string_lossy();
-        let clean_junc_raw = if junc_str.starts_with(r"\\?\") {
-            &junc_str[4..]
-        } else {
-            &junc_str
-        };
+        let clean_junc_raw = junc_str.strip_prefix(r"\\?\").unwrap_or(&junc_str);
         let clean_junc = clean_junc_raw.replace('/', "\\");
         if junc_link.exists() {
             let _ = std::process::Command::new("cmd")

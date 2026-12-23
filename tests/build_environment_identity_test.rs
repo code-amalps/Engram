@@ -38,17 +38,16 @@ fn find_build_script_binary() -> PathBuf {
                     .unwrap_or(false)
             {
                 let bin = path.join("build-script-build.exe");
-                if bin.exists() {
-                    if let Ok(meta) = bin.metadata() {
-                        if let Ok(mtime) = meta.modified() {
-                            candidates.push((mtime, bin));
-                        }
-                    }
+                if bin.exists()
+                    && let Ok(meta) = bin.metadata()
+                    && let Ok(mtime) = meta.modified()
+                {
+                    candidates.push((mtime, bin));
                 }
             }
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
     candidates
         .first()
         .expect("must find compiled build-script-build.exe in target/debug/build")
@@ -86,10 +85,10 @@ fn run_build_rs(
     let stdout = String::from_utf8_lossy(&output.stdout);
     let mut vars = Vec::new();
     for line in stdout.lines() {
-        if let Some(rest) = line.strip_prefix("cargo:rustc-env=") {
-            if let Some((k, v)) = rest.split_once('=') {
-                vars.push((k.to_string(), v.to_string()));
-            }
+        if let Some(rest) = line.strip_prefix("cargo:rustc-env=")
+            && let Some((k, v)) = rest.split_once('=')
+        {
+            vars.push((k.to_string(), v.to_string()));
         }
     }
 

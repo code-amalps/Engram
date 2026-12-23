@@ -45,16 +45,16 @@ impl FrameworkRelationshipProvider for PythonApiAdapter {
         // 1. Manifest detection: pyproject.toml / requirements.txt / setup.py
         for manifest in &["pyproject.toml", "requirements.txt", "setup.py"] {
             let p = workspace_root.join(manifest);
-            if p.exists() {
-                if let Ok(content) = fs::read_to_string(&p) {
-                    let c_low = content.to_ascii_lowercase();
-                    if c_low.contains("fastapi")
-                        || c_low.contains("flask")
-                        || c_low.contains("typer")
-                        || c_low.contains("click")
-                    {
-                        return Some(AdapterConfidence::Exact);
-                    }
+            if p.exists()
+                && let Ok(content) = fs::read_to_string(&p)
+            {
+                let c_low = content.to_ascii_lowercase();
+                if c_low.contains("fastapi")
+                    || c_low.contains("flask")
+                    || c_low.contains("typer")
+                    || c_low.contains("click")
+                {
+                    return Some(AdapterConfidence::Exact);
                 }
             }
         }
@@ -192,15 +192,14 @@ impl FrameworkRelationshipProvider for PythonApiAdapter {
                     // Find handler function on next lines
                     let mut fn_name = String::new();
                     let mut fn_line = (i + 1) as u32;
-                    for j in (i + 1)..lines.len().min(i + 10) {
-                        let l = lines[j].trim();
-                        if l.starts_with("def ") {
-                            let after_def = l[4..].trim();
-                            if let Some(paren) = after_def.find('(') {
-                                fn_name = after_def[..paren].trim().to_string();
-                                fn_line = (j + 1) as u32;
-                                break;
-                            }
+                    for (offset, raw) in lines.iter().enumerate().skip(i + 1).take(9) {
+                        let l = raw.trim();
+                        if let Some(after_def) = l.strip_prefix("def ").map(str::trim)
+                            && let Some(paren) = after_def.find('(')
+                        {
+                            fn_name = after_def[..paren].trim().to_string();
+                            fn_line = (offset + 1) as u32;
+                            break;
                         }
                     }
 
@@ -232,17 +231,13 @@ impl FrameworkRelationshipProvider for PythonApiAdapter {
                 let is_cli_command = trimmed.contains(".command(") || trimmed == "@app.command()";
                 if is_cli_command {
                     let explicit_cmd = if let Some(start_quote) = trimmed.find('"') {
-                        if let Some(end_quote) = trimmed[start_quote + 1..].find('"') {
-                            Some(trimmed[start_quote + 1..start_quote + 1 + end_quote].to_string())
-                        } else {
-                            None
-                        }
+                        trimmed[start_quote + 1..].find('"').map(|end_quote| {
+                            trimmed[start_quote + 1..start_quote + 1 + end_quote].to_string()
+                        })
                     } else if let Some(start_quote) = trimmed.find('\'') {
-                        if let Some(end_quote) = trimmed[start_quote + 1..].find('\'') {
-                            Some(trimmed[start_quote + 1..start_quote + 1 + end_quote].to_string())
-                        } else {
-                            None
-                        }
+                        trimmed[start_quote + 1..].find('\'').map(|end_quote| {
+                            trimmed[start_quote + 1..start_quote + 1 + end_quote].to_string()
+                        })
                     } else {
                         None
                     };
@@ -250,15 +245,14 @@ impl FrameworkRelationshipProvider for PythonApiAdapter {
                     // Find handler function on next lines
                     let mut fn_name = String::new();
                     let mut fn_line = (i + 1) as u32;
-                    for j in (i + 1)..lines.len().min(i + 10) {
-                        let l = lines[j].trim();
-                        if l.starts_with("def ") {
-                            let after_def = l[4..].trim();
-                            if let Some(paren) = after_def.find('(') {
-                                fn_name = after_def[..paren].trim().to_string();
-                                fn_line = (j + 1) as u32;
-                                break;
-                            }
+                    for (offset, raw) in lines.iter().enumerate().skip(i + 1).take(9) {
+                        let l = raw.trim();
+                        if let Some(after_def) = l.strip_prefix("def ").map(str::trim)
+                            && let Some(paren) = after_def.find('(')
+                        {
+                            fn_name = after_def[..paren].trim().to_string();
+                            fn_line = (offset + 1) as u32;
+                            break;
                         }
                     }
 

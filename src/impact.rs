@@ -30,7 +30,6 @@ use crate::storage::root_path;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-
 pub enum ImpactCategory {
     Direct, // The target symbol or enclosing definition
 
@@ -69,16 +68,12 @@ impl ImpactCategory {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Default)]
 pub enum DependencyClassification {
+    #[default]
     Workspace,
     External,
     Unresolved,
-}
-
-impl Default for DependencyClassification {
-    fn default() -> Self {
-        Self::Workspace
-    }
 }
 
 impl DependencyClassification {
@@ -164,7 +159,6 @@ pub struct ImpactCone {
 
 impl ImpactCone {
     /// Total count of all entities across categories.
-
     pub fn total_entities(&self) -> usize {
         self.direct_entities.len()
             + self.implementation_entities.len()
@@ -176,7 +170,6 @@ impl ImpactCone {
     }
 
     /// Retrieve all unique file paths in the impact cone.
-
     pub fn all_affected_paths(&self) -> Vec<String> {
         let mut paths = HashSet::new();
 
@@ -192,7 +185,6 @@ impl ImpactCone {
     }
 
     /// Retrieve all entities in deterministic priority order.
-
     pub fn all_entities(&self) -> Vec<&ImpactEntity> {
         let mut out = Vec::new();
 
@@ -214,7 +206,6 @@ impl ImpactCone {
     }
 
     /// Retrieve all first-party entities in the impact cone.
-
     pub fn first_party_entities(&self) -> Vec<&ImpactEntity> {
         self.all_entities()
             .into_iter()
@@ -272,14 +263,12 @@ impl ImpactCone {
     }
 
     /// Access traversal metrics if computed.
-
     pub fn metrics(&self) -> Option<&ImpactMetrics> {
         self.metrics.as_ref()
     }
 }
 
 /// Compute the multi-hop Impact Cone for a given target symbol or file.
-
 /// Classify a dependency target into Workspace, External, or Unresolved.
 pub fn classify_dependency(
     node: &str,
@@ -306,10 +295,10 @@ fn classify_dependency_with_ctx(
     let file_part = clean.split("::").next().unwrap_or(&clean);
 
     // 0. Workspace-owned packages, crates, or declared internal namespaces (e.g., C#, Cargo, npm)
-    if let Some(m) = manifests {
-        if m.owns_specifier(&clean, "") || m.owns_specifier(file_part, "") {
-            return DependencyClassification::Workspace;
-        }
+    if let Some(m) = manifests
+        && (m.owns_specifier(&clean, "") || m.owns_specifier(file_part, ""))
+    {
+        return DependencyClassification::Workspace;
     }
     if let Some(mods) = declared_modules {
         let mod_prefix = format!("{file_part}.");
@@ -518,15 +507,14 @@ pub fn compute_impact_cone_with_budget_scoped(
     let mut declared_modules: HashSet<String> = HashSet::new();
     if let Ok(mut stmt) = conn.prepare(
         "SELECT DISTINCT target FROM relationships WHERE kind = 'DECLARES_MODULE' AND invalidated_at_revision IS NULL",
-    ) {
-        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+    )
+        && let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
             for r in rows.flatten() {
                 if !r.trim().is_empty() {
                     declared_modules.insert(r.trim().to_string());
                 }
             }
         }
-    }
     let workspace_manifests = crate::ast_deps::load_workspace_manifest_info(root);
 
     // 1. Locate Direct Target Entities in SQLite using unified scoped resolution
@@ -586,8 +574,8 @@ pub fn compute_impact_cone_with_budget_scoped(
 
     // Capture exact declaration line spans for symbol-scoped hop-0 filtering
     let mut direct_symbol_spans: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    if !is_file_target {
-        if let Ok(mut span_stmt) = conn.prepare(
+    if !is_file_target
+        && let Ok(mut span_stmt) = conn.prepare(
             "SELECT start_line, end_line FROM entity_versions WHERE entity_id = ?1 AND invalidated_at_revision IS NULL LIMIT 1",
         ) {
             for d in &direct_entities {
@@ -598,7 +586,6 @@ pub fn compute_impact_cone_with_budget_scoped(
                 }
             }
         }
-    }
 
     let resolved_target_file = target_file
         .clone()
@@ -690,19 +677,19 @@ pub fn compute_impact_cone_with_budget_scoped(
                     r.get::<_, i64>(7).unwrap_or(0),
                 ))
             };
-            let out_rows: Vec<(String, String, String, String, f64, String, usize, i64)> =
-                if symbol_scoped_depth0 {
-                    stmt.query_map(
-                        params![&curr_node, &prefix_start, &prefix_end, &curr_file],
-                        map_out_row,
-                    )?
+            type OutEdgeRow = (String, String, String, String, f64, String, usize, i64);
+            let out_rows: Vec<OutEdgeRow> = if symbol_scoped_depth0 {
+                stmt.query_map(
+                    params![&curr_node, &prefix_start, &prefix_end, &curr_file],
+                    map_out_row,
+                )?
+                .flatten()
+                .collect()
+            } else {
+                stmt.query_map(params![&curr_node, &prefix_start, &prefix_end], map_out_row)?
                     .flatten()
                     .collect()
-                } else {
-                    stmt.query_map(params![&curr_node, &prefix_start, &prefix_end], map_out_row)?
-                        .flatten()
-                        .collect()
-                };
+            };
 
             for row in out_rows {
                 let (
@@ -1395,7 +1382,7 @@ pub fn compute_impact_cone_with_budget_scoped(
     };
 
     let payload_bytes = serde_json::to_string(&cone).map(|s| s.len()).unwrap_or(0);
-    let estimated_tokens = (payload_bytes + 3) / 4;
+    let estimated_tokens = payload_bytes.div_ceil(4);
 
     let metrics = ImpactMetrics {
         total_nodes,
@@ -1414,6 +1401,8 @@ pub fn compute_impact_cone_with_budget_scoped(
     Ok((cone, omissions))
 }
 
+// Internal helper kept flat to avoid allocating a single-use parameter bundle in the hot merge path.
+#[allow(clippy::too_many_arguments)]
 fn record_or_merge_entity(
     entities: &mut HashMap<String, ImpactEntity>,
     file_path: &str,
@@ -1449,12 +1438,10 @@ fn record_or_merge_entity(
     }
     entry.hop_distance = entry.hop_distance.min(hop_distance);
     // Classification precedence: Workspace > External > Unresolved
-    if entry.classification == DependencyClassification::Unresolved
-        && classification != DependencyClassification::Unresolved
-    {
-        entry.classification = classification;
-    } else if entry.classification == DependencyClassification::External
-        && classification == DependencyClassification::Workspace
+    if (entry.classification == DependencyClassification::Unresolved
+        && classification != DependencyClassification::Unresolved)
+        || (entry.classification == DependencyClassification::External
+            && classification == DependencyClassification::Workspace)
     {
         entry.classification = classification;
     }
@@ -1466,10 +1453,9 @@ fn record_or_merge_entity(
             && r.target == rel.target
             && r.category == rel.category
             && r.provenance == rel.provenance
-    }) {
-        if entry.relationships.len() < max_relationships_per_entity {
-            entry.relationships.push(rel);
-        }
+    }) && entry.relationships.len() < max_relationships_per_entity
+    {
+        entry.relationships.push(rel);
     }
 }
 
@@ -1770,8 +1756,8 @@ pub(crate) fn has_import_or_barrel_link(
     let mut declared_target_mods: HashSet<String> = HashSet::new();
     if let Ok(mut mod_stmt) = conn.prepare_cached(
         "SELECT DISTINCT target FROM relationships WHERE path = ?1 AND kind = 'DECLARES_MODULE' AND invalidated_at_revision IS NULL",
-    ) {
-        if let Ok(rows) = mod_stmt.query_map(params![&target_norm], |r| r.get::<_, String>(0)) {
+    )
+        && let Ok(rows) = mod_stmt.query_map(params![&target_norm], |r| r.get::<_, String>(0)) {
             for m in rows.flatten() {
                 let mt = m.trim();
                 if !mt.is_empty() {
@@ -1779,7 +1765,6 @@ pub(crate) fn has_import_or_barrel_link(
                 }
             }
         }
-    }
 
     let mut matched = false;
     let mut visited: HashSet<String> = HashSet::new();
@@ -1794,53 +1779,51 @@ pub(crate) fn has_import_or_barrel_link(
              WHERE path = ?1
                AND kind IN ('IMPORTS', 'IMPORTS_SYMBOL', 'REEXPORTS')
                AND invalidated_at_revision IS NULL",
-        ) {
-            if let Ok(rows) = stmt.query_map(params![&cur_file], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            }) {
-                for (imp_raw, imp_kind, imp_ev) in rows.flatten() {
-                    if depth > 0
-                        && !imp_ev.starts_with("TREE_SITTER_REEXPORT")
-                        && imp_kind != "REEXPORTS"
-                        && !is_barrel_filename(&cur_file)
-                    {
-                        continue;
-                    }
-                    let imp_trimmed = imp_raw.trim().replace('\\', "/");
-                    let imp_file = imp_trimmed
-                        .split("::")
-                        .next()
-                        .unwrap_or(&imp_trimmed)
-                        .trim();
-                    if imp_file.is_empty() {
-                        continue;
-                    }
-                    if imp_file == target_norm
-                        || strip_script_ext(imp_file) == target_wo_ext
-                        || is_implicit_dir_package_pair(imp_file, &target_norm)
-                        || declared_target_mods.contains(imp_file)
-                        || declared_target_mods.contains(&imp_trimmed)
-                        || declared_target_mods.iter().any(|dm| {
-                            let prefix = format!("{dm}.");
-                            imp_file.starts_with(&prefix) || imp_trimmed.starts_with(&prefix)
-                        })
-                    {
-                        matched = true;
-                        break;
-                    }
-                    if depth < 3
-                        && !imp_file.starts_with('@')
-                        && (imp_ev.starts_with("TREE_SITTER_REEXPORT")
-                            || imp_kind == "REEXPORTS"
-                            || is_barrel_filename(imp_file))
-                        && visited.insert(imp_file.to_string())
-                    {
-                        queue.push_back((imp_file.to_string(), depth + 1));
-                    }
+        ) && let Ok(rows) = stmt.query_map(params![&cur_file], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        }) {
+            for (imp_raw, imp_kind, imp_ev) in rows.flatten() {
+                if depth > 0
+                    && !imp_ev.starts_with("TREE_SITTER_REEXPORT")
+                    && imp_kind != "REEXPORTS"
+                    && !is_barrel_filename(&cur_file)
+                {
+                    continue;
+                }
+                let imp_trimmed = imp_raw.trim().replace('\\', "/");
+                let imp_file = imp_trimmed
+                    .split("::")
+                    .next()
+                    .unwrap_or(&imp_trimmed)
+                    .trim();
+                if imp_file.is_empty() {
+                    continue;
+                }
+                if imp_file == target_norm
+                    || strip_script_ext(imp_file) == target_wo_ext
+                    || is_implicit_dir_package_pair(imp_file, &target_norm)
+                    || declared_target_mods.contains(imp_file)
+                    || declared_target_mods.contains(&imp_trimmed)
+                    || declared_target_mods.iter().any(|dm| {
+                        let prefix = format!("{dm}.");
+                        imp_file.starts_with(&prefix) || imp_trimmed.starts_with(&prefix)
+                    })
+                {
+                    matched = true;
+                    break;
+                }
+                if depth < 3
+                    && !imp_file.starts_with('@')
+                    && (imp_ev.starts_with("TREE_SITTER_REEXPORT")
+                        || imp_kind == "REEXPORTS"
+                        || is_barrel_filename(imp_file))
+                    && visited.insert(imp_file.to_string())
+                {
+                    queue.push_back((imp_file.to_string(), depth + 1));
                 }
             }
         }
@@ -2099,11 +2082,13 @@ pub(crate) fn collect_incoming_edges_for_node(
     Ok(filtered)
 }
 
+pub(crate) type DirectReverseDep = (String, String, EvidenceTier, f64, usize);
+
 pub(crate) fn collect_direct_reverse_dependencies(
     conn: &Connection,
     resolved_target: &str,
     workspace_files: &HashSet<String>,
-) -> Result<Vec<(String, String, EvidenceTier, f64, usize)>> {
+) -> Result<Vec<DirectReverseDep>> {
     let curr_file = resolved_target
         .split("::")
         .next()
@@ -2209,27 +2194,26 @@ fn resolve_kg_fallback_entities_for_file(
     if !exact.is_empty() {
         return Ok(exact);
     }
-    if let Some((ns_part, sym_part)) = target.rsplit_once('.') {
-        if !ns_part.is_empty()
-            && !sym_part.is_empty()
-            && path_matches_namespace(resolved_file, ns_part)
-        {
-            let rows: Vec<EntityLookupRow> = stmt
-                .query_map(params![resolved_file, sym_part, sym_part, sym_part], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, usize>(4)?,
-                        r.get::<_, String>(5)?,
-                    ))
-                })?
-                .flatten()
-                .collect();
-            if !rows.is_empty() {
-                return Ok(rows);
-            }
+    if let Some((ns_part, sym_part)) = target.rsplit_once('.')
+        && !ns_part.is_empty()
+        && !sym_part.is_empty()
+        && path_matches_namespace(resolved_file, ns_part)
+    {
+        let rows: Vec<EntityLookupRow> = stmt
+            .query_map(params![resolved_file, sym_part, sym_part, sym_part], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, usize>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })?
+            .flatten()
+            .collect();
+        if !rows.is_empty() {
+            return Ok(rows);
         }
     }
     if !target.contains('/') && !target.contains('\\') && !target.contains('.') {
@@ -2971,7 +2955,6 @@ fn resolve_kg_fallback_entities(
 }
 
 #[cfg(test)]
-
 mod tests {
 
     use super::*;

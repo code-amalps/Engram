@@ -303,10 +303,8 @@ fn extract_method(
     let canonical_name = format!("{class_name}.{raw_name}");
 
     let mut return_type = None;
-    if !is_constructor {
-        if let Some(t_node) = node.child_by_field_name("type") {
-            return_type = Some(node_text(t_node, src));
-        }
+    if !is_constructor && let Some(t_node) = node.child_by_field_name("type") {
+        return_type = Some(node_text(t_node, src));
     }
 
     let mut params = Vec::new();
@@ -392,10 +390,11 @@ pub fn parse_pom_xml(contents: &str) -> PomDocument {
                 continue;
             }
             if trimmed == "</dependency>" {
-                if let Some(dep) = current_dep.take() {
-                    if !dep.group_id.is_empty() && !dep.artifact_id.is_empty() {
-                        doc.dependencies.push(dep);
-                    }
+                if let Some(dep) = current_dep.take()
+                    && !dep.group_id.is_empty()
+                    && !dep.artifact_id.is_empty()
+                {
+                    doc.dependencies.push(dep);
                 }
                 continue;
             }
@@ -413,20 +412,20 @@ pub fn parse_pom_xml(contents: &str) -> PomDocument {
             }
         } else {
             // Root project metadata
-            if doc.group_id.is_none() {
-                if let Some(val) = extract_tag_value(trimmed, "groupId") {
-                    doc.group_id = Some(val);
-                }
+            if doc.group_id.is_none()
+                && let Some(val) = extract_tag_value(trimmed, "groupId")
+            {
+                doc.group_id = Some(val);
             }
-            if doc.artifact_id.is_none() {
-                if let Some(val) = extract_tag_value(trimmed, "artifactId") {
-                    doc.artifact_id = Some(val);
-                }
+            if doc.artifact_id.is_none()
+                && let Some(val) = extract_tag_value(trimmed, "artifactId")
+            {
+                doc.artifact_id = Some(val);
             }
-            if doc.version.is_none() {
-                if let Some(val) = extract_tag_value(trimmed, "version") {
-                    doc.version = Some(val);
-                }
+            if doc.version.is_none()
+                && let Some(val) = extract_tag_value(trimmed, "version")
+            {
+                doc.version = Some(val);
             }
         }
     }
@@ -474,8 +473,8 @@ pub fn parse_build_gradle(contents: &str) -> GradleDocument {
                 "annotationProcessor",
             ];
             for cfg in &configs {
-                if trimmed.starts_with(cfg) {
-                    let rest = trimmed[cfg.len()..].trim();
+                if let Some(after_cfg) = trimmed.strip_prefix(cfg) {
+                    let rest = after_cfg.trim();
                     let notation = rest
                         .trim_matches(|c| c == '(' || c == ')' || c == '\'' || c == '"' || c == ';')
                         .trim();
@@ -689,7 +688,7 @@ pub fn resolve_java_import_to_file(
     }
 
     // Look for file with the class name in the repository
-    let class_name = import_path.split('.').last()?;
+    let class_name = import_path.split('.').next_back()?;
     let target_filename = format!("{class_name}.java");
 
     if let Ok(entries) = std::fs::read_dir(root) {
@@ -708,14 +707,12 @@ pub fn resolve_java_import_to_file(
                         if name != "target" && name != "build" && name != ".git" {
                             dirs_to_visit.push(p);
                         }
-                    } else if p.is_file() {
-                        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                            if name == target_filename {
-                                if let Ok(rel) = p.strip_prefix(root) {
-                                    return Some(crate::analyzer::normalize_rel_path(rel));
-                                }
-                            }
-                        }
+                    } else if p.is_file()
+                        && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                        && name == target_filename
+                        && let Ok(rel) = p.strip_prefix(root)
+                    {
+                        return Some(crate::analyzer::normalize_rel_path(rel));
                     }
                 }
             }

@@ -155,7 +155,7 @@ pub fn format_archaeology_explanation(report: &ArchaeologyReport) -> String {
                 out.push_str("  │\n");
             }
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     if !report.contract_provenance.is_empty() || !report.commit_provenance.is_empty() {
@@ -166,7 +166,7 @@ pub fn format_archaeology_explanation(report: &ArchaeologyReport) -> String {
         for s in &report.commit_provenance {
             out.push_str(&format!("  • Motivated by Commit: {}\n", s));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     out

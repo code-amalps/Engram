@@ -597,18 +597,17 @@ impl SandboxToolDispatcher {
                             .map(|u| PathBuf::from(u).join(".rustup"))
                             .ok()
                     });
-                if let Some(rpath) = rustup_path {
-                    if rpath.exists() {
-                        let _ = profile.grant_path_access(&rpath, GENERIC_READ_EXECUTE);
-                        let settings_file = rpath.join("settings.toml");
-                        if settings_file.exists() {
-                            let _ = profile.grant_path_access(&settings_file, GENERIC_READ_EXECUTE);
-                        }
-                        let toolchains_dir = rpath.join("toolchains");
-                        if toolchains_dir.exists() {
-                            let _ =
-                                profile.grant_path_access(&toolchains_dir, GENERIC_READ_EXECUTE);
-                        }
+                if let Some(rpath) = rustup_path
+                    && rpath.exists()
+                {
+                    let _ = profile.grant_path_access(&rpath, GENERIC_READ_EXECUTE);
+                    let settings_file = rpath.join("settings.toml");
+                    if settings_file.exists() {
+                        let _ = profile.grant_path_access(&settings_file, GENERIC_READ_EXECUTE);
+                    }
+                    let toolchains_dir = rpath.join("toolchains");
+                    if toolchains_dir.exists() {
+                        let _ = profile.grant_path_access(&toolchains_dir, GENERIC_READ_EXECUTE);
                     }
                 }
 

@@ -409,7 +409,7 @@ fn test_r10_5_08_inspect_symbol_python_language_and_comment_prefix() {
     );
 
     // Verify large Python excerpt contraction avoids TS // comment and trailing }
-    let large_py: Vec<&str> = std::iter::repeat("    x += 1").take(50).collect();
+    let large_py: Vec<&str> = std::iter::repeat_n("    x += 1", 50).collect();
     let (contracted, status) = generate_bounded_excerpt(&large_py, 1, 50, &[], "python");
     assert_eq!(status, "CONTRACTED");
     assert!(contracted.contains("# ... [remaining body elided]"));
@@ -551,7 +551,7 @@ fn test_r10_5_13_inspect_symbol_unknown_extension_explicit_unknown_never_ts() {
     );
     assert!(custom_err.is_err());
 
-    let sample_lines: Vec<&str> = std::iter::repeat("line item").take(50).collect();
+    let sample_lines: Vec<&str> = std::iter::repeat_n("line item", 50).collect();
     let (contracted, _) = generate_bounded_excerpt(&sample_lines, 1, 50, &[], "unknown");
     assert!(!contracted.contains("// ..."));
     assert!(!contracted.ends_with('}'));

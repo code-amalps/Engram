@@ -203,11 +203,11 @@ pub fn is_shallow_repository(root: &Path) -> bool {
         .current_dir(root)
         .output();
 
-    if let Ok(out) = output {
-        if out.status.success() {
-            let s = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
-            return s == "true";
-        }
+    if let Ok(out) = output
+        && out.status.success()
+    {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_lowercase();
+        return s == "true";
     }
 
     false
@@ -220,11 +220,11 @@ pub fn is_detached_head(root: &Path) -> bool {
         .current_dir(root)
         .output();
 
-    if let Ok(out) = output {
-        if out.status.success() {
-            let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            return branch == "HEAD";
-        }
+    if let Ok(out) = output
+        && out.status.success()
+    {
+        let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return branch == "HEAD";
     }
 
     false
@@ -512,10 +512,10 @@ pub fn get_diff_changed_files(
         if wt_output.status.success() {
             let wt_text = String::from_utf8_lossy(&wt_output.stdout);
             for l in wt_text.lines() {
-                if let Some(cf) = parse_porcelain_line(l) {
-                    if !files.iter().any(|f| f.path == cf.path) {
-                        files.push(cf);
-                    }
+                if let Some(cf) = parse_porcelain_line(l)
+                    && !files.iter().any(|f| f.path == cf.path)
+                {
+                    files.push(cf);
                 }
             }
         }
@@ -527,12 +527,12 @@ pub fn get_diff_changed_files(
     // 2. Check baseline if provided
     let has_baseline =
         baseline.is_some() && baseline != Some("WORKTREE") && !baseline.unwrap_or("").is_empty();
-    if let Some(b) = baseline {
-        if has_baseline {
-            match resolve_baseline(root, b)? {
-                Ok(_) => {}
-                Err(err) => return Ok(Err(err)),
-            }
+    if let Some(b) = baseline
+        && has_baseline
+    {
+        match resolve_baseline(root, b)? {
+            Ok(_) => {}
+            Err(err) => return Ok(Err(err)),
         }
     }
 
@@ -608,12 +608,11 @@ pub fn get_diff_changed_files(
         if untracked_out.status.success() {
             let status_text = String::from_utf8_lossy(&untracked_out.stdout);
             for l in status_text.lines() {
-                if l.starts_with("??") {
-                    if let Some(cf) = parse_porcelain_line(l) {
-                        if !files.iter().any(|f| f.path == cf.path) {
-                            files.push(cf);
-                        }
-                    }
+                if l.starts_with("??")
+                    && let Some(cf) = parse_porcelain_line(l)
+                    && !files.iter().any(|f| f.path == cf.path)
+                {
+                    files.push(cf);
                 }
             }
         }
@@ -695,10 +694,10 @@ pub fn extract_changed_paths(
                 if !paths.contains(&f.path) {
                     paths.push(f.path.clone());
                 }
-                if let GitFileDiffKind::Renamed { ref old_path } = f.kind {
-                    if !paths.contains(old_path) {
-                        paths.push(old_path.clone());
-                    }
+                if let GitFileDiffKind::Renamed { ref old_path } = f.kind
+                    && !paths.contains(old_path)
+                {
+                    paths.push(old_path.clone());
                 }
             }
             Ok(Ok((paths, snapshot)))

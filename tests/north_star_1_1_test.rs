@@ -395,7 +395,7 @@ fn test_north_star_1_1_seven_language_closed_loop_matrix() {
 
 #[test]
 fn test_north_star_1_1_failure_taxonomy_classification() {
-    let records = vec![
+    let records = [
         TaxonomyRecord {
             category: FailureTaxonomyCategory::Parser,
             description: "C# top-level statements without namespace wrappers".to_string(),

@@ -111,19 +111,15 @@ impl PriorityTier {
 /// Level of implementation detail for returned symbol entities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum DetailLevel {
     /// Compact signatures and metadata only (no excerpt bodies).
     Compact,
     /// Contracted signatures by default (empty structural bodies `{ /* ... */ }`).
+    #[default]
     Contracted,
     /// Complete implementation blocks when explicitly opted-in.
     Full,
-}
-
-impl Default for DetailLevel {
-    fn default() -> Self {
-        Self::Contracted
-    }
 }
 
 /// Semantic type of a context item.

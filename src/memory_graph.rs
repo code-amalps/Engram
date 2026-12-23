@@ -159,10 +159,10 @@ pub fn build_memory_graph(root: &Path, conn: &Connection) -> Result<()> {
             }
             ScopeLevel::Module => {
                 let mut mod_names = mem.scope.modules.clone();
-                if let Some(ref t) = mem.scope.target {
-                    if !mod_names.contains(t) {
-                        mod_names.push(t.clone());
-                    }
+                if let Some(ref t) = mem.scope.target
+                    && !mod_names.contains(t)
+                {
+                    mod_names.push(t.clone());
                 }
                 for m in &mod_names {
                     let mod_tag = format!("module:{m}");
@@ -286,10 +286,10 @@ pub fn query_governing_memories(
 
     let mut results = Vec::new();
     for r in rows.flatten() {
-        if let Ok(mem) = serde_json::from_str::<DurableMemory>(&r) {
-            if !results.iter().any(|m: &DurableMemory| m.id == mem.id) {
-                results.push(mem);
-            }
+        if let Ok(mem) = serde_json::from_str::<DurableMemory>(&r)
+            && !results.iter().any(|m: &DurableMemory| m.id == mem.id)
+        {
+            results.push(mem);
         }
     }
 

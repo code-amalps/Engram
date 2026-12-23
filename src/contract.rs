@@ -36,16 +36,12 @@ pub struct ExpectedTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[derive(Default)]
 pub enum RatificationStatus {
+    #[default]
     Unratified,
     Ratified,
     ExplicitOverride,
-}
-
-impl Default for RatificationStatus {
-    fn default() -> Self {
-        RatificationStatus::Unratified
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -307,50 +303,43 @@ pub fn list_all_contracts(root: &Path) -> Result<Vec<ChangeContract>> {
 
     // 1. Repo contracts (.engram/contracts/)
     let repo_dir = repo_contracts_dir(root);
-    if repo_dir.exists() {
-        if let Ok(entries) = fs::read_dir(&repo_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_file()
-                    && path.extension().and_then(|s| s.to_str()) == Some("json")
-                    && path.file_name().and_then(|s| s.to_str()) != Some("active.json")
-                {
-                    if let Ok(content) = fs::read_to_string(&path) {
-                        if let Ok(contract) = serde_json::from_str::<ChangeContract>(&content) {
-                            if seen.insert(contract.contract_id.clone()) {
-                                contracts.push(contract);
-                            }
-                        }
-                    }
-                }
+    if repo_dir.exists()
+        && let Ok(entries) = fs::read_dir(&repo_dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path.extension().and_then(|s| s.to_str()) == Some("json")
+                && path.file_name().and_then(|s| s.to_str()) != Some("active.json")
+                && let Ok(content) = fs::read_to_string(&path)
+                && let Ok(contract) = serde_json::from_str::<ChangeContract>(&content)
+                && seen.insert(contract.contract_id.clone())
+            {
+                contracts.push(contract);
             }
         }
     }
 
     // 2. Cache contracts (~/.cache/engram/<id>/contracts/)
-    if let Ok(dir) = cache_contracts_dir(root) {
-        if dir.exists() {
-            if let Ok(entries) = fs::read_dir(&dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_file()
-                        && path.extension().and_then(|s| s.to_str()) == Some("json")
-                        && path.file_name().and_then(|s| s.to_str()) != Some("active.json")
-                    {
-                        if let Ok(content) = fs::read_to_string(&path) {
-                            if let Ok(contract) = serde_json::from_str::<ChangeContract>(&content) {
-                                if seen.insert(contract.contract_id.clone()) {
-                                    contracts.push(contract);
-                                }
-                            }
-                        }
-                    }
-                }
+    if let Ok(dir) = cache_contracts_dir(root)
+        && dir.exists()
+        && let Ok(entries) = fs::read_dir(&dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path.extension().and_then(|s| s.to_str()) == Some("json")
+                && path.file_name().and_then(|s| s.to_str()) != Some("active.json")
+                && let Ok(content) = fs::read_to_string(&path)
+                && let Ok(contract) = serde_json::from_str::<ChangeContract>(&content)
+                && seen.insert(contract.contract_id.clone())
+            {
+                contracts.push(contract);
             }
         }
     }
 
-    contracts.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    contracts.sort_by_key(|c| std::cmp::Reverse(c.created_at));
     Ok(contracts)
 }
 
@@ -398,12 +387,12 @@ pub fn get_baseline_revision(root: &Path) -> String {
         .current_dir(root)
         .output();
 
-    if let Ok(out) = output {
-        if out.status.success() {
-            let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !sha.is_empty() {
-                return sha;
-            }
+    if let Ok(out) = output
+        && out.status.success()
+    {
+        let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !sha.is_empty() {
+            return sha;
         }
     }
     "WORKTREE".to_string()
@@ -465,13 +454,13 @@ pub fn validate_planned_boundaries(
 
         // 2. Check Project Constitution rules
         for r in &constitution_rules {
-            if let Some(ref fb) = r.forbidden {
-                if matches_boundary(&norm_pf, fb) {
-                    violations.push(format!(
-                        "Planned file '{}' violates constitution rule '{}' ({})",
-                        pf, r.name, r.id
-                    ));
-                }
+            if let Some(ref fb) = r.forbidden
+                && matches_boundary(&norm_pf, fb)
+            {
+                violations.push(format!(
+                    "Planned file '{}' violates constitution rule '{}' ({})",
+                    pf, r.name, r.id
+                ));
             }
         }
     }
@@ -526,8 +515,6 @@ pub fn extract_module(path: &str) -> String {
         } else {
             parts[1]
         }
-    } else if parts.len() >= 2 {
-        parts[0]
     } else {
         parts[0]
     };
@@ -906,10 +893,10 @@ pub fn create_contract_with_impact(
         if !expected_files.contains(&d.path) {
             expected_files.push(d.path.clone());
         }
-        if let Some(ref sym) = d.symbol_name {
-            if !expected_symbols.contains(sym) {
-                expected_symbols.push(sym.clone());
-            }
+        if let Some(ref sym) = d.symbol_name
+            && !expected_symbols.contains(sym)
+        {
+            expected_symbols.push(sym.clone());
         }
         derived_modules.insert(extract_module(&d.path));
     }
@@ -1627,14 +1614,13 @@ pub fn check_contract(root: &Path, options: &CheckOptions) -> CheckResult {
         );
     }
 
-    if options.check_provenance || options.base_commit.is_some() {
-        if contract.provenance.ratification_status == RatificationStatus::Unratified
-            && contract.version > 1
-        {
-            failure_reasons.push(
+    if (options.check_provenance || options.base_commit.is_some())
+        && contract.provenance.ratification_status == RatificationStatus::Unratified
+        && contract.version > 1
+    {
+        failure_reasons.push(
                 "CONTRACT_MODIFIED_IN_PR: Contract boundary was expanded after baseline commit. Explicit ratification required ('engram contract ratify <id>').".to_string(),
             );
-        }
     }
 
     // 5. Evaluate Classifications
@@ -1895,7 +1881,7 @@ pub fn format_check_markdown_summary(result: &CheckResult) -> String {
         for f in &result.failure_reasons {
             out.push_str(&format!("- **Error:** {}\n", f));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     if !result.changes.is_empty() {
@@ -1918,7 +1904,7 @@ pub fn format_check_markdown_summary(result: &CheckResult) -> String {
         for w in &result.advisory_warnings {
             out.push_str(&format!("- {}\n", w));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     out

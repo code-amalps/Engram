@@ -79,21 +79,21 @@ static COMPILED_CONTEXT_CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = On
 const MAX_CACHE_ENTRIES: usize = 64;
 
 pub fn clear_context_cache() {
-    if let Some(cache) = COMPILED_CONTEXT_CACHE.get() {
-        if let Ok(mut lock) = cache.lock() {
-            lock.clear();
-        }
+    if let Some(cache) = COMPILED_CONTEXT_CACHE.get()
+        && let Ok(mut lock) = cache.lock()
+    {
+        lock.clear();
     }
 }
 
 pub fn clear_workspace_cache(root: &Path) {
-    if let Some(cache) = COMPILED_CONTEXT_CACHE.get() {
-        if let Ok(mut lock) = cache.lock() {
-            let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-            let canon_str = canon.display().to_string();
-            let root_str = root.display().to_string();
-            lock.retain(|k, _| !k.starts_with(&canon_str) && !k.starts_with(&root_str));
-        }
+    if let Some(cache) = COMPILED_CONTEXT_CACHE.get()
+        && let Ok(mut lock) = cache.lock()
+    {
+        let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let canon_str = canon.display().to_string();
+        let root_str = root.display().to_string();
+        lock.retain(|k, _| !k.starts_with(&canon_str) && !k.starts_with(&root_str));
     }
 }
 
@@ -667,17 +667,14 @@ pub fn context_scoped_optimized(
         target_symbols
     );
 
-    if let Some(ref fp) = fingerprint {
-        if let Some(cache) = COMPILED_CONTEXT_CACHE.get() {
-            if let Ok(mut guard) = cache.lock() {
-                if let Some(entry) = guard.get_mut(&cache_key) {
-                    if &entry.fingerprint == fp {
-                        entry.last_accessed = std::time::Instant::now();
-                        return Ok(entry.result.clone());
-                    }
-                }
-            }
-        }
+    if let Some(ref fp) = fingerprint
+        && let Some(cache) = COMPILED_CONTEXT_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+        && let Some(entry) = guard.get_mut(&cache_key)
+        && &entry.fingerprint == fp
+    {
+        entry.last_accessed = std::time::Instant::now();
+        return Ok(entry.result.clone());
     }
 
     let terms = tokens(task);
@@ -696,15 +693,15 @@ pub fn context_scoped_optimized(
         let mut s = conn.prepare("SELECT path, language, excerpt FROM files")?;
         for r in s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
             let (path, lang, excerpt): (String, String, String) = r?;
-            if let Some(ref sub) = normalized_subpath {
-                if !(path == *sub || path.starts_with(&format!("{}/", sub))) {
-                    continue;
-                }
+            if let Some(ref sub) = normalized_subpath
+                && !(path == *sub || path.starts_with(&format!("{}/", sub)))
+            {
+                continue;
             }
-            if let Some(target_lang) = canonical_lang {
-                if lang != target_lang {
-                    continue;
-                }
+            if let Some(target_lang) = canonical_lang
+                && lang != target_lang
+            {
+                continue;
             }
             docs.push((path, lang, excerpt));
         }
@@ -763,10 +760,11 @@ pub fn context_scoped_optimized(
     let mut potential_symbols: Vec<String> = Vec::new();
     for word in task.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '.') {
         let w = word.trim_matches('.');
-        if w.len() >= 3 && (w.chars().any(|c| c.is_uppercase()) || w.contains('_')) {
-            if !potential_symbols.contains(&w.to_string()) {
-                potential_symbols.push(w.to_string());
-            }
+        if w.len() >= 3
+            && (w.chars().any(|c| c.is_uppercase()) || w.contains('_'))
+            && !potential_symbols.contains(&w.to_string())
+        {
+            potential_symbols.push(w.to_string());
         }
     }
 
@@ -880,7 +878,7 @@ pub fn context_scoped_optimized(
     }
 
     // 4.2b Bounded path-segment token boost so versioned/scoped paths (e.g. v4/classic/errors) outrank unrelated sibling modules
-    for (p, _) in &doc_map {
+    for p in doc_map.keys() {
         if is_test_path(p) || is_non_prod_support_path(p) {
             continue;
         }
@@ -955,11 +953,12 @@ pub fn context_scoped_optimized(
                     Some(tl) => lang == tl,
                     None => true,
                 };
-                if pass_sub && pass_lang {
-                    if let Ok(content) = std::fs::read_to_string(&disk_path) {
-                        doc_map.insert(clean.clone(), (lang.to_string(), content.clone()));
-                        docs.push((clean.clone(), lang.to_string(), content));
-                    }
+                if pass_sub
+                    && pass_lang
+                    && let Ok(content) = std::fs::read_to_string(&disk_path)
+                {
+                    doc_map.insert(clean.clone(), (lang.to_string(), content.clone()));
+                    docs.push((clean.clone(), lang.to_string(), content));
                 }
             }
         }
@@ -1031,51 +1030,50 @@ pub fn context_scoped_optimized(
         .and_then(|c| crate::knowledge_graph::KnowledgeGraphIndex::load_from_db(c).ok());
 
     // 4.4b Bounded KG label & 1-hop graph rerank signal (parity with engram_engage)
-    if let Some(ref kg_index) = kg_index_opt {
-        if !kg_index.nodes_by_id.is_empty() {
-            let mut visited_label_nodes: HashSet<String> = HashSet::new();
-            let mut graph_seed_candidates: Vec<String> = Vec::new();
-            for term in &terms {
-                if term.len() < 3 {
-                    continue;
-                }
-                if let Some(node_ids) = kg_index.label_to_nodes.get(term.as_str()) {
-                    for nid in node_ids.iter().take(24) {
-                        if !visited_label_nodes.insert(nid.clone()) {
-                            continue;
-                        }
-                        if let Some(node) = kg_index.nodes_by_id.get(nid) {
-                            let clean_p = node.relative_path.replace('\\', "/");
-                            if !clean_p.is_empty() && doc_map.contains_key(&clean_p) {
-                                *composite_scores.entry(clean_p.clone()).or_insert(0.0) += 6.0;
-                                let prov =
-                                    format!("KG label match '{}' in {}", node.label, clean_p);
-                                let list = provenance_map.entry(clean_p.clone()).or_default();
-                                if !list.contains(&prov) {
-                                    list.push(prov);
-                                }
-                                if graph_seed_candidates.len() < 3
-                                    && !is_container_module(&clean_p)
-                                    && !expansion_seeds.contains(&clean_p)
-                                    && !graph_seed_candidates.contains(&clean_p)
-                                {
-                                    graph_seed_candidates.push(clean_p);
-                                }
+    if let Some(ref kg_index) = kg_index_opt
+        && !kg_index.nodes_by_id.is_empty()
+    {
+        let mut visited_label_nodes: HashSet<String> = HashSet::new();
+        let mut graph_seed_candidates: Vec<String> = Vec::new();
+        for term in &terms {
+            if term.len() < 3 {
+                continue;
+            }
+            if let Some(node_ids) = kg_index.label_to_nodes.get(term.as_str()) {
+                for nid in node_ids.iter().take(24) {
+                    if !visited_label_nodes.insert(nid.clone()) {
+                        continue;
+                    }
+                    if let Some(node) = kg_index.nodes_by_id.get(nid) {
+                        let clean_p = node.relative_path.replace('\\', "/");
+                        if !clean_p.is_empty() && doc_map.contains_key(&clean_p) {
+                            *composite_scores.entry(clean_p.clone()).or_insert(0.0) += 6.0;
+                            let prov = format!("KG label match '{}' in {}", node.label, clean_p);
+                            let list = provenance_map.entry(clean_p.clone()).or_default();
+                            if !list.contains(&prov) {
+                                list.push(prov);
                             }
-                            if let Some(edges) = kg_index.incoming.get(&node.id) {
-                                for e in edges.iter().take(16) {
-                                    if matches!(
-                                        e.provenance.resolution_status,
-                                        crate::knowledge_graph::ResolutionStatus::External
-                                            | crate::knowledge_graph::ResolutionStatus::Unresolved
-                                    ) {
-                                        continue;
-                                    }
-                                    if let Some(src) = kg_index.nodes_by_id.get(&e.source_id) {
-                                        let np = src.relative_path.replace('\\', "/");
-                                        if !np.is_empty() && doc_map.contains_key(&np) {
-                                            *composite_scores.entry(np).or_insert(0.0) += 2.0;
-                                        }
+                            if graph_seed_candidates.len() < 3
+                                && !is_container_module(&clean_p)
+                                && !expansion_seeds.contains(&clean_p)
+                                && !graph_seed_candidates.contains(&clean_p)
+                            {
+                                graph_seed_candidates.push(clean_p);
+                            }
+                        }
+                        if let Some(edges) = kg_index.incoming.get(&node.id) {
+                            for e in edges.iter().take(16) {
+                                if matches!(
+                                    e.provenance.resolution_status,
+                                    crate::knowledge_graph::ResolutionStatus::External
+                                        | crate::knowledge_graph::ResolutionStatus::Unresolved
+                                ) {
+                                    continue;
+                                }
+                                if let Some(src) = kg_index.nodes_by_id.get(&e.source_id) {
+                                    let np = src.relative_path.replace('\\', "/");
+                                    if !np.is_empty() && doc_map.contains_key(&np) {
+                                        *composite_scores.entry(np).or_insert(0.0) += 2.0;
                                     }
                                 }
                             }
@@ -1083,9 +1081,9 @@ pub fn context_scoped_optimized(
                     }
                 }
             }
-            for gp in graph_seed_candidates {
-                expansion_seeds.push(gp);
-            }
+        }
+        for gp in graph_seed_candidates {
+            expansion_seeds.push(gp);
         }
     }
 
@@ -1116,11 +1114,12 @@ pub fn context_scoped_optimized(
                         Some(tl) => lang == tl,
                         None => true,
                     };
-                    if pass_sub && pass_lang {
-                        if let Ok(content) = std::fs::read_to_string(&disk_path) {
-                            doc_map.insert(clean.clone(), (lang.to_string(), content.clone()));
-                            docs.push((clean.clone(), lang.to_string(), content));
-                        }
+                    if pass_sub
+                        && pass_lang
+                        && let Ok(content) = std::fs::read_to_string(&disk_path)
+                    {
+                        doc_map.insert(clean.clone(), (lang.to_string(), content.clone()));
+                        docs.push((clean.clone(), lang.to_string(), content));
                     }
                 }
             }
@@ -1158,75 +1157,74 @@ pub fn context_scoped_optimized(
         let cone_depth = if kg_index_opt.is_some() { 1 } else { 2 };
         let run_sql_cone =
             !is_container_module(seed_path) && (kg_index_opt.is_none() || seed_idx < 3);
-        if run_sql_cone {
-            if let Ok(cone) =
+        if run_sql_cone
+            && let Ok(cone) =
                 crate::impact::compute_impact_cone(&conn, &root, seed_path, cone_depth)
-            {
-                for entity in cone.all_entities() {
-                    let clean_ent = entity.path.replace('\\', "/");
-                    if doc_map.contains_key(&clean_ent) {
-                        let cat_weight = match entity.category {
-                            crate::impact::ImpactCategory::Direct => 15.0,
-                            crate::impact::ImpactCategory::Implementation => 12.0,
-                            crate::impact::ImpactCategory::Test => 8.0,
-                            crate::impact::ImpactCategory::Caller => 7.0,
-                            crate::impact::ImpactCategory::ImportDependent => 4.0,
-                            crate::impact::ImpactCategory::Configuration => 3.5,
-                            crate::impact::ImpactCategory::Historical => 2.5,
-                        };
-                        let decay = 1.0 / (1.0 + entity.hop_distance as f64);
-                        let boost = cat_weight * decay;
-                        *composite_scores.entry(clean_ent.clone()).or_insert(0.0) += boost;
+        {
+            for entity in cone.all_entities() {
+                let clean_ent = entity.path.replace('\\', "/");
+                if doc_map.contains_key(&clean_ent) {
+                    let cat_weight = match entity.category {
+                        crate::impact::ImpactCategory::Direct => 15.0,
+                        crate::impact::ImpactCategory::Implementation => 12.0,
+                        crate::impact::ImpactCategory::Test => 8.0,
+                        crate::impact::ImpactCategory::Caller => 7.0,
+                        crate::impact::ImpactCategory::ImportDependent => 4.0,
+                        crate::impact::ImpactCategory::Configuration => 3.5,
+                        crate::impact::ImpactCategory::Historical => 2.5,
+                    };
+                    let decay = 1.0 / (1.0 + entity.hop_distance as f64);
+                    let boost = cat_weight * decay;
+                    *composite_scores.entry(clean_ent.clone()).or_insert(0.0) += boost;
 
-                        let prov = format!(
-                            "Impact {} (hop {}) via {} (reason: {})",
-                            entity.category.as_str(),
-                            entity.hop_distance,
-                            seed_path,
-                            entity.reason
-                        );
-                        let list = provenance_map.entry(clean_ent).or_default();
-                        if !list.contains(&prov) {
-                            list.push(prov);
-                        }
+                    let prov = format!(
+                        "Impact {} (hop {}) via {} (reason: {})",
+                        entity.category.as_str(),
+                        entity.hop_distance,
+                        seed_path,
+                        entity.reason
+                    );
+                    let list = provenance_map.entry(clean_ent).or_default();
+                    if !list.contains(&prov) {
+                        list.push(prov);
                     }
                 }
             }
         }
 
         // C. Graph neighbor expansion (IMPORTS, TESTS, IMPLEMENTS)
-        if !is_container_module(seed_path) {
-            if let Ok(neighbors) = traversal.neighbors(
+        if !is_container_module(seed_path)
+            && let Ok(neighbors) = traversal.neighbors(
                 seed_path,
                 &["IMPORTS", "TESTS", "IMPLEMENTS"],
                 Direction::Both,
                 2,
-            ) {
-                for edge in neighbors {
-                    let neighbor_path = if edge.source == *seed_path
-                        || edge.source.starts_with(&format!("{}::", seed_path))
-                    {
-                        edge.target.clone()
-                    } else {
-                        edge.source.clone()
-                    };
-                    let neighbor_file = neighbor_path.split("::").next().unwrap_or(&neighbor_path);
-                    let clean_neighbor = neighbor_file.replace('\\', "/");
+            )
+        {
+            for edge in neighbors {
+                let neighbor_path = if edge.source == *seed_path
+                    || edge.source.starts_with(&format!("{}::", seed_path))
+                {
+                    edge.target.clone()
+                } else {
+                    edge.source.clone()
+                };
+                let neighbor_file = neighbor_path.split("::").next().unwrap_or(&neighbor_path);
+                let clean_neighbor = neighbor_file.replace('\\', "/");
 
-                    if doc_map.contains_key(&clean_neighbor) {
-                        let boost = 3.0 * edge.confidence;
-                        *composite_scores
-                            .entry(clean_neighbor.clone())
-                            .or_insert(0.0) += boost;
+                if doc_map.contains_key(&clean_neighbor) {
+                    let boost = 3.0 * edge.confidence;
+                    *composite_scores
+                        .entry(clean_neighbor.clone())
+                        .or_insert(0.0) += boost;
 
-                        let prov = format!(
-                            "Graph {} edge via {} (confidence: {:.2})",
-                            edge.kind, seed_path, edge.confidence
-                        );
-                        let list = provenance_map.entry(clean_neighbor).or_default();
-                        if !list.contains(&prov) {
-                            list.push(prov);
-                        }
+                    let prov = format!(
+                        "Graph {} edge via {} (confidence: {:.2})",
+                        edge.kind, seed_path, edge.confidence
+                    );
+                    let list = provenance_map.entry(clean_neighbor).or_default();
+                    if !list.contains(&prov) {
+                        list.push(prov);
                     }
                 }
             }
@@ -1634,17 +1632,15 @@ pub fn context_scoped_optimized(
         let is_passive_container = is_container_module(&clean_path)
             || clean_path.eq_ignore_ascii_case("__init__.py")
             || clean_path.to_ascii_lowercase().ends_with("/__init__.py");
-        if !is_passive_container {
-            if let Some(provs) = provenance_map.get(path) {
-                let matches_direct = provs.iter().any(|p| {
-                    p.contains("Exact symbol match")
-                        || p.contains("Framework task companion")
-                        || p.contains("Impact DIRECT")
-                        || p.contains("Impact IMPLEMENTATION")
-                });
-                if matches_direct {
-                    return PackingTier::Tier1Direct;
-                }
+        if !is_passive_container && let Some(provs) = provenance_map.get(path) {
+            let matches_direct = provs.iter().any(|p| {
+                p.contains("Exact symbol match")
+                    || p.contains("Framework task companion")
+                    || p.contains("Impact DIRECT")
+                    || p.contains("Impact IMPLEMENTATION")
+            });
+            if matches_direct {
+                return PackingTier::Tier1Direct;
             }
         }
 
@@ -1741,10 +1737,10 @@ pub fn context_scoped_optimized(
         let compute_symbol_score = |sym_name: &str, sym_sig: &str| -> f64 {
             let mut sym_score = 0.0;
             let sym_lower = sym_name.to_ascii_lowercase();
-            if let Some(targets) = target_symbols {
-                if targets.iter().any(|t| t.eq_ignore_ascii_case(sym_name)) {
-                    sym_score += 5000.0;
-                }
+            if let Some(targets) = target_symbols
+                && targets.iter().any(|t| t.eq_ignore_ascii_case(sym_name))
+            {
+                sym_score += 5000.0;
             }
             if potential_symbols
                 .iter()
@@ -2085,7 +2081,7 @@ pub fn context_scoped_optimized(
         }
 
         let level = if score > 3.0 { 3 } else { 2 };
-        let full_est_tokens = (full_uncapped_chars + 3) / 4;
+        let full_est_tokens = full_uncapped_chars.div_ceil(4);
 
         // Deterministic compaction / range preservation for Tier0Mandatory on tight budgets
         if tier == PackingTier::Tier0Mandatory
@@ -2100,14 +2096,7 @@ pub fn context_scoped_optimized(
                 }
                 compacted.push_str(&sig_line);
             }
-            if estimate_tokens(&compacted) > remaining_tokens {
-                let (trimmed, _) = trim_text_to_char_budget(
-                    &content,
-                    remaining_tokens.saturating_mul(4),
-                    "\n// [TRUNCATED mandatory]\n",
-                );
-                compacted = trimmed;
-            } else if syms_meta.is_empty() {
+            if estimate_tokens(&compacted) > remaining_tokens || syms_meta.is_empty() {
                 let (trimmed, _) = trim_text_to_char_budget(
                     &content,
                     remaining_tokens.saturating_mul(4),
@@ -2381,14 +2370,13 @@ pub fn context_scoped_optimized(
     if let Some(fp) = fingerprint {
         let cache = COMPILED_CONTEXT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
         if let Ok(mut guard) = cache.lock() {
-            if guard.len() >= MAX_CACHE_ENTRIES {
-                if let Some((oldest_key, _)) = guard
+            if guard.len() >= MAX_CACHE_ENTRIES
+                && let Some((oldest_key, _)) = guard
                     .iter()
                     .min_by_key(|(_, entry)| entry.last_accessed)
                     .map(|(k, v)| (k.clone(), v.last_accessed))
-                {
-                    guard.remove(&oldest_key);
-                }
+            {
+                guard.remove(&oldest_key);
             }
             guard.insert(
                 cache_key,

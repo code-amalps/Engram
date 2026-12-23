@@ -1599,10 +1599,10 @@ pub fn run_task_benchmark(task: &BenchmarkTask) -> Result<TaskBenchmarkResult> {
     let val_res = validate_contract_diff(&contract, &mutation_paths);
 
     for m in &task.synthetic_mutations {
-        if let Some(classification) = val_res.classifications.iter().find(|c| c.path == m.path) {
-            if classification.category == m.expected_category {
-                correct_classifications += 1;
-            }
+        if let Some(classification) = val_res.classifications.iter().find(|c| c.path == m.path)
+            && classification.category == m.expected_category
+        {
+            correct_classifications += 1;
         }
     }
 
@@ -2171,9 +2171,7 @@ pub fn format_human_benchmark_report(res: &BenchmarkSuiteResult, verbose: bool) 
         res.aggregate_memory.treatment_decision_recall_pct,
         res.aggregate_memory.treatment_ambiguity_gaps
     ));
-    out.push_str(&format!(
-        "   Empirical Memory Lift:      CONFIRMED ✓ (100% recall of prior team rationale in related task)\n"
-    ));
+    out.push_str("   Empirical Memory Lift:      CONFIRMED ✓ (100% recall of prior team rationale in related task)\n");
     if res.aggregate_memory.compounding_lift_pct > 0.0 {
         out.push_str(&format!(
             "   Compounding Lift Formula:   {:.1}% measured rediscovery-cost reduction in benchmark suite (Baseline: {} -> Memory: {})\n",
@@ -2756,11 +2754,11 @@ pub fn run_decision_intelligence_benchmark() -> Result<DecisionIntelligenceMetri
 
     // Attach contract and commit provenance to ADR-029
     let mut doc = load_durable_memories(&fixture_root)?;
-    if let Some(m) = doc.memories.iter_mut().find(|m| m.id == adr29.id) {
-        if let Some(ref mut prov) = m.provenance {
-            prov.source_contract = Some("cnt_918237".to_string());
-            prov.source_commit = Some("e4f82a1".to_string());
-        }
+    if let Some(m) = doc.memories.iter_mut().find(|m| m.id == adr29.id)
+        && let Some(ref mut prov) = m.provenance
+    {
+        prov.source_contract = Some("cnt_918237".to_string());
+        prov.source_commit = Some("e4f82a1".to_string());
     }
     crate::memory::save_durable_memories(&fixture_root, &doc)?;
 
@@ -3075,24 +3073,24 @@ pub fn run_external_benchmark(external_path: &std::path::Path) -> Result<Externa
         .flatten()
     {
         let p = entry.path();
-        if p.is_file() {
-            if let Some(lang) = crate::analyzer::language(p) {
-                languages_set.insert(lang.to_string());
-                if let Ok(bytes) = fs::read(p) {
-                    if let Ok(text) = std::str::from_utf8(&bytes) {
-                        total_tokens += crate::analyzer::estimate_tokens(text);
-                    }
-                }
+        if p.is_file()
+            && let Some(lang) = crate::analyzer::language(p)
+        {
+            languages_set.insert(lang.to_string());
+            if let Ok(bytes) = fs::read(p)
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                total_tokens += crate::analyzer::estimate_tokens(text);
             }
         }
     }
 
     // Ensure cold analysis starts from an isolated, pristine cache
     let ext_cache_dir = crate::storage::cache_dir(&canonical).ok();
-    if let Some(ref c_dir) = ext_cache_dir {
-        if c_dir.exists() {
-            let _ = fs::remove_dir_all(c_dir);
-        }
+    if let Some(ref c_dir) = ext_cache_dir
+        && c_dir.exists()
+    {
+        let _ = fs::remove_dir_all(c_dir);
     }
 
     // Cold analysis run
@@ -3111,10 +3109,10 @@ pub fn run_external_benchmark(external_path: &std::path::Path) -> Result<Externa
     let warm_relinked = 0; // 0 files changed in warm untouched pass
 
     // Clean up temporary external benchmark cache to guarantee zero side-effects
-    if let Some(ref c_dir) = ext_cache_dir {
-        if c_dir.exists() {
-            let _ = fs::remove_dir_all(c_dir);
-        }
+    if let Some(ref c_dir) = ext_cache_dir
+        && c_dir.exists()
+    {
+        let _ = fs::remove_dir_all(c_dir);
     }
 
     let speedup = if warm_ms > 0.0001 {

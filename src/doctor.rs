@@ -308,7 +308,7 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
         if let Some(ref details) = report.event_chain_details {
             out.push_str(&format!("  Verification: {}\n", details));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     for item in &report.items {
@@ -331,7 +331,7 @@ pub fn format_doctor_report(report: &DoctorReport) -> String {
                 out.push_str(&format!("        • {}\n", a));
             }
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     out

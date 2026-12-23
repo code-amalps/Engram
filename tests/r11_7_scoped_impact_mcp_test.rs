@@ -960,7 +960,7 @@ fn test_r11_7_cross_language_preservation_py_go_rust_js() {
         .filter_map(|r| r["source"].as_str())
         .collect();
     assert!(
-        js_a_srcs.iter().any(|s| *s == "js_a/app.js"),
+        js_a_srcs.contains(&"js_a/app.js"),
         "Scoped js_a/route.js must retain js_a/app.js: {:?}",
         js_a_srcs
     );

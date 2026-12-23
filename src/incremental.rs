@@ -353,11 +353,12 @@ fn incremental_analyze_internal(
         );
 
         // Check if content hash and analysis key match database record
-        if let Some((old_hash, old_key)) = previously_analyzed.get(rel) {
-            if old_hash == &content_hash && old_key == &file_analysis_key {
-                unchanged_count += 1;
-                continue;
-            }
+        if let Some((old_hash, old_key)) = previously_analyzed.get(rel)
+            && old_hash == &content_hash
+            && old_key == &file_analysis_key
+        {
+            unchanged_count += 1;
+            continue;
         }
 
         // File modified or new: parse in Tier 1
@@ -419,12 +420,11 @@ fn incremental_analyze_internal(
     {
         if let Ok(mut st) = conn.prepare(
             "SELECT name FROM entities WHERE path = ?1 AND invalidated_at_revision IS NULL",
-        ) {
-            if let Ok(rows) = st.query_map(params![old_path], |r| r.get::<_, String>(0)) {
-                for row in rows.flatten() {
-                    if !tier1_affected_symbols.contains(&row) {
-                        tier1_affected_symbols.push(row);
-                    }
+        ) && let Ok(rows) = st.query_map(params![old_path], |r| r.get::<_, String>(0))
+        {
+            for row in rows.flatten() {
+                if !tier1_affected_symbols.contains(&row) {
+                    tier1_affected_symbols.push(row);
                 }
             }
         }
@@ -574,43 +574,43 @@ fn incremental_analyze_internal(
     // Re-link Tier 2 dependent entities: re-extract relationships for affected dependants
     for t2_file in &tier2_relinked_files {
         let abs_t2 = root.join(t2_file);
-        if let Ok(bytes) = fs::read(&abs_t2) {
-            if let Ok(parsed) = parse_file_ast(&root, t2_file, &bytes, &rev) {
-                // Count affected entities in dependent file
-                let ent_count: usize = tx.query_row(
+        if let Ok(bytes) = fs::read(&abs_t2)
+            && let Ok(parsed) = parse_file_ast(&root, t2_file, &bytes, &rev)
+        {
+            // Count affected entities in dependent file
+            let ent_count: usize = tx.query_row(
                     "SELECT COUNT(*) FROM entities WHERE path = ?1 AND invalidated_at_revision IS NULL",
                     params![t2_file],
                     |r| r.get(0),
                 ).unwrap_or(0);
-                tier2_relinked_entities += ent_count;
+            tier2_relinked_entities += ent_count;
 
-                // Invalidate old relationships for this dependent file
-                tx.execute(
+            // Invalidate old relationships for this dependent file
+            tx.execute(
                     "UPDATE relationships SET invalidated_at_revision = ?1 WHERE path = ?2 AND invalidated_at_revision IS NULL",
                     params![rev, t2_file],
                 )?;
 
-                // Re-insert fresh relationships
-                for r in parsed.relationships {
-                    let rel_id = format!(
-                        "rel_{}",
-                        &hash(
-                            format!("{}\0{}\0{}\0{}", parsed.file.path, r.kind, r.target, r.line)
-                                .as_bytes()
-                        )[..24]
-                    );
-                    let is_ext = if r.is_external { 1 } else { 0 };
-                    tx.execute(
+            // Re-insert fresh relationships
+            for r in parsed.relationships {
+                let rel_id = format!(
+                    "rel_{}",
+                    &hash(
+                        format!("{}\0{}\0{}\0{}", parsed.file.path, r.kind, r.target, r.line)
+                            .as_bytes()
+                    )[..24]
+                );
+                let is_ext = if r.is_external { 1 } else { 0 };
+                tx.execute(
                         "INSERT INTO relationships(source_id, target, kind, evidence, confidence, path, line, created_at_revision, is_external)
                          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                         params![r.source, r.target, r.kind, r.evidence, r.confidence, parsed.file.path, r.line as i64, rev, is_ext],
                     )?;
-                    tx.execute(
+                tx.execute(
                         "INSERT INTO evidence(evidence_id, target_id, target_type, tier, confidence, source_type, source_path, source_line, recorded_at, details_json)
                          VALUES(?1, ?2, 'RELATIONSHIP', 'EXTRACTED', ?3, 'TREE_SITTER', ?4, ?5, ?6, ?7)",
                         params![rel_id, r.confidence, parsed.file.path, r.line as i64, now(), json!({"edge_type": &r.kind}).to_string()],
                     ).ok();
-                }
             }
         }
     }
@@ -623,12 +623,11 @@ fn incremental_analyze_internal(
     if has_go {
         let mut go_file_asts = Vec::new();
         for (abs, rel) in &candidate_files {
-            if rel.ends_with(".go") {
-                if let Ok(content) = fs::read_to_string(abs) {
-                    if let Ok(ast) = crate::go_parser::extract_go_ast(&content) {
-                        go_file_asts.push((rel.clone(), ast));
-                    }
-                }
+            if rel.ends_with(".go")
+                && let Ok(content) = fs::read_to_string(abs)
+                && let Ok(ast) = crate::go_parser::extract_go_ast(&content)
+            {
+                go_file_asts.push((rel.clone(), ast));
             }
         }
         if !go_file_asts.is_empty() {

@@ -924,49 +924,49 @@ pub fn run_guard(root: &Path, options: &GuardOptions) -> GuardResult {
         }
 
         // Evaluate AST/dependency pattern rules if SQLite DB is available
-        if let Ok(conn) = db(&resolved_root) {
-            if let Ok(violations) = evaluate_rules(&resolved_root, &changed_files, &conn) {
-                for v in violations {
-                    let finding_id = format!("GUARD-CONST-{}", v.rule_id);
-                    if findings
-                        .iter()
-                        .any(|f| f.rule_id == finding_id && f.path.as_deref() == Some(&v.file_path))
-                    {
-                        continue;
-                    }
-                    if v.overridden {
-                        findings.push(GuardFinding {
-                            rule_id: finding_id,
-                            severity: FindingSeverity::Info,
-                            message: format!(
-                                "Constitution rule '{}' ({}) overridden: {}",
-                                v.rule_name,
-                                v.rule_id,
-                                v.override_reason.unwrap_or_default()
-                            ),
-                            path: Some(v.file_path),
-                            remediation: None,
-                        });
-                    } else {
-                        let severity = match v.severity {
-                            RuleSeverity::Error => policy.checks.constitution.severity,
-                            RuleSeverity::Warning => FindingSeverity::Warn,
-                            RuleSeverity::Info => FindingSeverity::Info,
-                        };
-                        findings.push(GuardFinding {
-                            rule_id: finding_id,
-                            severity,
-                            message: format!(
-                                "Constitution rule '{}' ({}) violated in '{}': {}",
-                                v.rule_name, v.rule_id, v.file_path, v.message
-                            ),
-                            path: Some(v.file_path),
-                            remediation: Some(
-                                "Adjust implementation to satisfy constitutional boundary rule"
-                                    .to_string(),
-                            ),
-                        });
-                    }
+        if let Ok(conn) = db(&resolved_root)
+            && let Ok(violations) = evaluate_rules(&resolved_root, &changed_files, &conn)
+        {
+            for v in violations {
+                let finding_id = format!("GUARD-CONST-{}", v.rule_id);
+                if findings
+                    .iter()
+                    .any(|f| f.rule_id == finding_id && f.path.as_deref() == Some(&v.file_path))
+                {
+                    continue;
+                }
+                if v.overridden {
+                    findings.push(GuardFinding {
+                        rule_id: finding_id,
+                        severity: FindingSeverity::Info,
+                        message: format!(
+                            "Constitution rule '{}' ({}) overridden: {}",
+                            v.rule_name,
+                            v.rule_id,
+                            v.override_reason.unwrap_or_default()
+                        ),
+                        path: Some(v.file_path),
+                        remediation: None,
+                    });
+                } else {
+                    let severity = match v.severity {
+                        RuleSeverity::Error => policy.checks.constitution.severity,
+                        RuleSeverity::Warning => FindingSeverity::Warn,
+                        RuleSeverity::Info => FindingSeverity::Info,
+                    };
+                    findings.push(GuardFinding {
+                        rule_id: finding_id,
+                        severity,
+                        message: format!(
+                            "Constitution rule '{}' ({}) violated in '{}': {}",
+                            v.rule_name, v.rule_id, v.file_path, v.message
+                        ),
+                        path: Some(v.file_path),
+                        remediation: Some(
+                            "Adjust implementation to satisfy constitutional boundary rule"
+                                .to_string(),
+                        ),
+                    });
                 }
             }
         }
@@ -997,24 +997,22 @@ pub fn run_guard(root: &Path, options: &GuardOptions) -> GuardResult {
                         "SELECT name, kind FROM entity_versions WHERE path=?1 AND invalidated_at_revision IS NULL LIMIT 5",
                     )
                     .ok();
-                if let Some(ref mut s) = stmt {
-                    if let Ok(rows) = s.query_map([file], |r| {
+                if let Some(ref mut s) = stmt
+                    && let Ok(rows) = s.query_map([file], |r| {
                         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    }) {
-                        for row in rows.flatten() {
-                            let sym_name = row.0;
-                            if !analyzed_symbols.insert(sym_name.clone()) {
-                                continue;
-                            }
-                            if let Ok(cone) =
-                                compute_impact_cone(&conn, &resolved_root, &sym_name, 2)
-                            {
-                                for entity in cone.all_entities() {
-                                    if let Some(ref name) = entity.symbol_name {
-                                        all_affected.insert(format!("{}::{}", entity.path, name));
-                                    } else {
-                                        all_affected.insert(entity.path.clone());
-                                    }
+                    })
+                {
+                    for row in rows.flatten() {
+                        let sym_name = row.0;
+                        if !analyzed_symbols.insert(sym_name.clone()) {
+                            continue;
+                        }
+                        if let Ok(cone) = compute_impact_cone(&conn, &resolved_root, &sym_name, 2) {
+                            for entity in cone.all_entities() {
+                                if let Some(ref name) = entity.symbol_name {
+                                    all_affected.insert(format!("{}::{}", entity.path, name));
+                                } else {
+                                    all_affected.insert(entity.path.clone());
                                 }
                             }
                         }
@@ -1355,7 +1353,7 @@ pub fn format_guard_markdown_summary(result: &GuardResult) -> String {
     if let Some(ref cid) = result.context.contract_id {
         out.push_str(&format!("| **Active Contract** | `{}` |\n", cid));
     }
-    out.push_str("\n");
+    out.push('\n');
 
     if !result.findings.is_empty() {
         out.push_str("#### Findings\n\n");
@@ -1373,7 +1371,7 @@ pub fn format_guard_markdown_summary(result: &GuardResult) -> String {
                 icon, f.rule_id, f.message, path_str
             ));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     out.push_str("<details><summary>Checks Overview</summary>\n\n");

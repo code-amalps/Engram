@@ -14,53 +14,51 @@ pub fn extract_call_target_v2(n: Node, src: &[u8], lang: &str) -> Option<String>
     }
     match lang {
         "typescript" | "javascript" => {
-            if n.kind() == "call_expression" {
-                if let Some(func) = n.child_by_field_name("function") {
-                    if func.kind() == "identifier" {
-                        let name = node_text(func, src);
-                        if name == "require" || name == "import" {
-                            return None;
-                        }
-                        return Some(name);
-                    } else if func.kind() == "import" {
+            if n.kind() == "call_expression"
+                && let Some(func) = n.child_by_field_name("function")
+            {
+                if func.kind() == "identifier" {
+                    let name = node_text(func, src);
+                    if name == "require" || name == "import" {
                         return None;
-                    } else if func.kind() == "member_expression" {
-                        let prop = func
+                    }
+                    return Some(name);
+                } else if func.kind() == "import" {
+                    return None;
+                } else if func.kind() == "member_expression" {
+                    let prop = func
+                        .child_by_field_name("property")
+                        .map(|p| node_text(p, src))
+                        .unwrap_or_default();
+                    if prop.is_empty() {
+                        return None;
+                    }
+                    if let Some(obj) = func.child_by_field_name("object")
+                        && obj.kind() == "member_expression"
+                        && let Some(q) = obj
                             .child_by_field_name("property")
                             .map(|p| node_text(p, src))
-                            .unwrap_or_default();
-                        if prop.is_empty() {
-                            return None;
-                        }
-                        if let Some(obj) = func.child_by_field_name("object") {
-                            if obj.kind() == "member_expression" {
-                                if let Some(q) = obj
-                                    .child_by_field_name("property")
-                                    .map(|p| node_text(p, src))
-                                    .filter(|p| !p.is_empty() && p != "this" && p != "super")
-                                {
-                                    return Some(format!("{q}.{prop}"));
-                                }
-                            }
-                        }
-                        return Some(prop);
+                            .filter(|p| !p.is_empty() && p != "this" && p != "super")
+                    {
+                        return Some(format!("{q}.{prop}"));
                     }
+                    return Some(prop);
                 }
             }
         }
         "python" => {
-            if n.kind() == "call" {
-                if let Some(func) = n.child_by_field_name("function") {
-                    if func.kind() == "identifier" {
-                        return Some(node_text(func, src));
-                    } else if func.kind() == "attribute" {
-                        let attr = func
-                            .child_by_field_name("attribute")
-                            .map(|a| node_text(a, src))
-                            .unwrap_or_default();
-                        if !attr.is_empty() {
-                            return Some(attr);
-                        }
+            if n.kind() == "call"
+                && let Some(func) = n.child_by_field_name("function")
+            {
+                if func.kind() == "identifier" {
+                    return Some(node_text(func, src));
+                } else if func.kind() == "attribute" {
+                    let attr = func
+                        .child_by_field_name("attribute")
+                        .map(|a| node_text(a, src))
+                        .unwrap_or_default();
+                    if !attr.is_empty() {
+                        return Some(attr);
                     }
                 }
             }
@@ -91,10 +89,10 @@ pub fn extract_call_target_v2(n: Node, src: &[u8], lang: &str) -> Option<String>
                             }
                         }
                         return Some(field);
-                    } else if func.kind() == "generic_function" {
-                        if let Some(gf) = func.child_by_field_name("function") {
-                            return Some(node_text(gf, src));
-                        }
+                    } else if func.kind() == "generic_function"
+                        && let Some(gf) = func.child_by_field_name("function")
+                    {
+                        return Some(node_text(gf, src));
                     }
                 }
             } else if n.kind() == "method_call_expression" {
@@ -116,53 +114,49 @@ pub fn extract_call_target_v2(n: Node, src: &[u8], lang: &str) -> Option<String>
                         }
                     }
                 }
-            } else if n.kind() == "macro_invocation" {
-                if let Some(mac) = n.child_by_field_name("macro") {
-                    let txt = node_text(mac, src);
-                    if !matches!(
-                        txt.as_str(),
-                        "println"
-                            | "eprintln"
-                            | "format"
-                            | "vec"
-                            | "assert"
-                            | "assert_eq"
-                            | "assert_ne"
-                            | "debug_assert"
-                    ) {
-                        return Some(txt);
-                    }
+            } else if n.kind() == "macro_invocation"
+                && let Some(mac) = n.child_by_field_name("macro")
+            {
+                let txt = node_text(mac, src);
+                if !matches!(
+                    txt.as_str(),
+                    "println"
+                        | "eprintln"
+                        | "format"
+                        | "vec"
+                        | "assert"
+                        | "assert_eq"
+                        | "assert_ne"
+                        | "debug_assert"
+                ) {
+                    return Some(txt);
                 }
             }
         }
         "java" => {
-            if n.kind() == "method_invocation" {
-                if let Some(name) = n.child_by_field_name("name") {
-                    return Some(node_text(name, src));
-                }
+            if n.kind() == "method_invocation"
+                && let Some(name) = n.child_by_field_name("name")
+            {
+                return Some(node_text(name, src));
             }
         }
-        "csharp" => {
-            if n.kind() == "invocation_expression" {
-                // tree-sitter-c-sharp 0.23.5 uses field "function" (older grammars used "expression")
-                if let Some(expr) = n
-                    .child_by_field_name("function")
-                    .or_else(|| n.child_by_field_name("expression"))
+        "csharp" if n.kind() == "invocation_expression" => {
+            // tree-sitter-c-sharp 0.23.5 uses field "function" (older grammars used "expression")
+            if let Some(expr) = n
+                .child_by_field_name("function")
+                .or_else(|| n.child_by_field_name("expression"))
+            {
+                if expr.kind() == "identifier" {
+                    return Some(node_text(expr, src));
+                } else if expr.kind() == "generic_name" {
+                    return extract_simple_type_name(expr, src);
+                } else if expr.kind() == "member_access_expression"
+                    && let Some(name) = expr
+                        .child_by_field_name("name")
+                        .and_then(|nm| extract_simple_type_name(nm, src))
+                    && !name.is_empty()
                 {
-                    if expr.kind() == "identifier" {
-                        return Some(node_text(expr, src));
-                    } else if expr.kind() == "generic_name" {
-                        return extract_simple_type_name(expr, src);
-                    } else if expr.kind() == "member_access_expression" {
-                        if let Some(name) = expr
-                            .child_by_field_name("name")
-                            .and_then(|nm| extract_simple_type_name(nm, src))
-                        {
-                            if !name.is_empty() {
-                                return Some(name);
-                            }
-                        }
-                    }
+                    return Some(name);
                 }
             }
         }
@@ -488,14 +482,13 @@ fn parse_cargo_package_name(text: &str) -> Option<String> {
             in_pkg = line == "[package]";
             continue;
         }
-        if in_pkg {
-            if let Some(rest) = line.strip_prefix("name") {
-                if let Some(val) = rest.trim().strip_prefix('=') {
-                    let clean = val.trim().trim_matches(|c| c == '"' || c == '\'');
-                    if !clean.is_empty() {
-                        return Some(clean.replace('-', "_"));
-                    }
-                }
+        if in_pkg
+            && let Some(rest) = line.strip_prefix("name")
+            && let Some(val) = rest.trim().strip_prefix('=')
+        {
+            let clean = val.trim().trim_matches(|c| c == '"' || c == '\'');
+            if !clean.is_empty() {
+                return Some(clean.replace('-', "_"));
             }
         }
     }
@@ -591,15 +584,15 @@ fn expand_dir_glob(root: &Path, pattern: &str) -> Vec<String> {
         let mut out = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for ent in entries.flatten() {
-                if ent.path().is_dir() {
-                    if let Some(name) = ent.file_name().to_str() {
-                        let rel = if prefix.is_empty() {
-                            name.to_string()
-                        } else {
-                            format!("{prefix}/{name}")
-                        };
-                        out.push(rel);
-                    }
+                if ent.path().is_dir()
+                    && let Some(name) = ent.file_name().to_str()
+                {
+                    let rel = if prefix.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{prefix}/{name}")
+                    };
+                    out.push(rel);
                 }
             }
         }
@@ -625,10 +618,9 @@ pub fn load_workspace_manifest_info(root: &Path) -> WorkspaceManifestInfo {
             for rel_dir in expand_dir_glob(root, &member) {
                 if let Ok(sub_toml) =
                     std::fs::read_to_string(root.join(&rel_dir).join("Cargo.toml"))
+                    && let Some(sub_name) = parse_cargo_package_name(&sub_toml)
                 {
-                    if let Some(sub_name) = parse_cargo_package_name(&sub_toml) {
-                        info.rust_crate_dirs.insert(sub_name, rel_dir);
-                    }
+                    info.rust_crate_dirs.insert(sub_name, rel_dir);
                 }
             }
         }
@@ -638,10 +630,9 @@ pub fn load_workspace_manifest_info(root: &Path) -> WorkspaceManifestInfo {
                 for rel_dir in expand_dir_glob(root, &format!("{sub_root}/*")) {
                     if let Ok(sub_toml) =
                         std::fs::read_to_string(root.join(&rel_dir).join("Cargo.toml"))
+                        && let Some(sub_name) = parse_cargo_package_name(&sub_toml)
                     {
-                        if let Some(sub_name) = parse_cargo_package_name(&sub_toml) {
-                            info.rust_crate_dirs.entry(sub_name).or_insert(rel_dir);
-                        }
+                        info.rust_crate_dirs.entry(sub_name).or_insert(rel_dir);
                     }
                 }
             }
@@ -684,12 +675,12 @@ pub fn load_workspace_manifest_info(root: &Path) -> WorkspaceManifestInfo {
                 if let Ok(xml) = std::fs::read_to_string(&p) {
                     for line in xml.lines() {
                         let t = line.trim();
-                        if let Some(rest) = t.strip_prefix("<RootNamespace>") {
-                            if let Some(ns) = rest.strip_suffix("</RootNamespace>") {
-                                let ns_t = ns.trim();
-                                if !ns_t.is_empty() {
-                                    info.csharp_namespaces.insert(ns_t.to_string());
-                                }
+                        if let Some(rest) = t.strip_prefix("<RootNamespace>")
+                            && let Some(ns) = rest.strip_suffix("</RootNamespace>")
+                        {
+                            let ns_t = ns.trim();
+                            if !ns_t.is_empty() {
+                                info.csharp_namespaces.insert(ns_t.to_string());
                             }
                         }
                     }
@@ -794,10 +785,10 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             return;
         }
         "generic_name" => {
-            if let Some(base) = extract_simple_type_name(n, src) {
-                if !is_primitive_or_builtin(&base, lang) {
-                    out.push(base);
-                }
+            if let Some(base) = extract_simple_type_name(n, src)
+                && !is_primitive_or_builtin(&base, lang)
+            {
+                out.push(base);
             }
             if let Some(args) = n
                 .children(&mut n.walk())
@@ -808,14 +799,12 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             return;
         }
         "generic_type" => {
-            if let Some(nm) = n.child_by_field_name("name") {
-                if !(lang == "rust" && is_rust_stdlib_path(&node_text(nm, src))) {
-                    if let Some(base) = extract_simple_type_name(nm, src) {
-                        if !is_primitive_or_builtin(&base, lang) {
-                            out.push(base);
-                        }
-                    }
-                }
+            if let Some(nm) = n.child_by_field_name("name")
+                && !(lang == "rust" && is_rust_stdlib_path(&node_text(nm, src)))
+                && let Some(base) = extract_simple_type_name(nm, src)
+                && !is_primitive_or_builtin(&base, lang)
+            {
+                out.push(base);
             }
             if let Some(ta) = n.child_by_field_name("type_arguments") {
                 collect_type_names_recursive(ta, src, lang, out);
@@ -826,18 +815,18 @@ fn collect_type_names_recursive(n: Node, src: &[u8], lang: &str, out: &mut Vec<S
             if lang == "rust" && is_rust_stdlib_path(&node_text(n, src)) {
                 return;
             }
-            if let Some(base) = extract_simple_type_name(n, src) {
-                if !is_primitive_or_builtin(&base, lang) {
-                    out.push(base);
-                }
+            if let Some(base) = extract_simple_type_name(n, src)
+                && !is_primitive_or_builtin(&base, lang)
+            {
+                out.push(base);
             }
             return;
         }
         "attribute" if lang == "python" => {
-            if let Some(base) = extract_simple_type_name(n, src) {
-                if !is_primitive_or_builtin(&base, lang) {
-                    out.push(base);
-                }
+            if let Some(base) = extract_simple_type_name(n, src)
+                && !is_primitive_or_builtin(&base, lang)
+            {
+                out.push(base);
             }
             return;
         }
@@ -1054,12 +1043,11 @@ fn extract_csharp_node(
         "field_declaration" | "local_declaration_statement" => {
             let mut c = n.walk();
             for ch in n.children(&mut c) {
-                if ch.kind() == "variable_declaration" {
-                    if let Some(ty) = ch.child_by_field_name("type") {
-                        if node_text(ty, src) != "var" {
-                            push_type_refs(ty, src, path, "csharp", "CSHARP_TYPE_REF", line, rels);
-                        }
-                    }
+                if ch.kind() == "variable_declaration"
+                    && let Some(ty) = ch.child_by_field_name("type")
+                    && node_text(ty, src) != "var"
+                {
+                    push_type_refs(ty, src, path, "csharp", "CSHARP_TYPE_REF", line, rels);
                 }
             }
         }
@@ -1095,26 +1083,26 @@ fn extract_csharp_node(
             }
         }
         "member_access_expression" => {
-            if let Some(lhs) = n.child_by_field_name("expression") {
-                if lhs.kind() == "identifier" {
-                    let ident = node_text(lhs, src);
-                    let trimmed = ident.trim();
-                    if trimmed
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase())
-                        && !is_primitive_or_builtin(trimmed, "csharp")
-                    {
-                        rels.push(Relationship {
-                            source: path.into(),
-                            target: trimmed.to_string(),
-                            kind: "REFERENCES".into(),
-                            evidence: "CSHARP_TYPE_REF".into(),
-                            confidence: 0.90,
-                            line,
-                            is_external: false,
-                        });
-                    }
+            if let Some(lhs) = n.child_by_field_name("expression")
+                && lhs.kind() == "identifier"
+            {
+                let ident = node_text(lhs, src);
+                let trimmed = ident.trim();
+                if trimmed
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_uppercase())
+                    && !is_primitive_or_builtin(trimmed, "csharp")
+                {
+                    rels.push(Relationship {
+                        source: path.into(),
+                        target: trimmed.to_string(),
+                        kind: "REFERENCES".into(),
+                        evidence: "CSHARP_TYPE_REF".into(),
+                        confidence: 0.90,
+                        line,
+                        is_external: false,
+                    });
                 }
             }
         }
@@ -1173,18 +1161,18 @@ fn extract_ts_node(
                                         .filter(|c| c.kind() == "identifier")
                                         .last()
                                         .map(|c| node_text(c, src));
-                                    if let Some(ns_alias) = alias_opt {
-                                        if !ns_alias.is_empty() {
-                                            rels.push(Relationship {
-                                                source: path.into(),
-                                                target: format!("{target}::* AS {ns_alias}"),
-                                                kind: "IMPORTS_SYMBOL".into(),
-                                                evidence: "TREE_SITTER_NAMESPACE_IMPORT".into(),
-                                                confidence: 0.96,
-                                                line: ic_child.start_position().row + 1,
-                                                is_external: is_ext,
-                                            });
-                                        }
+                                    if let Some(ns_alias) = alias_opt
+                                        && !ns_alias.is_empty()
+                                    {
+                                        rels.push(Relationship {
+                                            source: path.into(),
+                                            target: format!("{target}::* AS {ns_alias}"),
+                                            kind: "IMPORTS_SYMBOL".into(),
+                                            evidence: "TREE_SITTER_NAMESPACE_IMPORT".into(),
+                                            confidence: 0.96,
+                                            line: ic_child.start_position().row + 1,
+                                            is_external: is_ext,
+                                        });
                                     }
                                 } else if ic_child.kind() == "named_imports" {
                                     let mut ni_cursor = ic_child.walk();
@@ -1294,30 +1282,28 @@ fn extract_ts_node(
         "call_expression" => {
             if let Some(func) = n.child_by_field_name("function") {
                 let ftxt = node_text(func, src);
-                if ftxt == "require" || ftxt == "import" {
-                    if let Some(args) = n.child_by_field_name("arguments") {
-                        let mut ac = args.walk();
-                        if let Some(first_str) = args.named_children(&mut ac).next() {
-                            if first_str.kind() == "string" || first_str.kind() == "template_string"
-                            {
-                                let raw = node_text(first_str, src);
-                                let spec = raw.trim_matches(|c| {
-                                    c == '\'' || c == '"' || c == '`' || c == ' '
-                                });
-                                if !spec.is_empty() && !spec.contains("${") {
-                                    let target = resolve_import_path(path, spec);
-                                    let is_ext = is_known_external_package(&target, "typescript");
-                                    rels.push(Relationship {
-                                        source: path.into(),
-                                        target,
-                                        kind: "IMPORTS".into(),
-                                        evidence: "DYNAMIC_OR_CJS_IMPORT".into(),
-                                        confidence: 0.95,
-                                        line,
-                                        is_external: is_ext,
-                                    });
-                                }
-                            }
+                if (ftxt == "require" || ftxt == "import")
+                    && let Some(args) = n.child_by_field_name("arguments")
+                {
+                    let mut ac = args.walk();
+                    if let Some(first_str) = args.named_children(&mut ac).next()
+                        && (first_str.kind() == "string" || first_str.kind() == "template_string")
+                    {
+                        let raw = node_text(first_str, src);
+                        let spec =
+                            raw.trim_matches(|c| c == '\'' || c == '"' || c == '`' || c == ' ');
+                        if !spec.is_empty() && !spec.contains("${") {
+                            let target = resolve_import_path(path, spec);
+                            let is_ext = is_known_external_package(&target, "typescript");
+                            rels.push(Relationship {
+                                source: path.into(),
+                                target,
+                                kind: "IMPORTS".into(),
+                                evidence: "DYNAMIC_OR_CJS_IMPORT".into(),
+                                confidence: 0.95,
+                                line,
+                                is_external: is_ext,
+                            });
                         }
                     }
                 }
@@ -1333,34 +1319,33 @@ fn extract_ts_node(
                             if let Some(val) = hchild
                                 .child_by_field_name("value")
                                 .and_then(|v| extract_simple_type_name(v, src))
+                                && !is_primitive_or_builtin(&val, "typescript")
                             {
-                                if !is_primitive_or_builtin(&val, "typescript") {
-                                    rels.push(Relationship {
-                                        source: path.into(),
-                                        target: val,
-                                        kind: "INHERITS".into(),
-                                        evidence: "TS_CLASS_EXTENDS".into(),
-                                        confidence: 0.98,
-                                        line: hchild.start_position().row + 1,
-                                        is_external: false,
-                                    });
-                                }
+                                rels.push(Relationship {
+                                    source: path.into(),
+                                    target: val,
+                                    kind: "INHERITS".into(),
+                                    evidence: "TS_CLASS_EXTENDS".into(),
+                                    confidence: 0.98,
+                                    line: hchild.start_position().row + 1,
+                                    is_external: false,
+                                });
                             }
                         } else if hchild.kind() == "implements_clause" {
                             let mut ic = hchild.walk();
                             for iface in hchild.named_children(&mut ic) {
-                                if let Some(iname) = extract_simple_type_name(iface, src) {
-                                    if !is_primitive_or_builtin(&iname, "typescript") {
-                                        rels.push(Relationship {
-                                            source: path.into(),
-                                            target: iname,
-                                            kind: "IMPLEMENTS".into(),
-                                            evidence: "TS_CLASS_IMPLEMENTS".into(),
-                                            confidence: 0.98,
-                                            line: iface.start_position().row + 1,
-                                            is_external: false,
-                                        });
-                                    }
+                                if let Some(iname) = extract_simple_type_name(iface, src)
+                                    && !is_primitive_or_builtin(&iname, "typescript")
+                                {
+                                    rels.push(Relationship {
+                                        source: path.into(),
+                                        target: iname,
+                                        kind: "IMPLEMENTS".into(),
+                                        evidence: "TS_CLASS_IMPLEMENTS".into(),
+                                        confidence: 0.98,
+                                        line: iface.start_position().row + 1,
+                                        is_external: false,
+                                    });
                                 }
                             }
                         }
@@ -1374,38 +1359,37 @@ fn extract_ts_node(
                 if ch.kind() == "extends_type_clause" {
                     let mut ec = ch.walk();
                     for ext_ty in ch.named_children(&mut ec) {
-                        if let Some(name) = extract_simple_type_name(ext_ty, src) {
-                            if !is_primitive_or_builtin(&name, "typescript") {
-                                rels.push(Relationship {
-                                    source: path.into(),
-                                    target: name,
-                                    kind: "INHERITS".into(),
-                                    evidence: "TS_INTERFACE_EXTENDS".into(),
-                                    confidence: 0.98,
-                                    line: ext_ty.start_position().row + 1,
-                                    is_external: false,
-                                });
-                            }
+                        if let Some(name) = extract_simple_type_name(ext_ty, src)
+                            && !is_primitive_or_builtin(&name, "typescript")
+                        {
+                            rels.push(Relationship {
+                                source: path.into(),
+                                target: name,
+                                kind: "INHERITS".into(),
+                                evidence: "TS_INTERFACE_EXTENDS".into(),
+                                confidence: 0.98,
+                                line: ext_ty.start_position().row + 1,
+                                is_external: false,
+                            });
                         }
                     }
                 }
             }
         }
         "new_expression" => {
-            if let Some(ctor) = n.child_by_field_name("constructor") {
-                if let Some(name) = extract_simple_type_name(ctor, src) {
-                    if !is_primitive_or_builtin(&name, "typescript") {
-                        rels.push(Relationship {
-                            source: path.into(),
-                            target: name,
-                            kind: "REFERENCES".into(),
-                            evidence: "TS_NEW_EXPRESSION".into(),
-                            confidence: 0.94,
-                            line,
-                            is_external: false,
-                        });
-                    }
-                }
+            if let Some(ctor) = n.child_by_field_name("constructor")
+                && let Some(name) = extract_simple_type_name(ctor, src)
+                && !is_primitive_or_builtin(&name, "typescript")
+            {
+                rels.push(Relationship {
+                    source: path.into(),
+                    target: name,
+                    kind: "REFERENCES".into(),
+                    evidence: "TS_NEW_EXPRESSION".into(),
+                    confidence: 0.94,
+                    line,
+                    is_external: false,
+                });
             }
         }
         "type_annotation" => {
@@ -1480,8 +1464,8 @@ fn extract_python_node(
 
                 let is_wildcard = {
                     let mut wc = n.walk();
-                    let found = n.children(&mut wc).any(|ch| ch.kind() == "wildcard_import");
-                    found
+
+                    n.children(&mut wc).any(|ch| ch.kind() == "wildcard_import")
                 };
                 if is_wildcard {
                     let reexp_target = if is_rel {
@@ -1551,18 +1535,18 @@ fn extract_python_node(
             if let Some(supers) = n.child_by_field_name("superclasses") {
                 let mut sc = supers.walk();
                 for base in supers.named_children(&mut sc) {
-                    if let Some(name) = extract_simple_type_name(base, src) {
-                        if !is_primitive_or_builtin(&name, "python") {
-                            rels.push(Relationship {
-                                source: path.into(),
-                                target: name,
-                                kind: "INHERITS".into(),
-                                evidence: "PYTHON_CLASS_BASE".into(),
-                                confidence: 0.97,
-                                line: base.start_position().row + 1,
-                                is_external: false,
-                            });
-                        }
+                    if let Some(name) = extract_simple_type_name(base, src)
+                        && !is_primitive_or_builtin(&name, "python")
+                    {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: name,
+                            kind: "INHERITS".into(),
+                            evidence: "PYTHON_CLASS_BASE".into(),
+                            confidence: 0.97,
+                            line: base.start_position().row + 1,
+                            is_external: false,
+                        });
                     }
                 }
             }
@@ -1574,21 +1558,21 @@ fn extract_python_node(
             if let Some(func) = n.child_by_field_name("function") {
                 let fn_txt = node_text(func, src);
                 let tail = fn_txt.rsplit('.').next().unwrap_or("");
-                if matches!(tail, "isinstance" | "issubclass" | "raises") {
-                    if let Some(args) = n.child_by_field_name("arguments") {
-                        let mut ac = args.walk();
-                        for (idx, arg) in args.named_children(&mut ac).enumerate() {
-                            if tail == "raises" || idx >= 1 {
-                                push_type_refs(
-                                    arg,
-                                    src,
-                                    path,
-                                    "python",
-                                    "PYTHON_RUNTIME_TYPE_CHECK",
-                                    line,
-                                    rels,
-                                );
-                            }
+                if matches!(tail, "isinstance" | "issubclass" | "raises")
+                    && let Some(args) = n.child_by_field_name("arguments")
+                {
+                    let mut ac = args.walk();
+                    for (idx, arg) in args.named_children(&mut ac).enumerate() {
+                        if tail == "raises" || idx >= 1 {
+                            push_type_refs(
+                                arg,
+                                src,
+                                path,
+                                "python",
+                                "PYTHON_RUNTIME_TYPE_CHECK",
+                                line,
+                                rels,
+                            );
                         }
                     }
                 }
@@ -1695,11 +1679,11 @@ fn extract_rust_node(
         "use_declaration" => {
             let is_pub_use = {
                 let mut vc = n.walk();
-                let found = n.children(&mut vc).any(|ch| {
+
+                n.children(&mut vc).any(|ch| {
                     ch.kind() == "visibility_modifier"
                         && node_text(ch, src).trim().starts_with("pub")
-                });
-                found
+                })
             };
             if let Some(arg) = n.child_by_field_name("argument") {
                 let mut entries = Vec::new();
@@ -1754,41 +1738,41 @@ fn extract_rust_node(
             return true;
         }
         "call_expression" => {
-            if let Some(func) = n.child_by_field_name("function") {
-                if func.kind() == "scoped_identifier" {
-                    let full = node_text(func, src);
-                    if !is_rust_stdlib_path(&full) {
-                        if let Some((qual, _method)) = full.rsplit_once("::") {
-                            let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                            if type_seg
-                                .chars()
-                                .next()
-                                .is_some_and(|c| c.is_ascii_uppercase())
-                                && !is_primitive_or_builtin(type_seg, "rust")
-                                && !matches!(
-                                    type_seg,
-                                    "Self"
-                                        | "Default"
-                                        | "Clone"
-                                        | "From"
-                                        | "Into"
-                                        | "TryFrom"
-                                        | "TryInto"
-                                        | "AsRef"
-                                        | "Deref"
-                                )
-                            {
-                                rels.push(Relationship {
-                                    source: path.into(),
-                                    target: type_seg.to_string(),
-                                    kind: "REFERENCES".into(),
-                                    evidence: "RUST_TYPE_REF".into(),
-                                    confidence: 0.92,
-                                    line,
-                                    is_external: false,
-                                });
-                            }
-                        }
+            if let Some(func) = n.child_by_field_name("function")
+                && func.kind() == "scoped_identifier"
+            {
+                let full = node_text(func, src);
+                if !is_rust_stdlib_path(&full)
+                    && let Some((qual, _method)) = full.rsplit_once("::")
+                {
+                    let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                    if type_seg
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+                        && !is_primitive_or_builtin(type_seg, "rust")
+                        && !matches!(
+                            type_seg,
+                            "Self"
+                                | "Default"
+                                | "Clone"
+                                | "From"
+                                | "Into"
+                                | "TryFrom"
+                                | "TryInto"
+                                | "AsRef"
+                                | "Deref"
+                        )
+                    {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: type_seg.to_string(),
+                            kind: "REFERENCES".into(),
+                            evidence: "RUST_TYPE_REF".into(),
+                            confidence: 0.92,
+                            line,
+                            is_external: false,
+                        });
                     }
                 }
             }
@@ -1796,79 +1780,78 @@ fn extract_rust_node(
         "scoped_identifier" => {
             if n.parent().is_some_and(|p| p.kind() == "arguments") {
                 let full = node_text(n, src);
-                if !is_rust_stdlib_path(&full) {
-                    if let Some((qual, item)) = full.rsplit_once("::") {
-                        let item_trim = item.trim();
-                        let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
-                        if item_trim
+                if !is_rust_stdlib_path(&full)
+                    && let Some((qual, item)) = full.rsplit_once("::")
+                {
+                    let item_trim = item.trim();
+                    let type_seg = qual.rsplit("::").next().unwrap_or(qual).trim();
+                    if item_trim
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_lowercase())
+                        && type_seg
                             .chars()
                             .next()
-                            .is_some_and(|c| c.is_ascii_lowercase())
-                            && type_seg
-                                .chars()
-                                .next()
-                                .is_some_and(|c| c.is_ascii_uppercase())
-                            && !is_primitive_or_builtin(type_seg, "rust")
-                            && !matches!(
-                                type_seg,
-                                "Self"
-                                    | "Default"
-                                    | "Clone"
-                                    | "From"
-                                    | "Into"
-                                    | "TryFrom"
-                                    | "TryInto"
-                                    | "AsRef"
-                                    | "Deref"
-                            )
-                        {
-                            rels.push(Relationship {
-                                source: path.into(),
-                                target: type_seg.to_string(),
-                                kind: "REFERENCES".into(),
-                                evidence: "RUST_TYPE_REF".into(),
-                                confidence: 0.90,
-                                line,
-                                is_external: false,
-                            });
-                        }
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                        && !is_primitive_or_builtin(type_seg, "rust")
+                        && !matches!(
+                            type_seg,
+                            "Self"
+                                | "Default"
+                                | "Clone"
+                                | "From"
+                                | "Into"
+                                | "TryFrom"
+                                | "TryInto"
+                                | "AsRef"
+                                | "Deref"
+                        )
+                    {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: type_seg.to_string(),
+                            kind: "REFERENCES".into(),
+                            evidence: "RUST_TYPE_REF".into(),
+                            confidence: 0.90,
+                            line,
+                            is_external: false,
+                        });
                     }
                 }
             }
         }
         "mod_item" => {
-            if n.child_by_field_name("body").is_none() {
-                if let Some(name_node) = n.child_by_field_name("name") {
-                    let mod_name = node_text(name_node, src).trim().to_string();
-                    if !mod_name.is_empty() {
-                        rels.push(Relationship {
-                            source: path.into(),
-                            target: format!("mod::{mod_name}"),
-                            kind: "IMPORTS".into(),
-                            evidence: "RUST_MOD_DECLARATION".into(),
-                            confidence: 0.99,
-                            line,
-                            is_external: false,
-                        });
-                    }
+            if n.child_by_field_name("body").is_none()
+                && let Some(name_node) = n.child_by_field_name("name")
+            {
+                let mod_name = node_text(name_node, src).trim().to_string();
+                if !mod_name.is_empty() {
+                    rels.push(Relationship {
+                        source: path.into(),
+                        target: format!("mod::{mod_name}"),
+                        kind: "IMPORTS".into(),
+                        evidence: "RUST_MOD_DECLARATION".into(),
+                        confidence: 0.99,
+                        line,
+                        is_external: false,
+                    });
                 }
             }
         }
         "impl_item" => {
-            if let Some(tr) = n.child_by_field_name("trait") {
-                if let Some(tr_name) = extract_simple_type_name(tr, src) {
-                    if !is_primitive_or_builtin(&tr_name, "rust") {
-                        rels.push(Relationship {
-                            source: path.into(),
-                            target: tr_name,
-                            kind: "IMPLEMENTS".into(),
-                            evidence: "RUST_IMPL_TRAIT".into(),
-                            confidence: 0.98,
-                            line,
-                            is_external: false,
-                        });
-                    }
-                }
+            if let Some(tr) = n.child_by_field_name("trait")
+                && let Some(tr_name) = extract_simple_type_name(tr, src)
+                && !is_primitive_or_builtin(&tr_name, "rust")
+            {
+                rels.push(Relationship {
+                    source: path.into(),
+                    target: tr_name,
+                    kind: "IMPLEMENTS".into(),
+                    evidence: "RUST_IMPL_TRAIT".into(),
+                    confidence: 0.98,
+                    line,
+                    is_external: false,
+                });
             }
             if let Some(ty) = n.child_by_field_name("type") {
                 push_type_refs(ty, src, path, "rust", "RUST_IMPL_TARGET", line, rels);
@@ -1878,18 +1861,18 @@ fn extract_rust_node(
             if let Some(bounds) = n.child_by_field_name("bounds") {
                 let mut bc = bounds.walk();
                 for ch in bounds.named_children(&mut bc) {
-                    if let Some(bname) = extract_simple_type_name(ch, src) {
-                        if !is_primitive_or_builtin(&bname, "rust") {
-                            rels.push(Relationship {
-                                source: path.into(),
-                                target: bname,
-                                kind: "INHERITS".into(),
-                                evidence: "RUST_TRAIT_BOUNDS".into(),
-                                confidence: 0.96,
-                                line: ch.start_position().row + 1,
-                                is_external: false,
-                            });
-                        }
+                    if let Some(bname) = extract_simple_type_name(ch, src)
+                        && !is_primitive_or_builtin(&bname, "rust")
+                    {
+                        rels.push(Relationship {
+                            source: path.into(),
+                            target: bname,
+                            kind: "INHERITS".into(),
+                            evidence: "RUST_TRAIT_BOUNDS".into(),
+                            confidence: 0.96,
+                            line: ch.start_position().row + 1,
+                            is_external: false,
+                        });
                     }
                 }
             }
@@ -2069,15 +2052,15 @@ pub fn enrich_paths_with_root(
                     (r.target.clone(), None)
                 };
 
-                if !r.is_external {
-                    if let Some(resolved) = probe_ts_path_on_disk(root, rel, &file_part) {
-                        r.target = if let Some(sym) = sym_suffix {
-                            format!("{resolved}::{sym}")
-                        } else {
-                            resolved
-                        };
-                        r.is_external = false;
-                    }
+                if !r.is_external
+                    && let Some(resolved) = probe_ts_path_on_disk(root, rel, &file_part)
+                {
+                    r.target = if let Some(sym) = sym_suffix {
+                        format!("{resolved}::{sym}")
+                    } else {
+                        resolved
+                    };
+                    r.is_external = false;
                 }
             }
             ("python", "IMPORTS") => {
@@ -2112,35 +2095,34 @@ pub fn enrich_paths_with_root(
                 }
             }
             ("rust", "IMPORTS") if r.evidence == "RUST_MOD_DECLARATION" => {
-                if let Some(mod_name) = r.target.strip_prefix("mod::") {
-                    if let Some(resolved) = probe_rust_mod_on_disk(root, rel, mod_name) {
-                        r.target = resolved;
-                        r.is_external = false;
-                    }
+                if let Some(mod_name) = r.target.strip_prefix("mod::")
+                    && let Some(resolved) = probe_rust_mod_on_disk(root, rel, mod_name)
+                {
+                    r.target = resolved;
+                    r.is_external = false;
                 }
             }
             ("rust", "IMPORTS" | "IMPORTS_SYMBOL") if !r.is_external => {
                 let raw = r.target.as_str();
-                if raw.starts_with("crate::")
+                if (raw.starts_with("crate::")
                     || raw.starts_with("super::")
-                    || raw.starts_with("self::")
+                    || raw.starts_with("self::"))
+                    && let Some(resolved_file) = probe_rust_use_path_on_disk(root, rel, raw)
                 {
-                    if let Some(resolved_file) = probe_rust_use_path_on_disk(root, rel, raw) {
-                        if r.kind == "IMPORTS" {
-                            extra_rels.push(Relationship {
-                                source: rel.into(),
-                                target: resolved_file,
-                                kind: "IMPORTS".into(),
-                                evidence: "RUST_USE_MODULE_FILE".into(),
-                                confidence: 0.95,
-                                line: r.line,
-                                is_external: false,
-                            });
-                        } else if let Some(sym) = raw.rsplit("::").next() {
-                            if sym != "*" {
-                                r.target = format!("{resolved_file}::{sym}");
-                            }
-                        }
+                    if r.kind == "IMPORTS" {
+                        extra_rels.push(Relationship {
+                            source: rel.into(),
+                            target: resolved_file,
+                            kind: "IMPORTS".into(),
+                            evidence: "RUST_USE_MODULE_FILE".into(),
+                            confidence: 0.95,
+                            line: r.line,
+                            is_external: false,
+                        });
+                    } else if let Some(sym) = raw.rsplit("::").next()
+                        && sym != "*"
+                    {
+                        r.target = format!("{resolved_file}::{sym}");
                     }
                 }
             }
@@ -2396,8 +2378,6 @@ fn probe_rust_use_path_on_disk(root: &Path, current_file: &str, use_path: &str) 
         let norm = current_file.replace('\\', "/");
         if let Some(idx) = norm.find("/src/") {
             (format!("{}/src", &norm[..idx]), &segs[1..])
-        } else if norm.starts_with("src/") {
-            ("src".to_string(), &segs[1..])
         } else {
             ("src".to_string(), &segs[1..])
         }
@@ -3087,12 +3067,11 @@ fn record_py_call(
                     site.resolved_is_external = rec.is_external;
                     if rec.target_module.ends_with(".py") {
                         site.resolved_target_file = Some(rec.target_module.clone());
-                    } else if !rec.is_external {
-                        if let Some(f) =
+                    } else if !rec.is_external
+                        && let Some(f) =
                             probe_python_module_on_disk(root, rel_path, &rec.target_module)
-                        {
-                            site.resolved_target_file = Some(f);
-                        }
+                    {
+                        site.resolved_target_file = Some(f);
                     }
                     site.resolved_target_symbol = rec
                         .target_symbol
@@ -3143,14 +3122,14 @@ fn record_py_call(
                                 site.resolved_is_external = rec.is_external;
                                 if rec.target_module.ends_with(".py") {
                                     site.resolved_target_file = Some(rec.target_module.clone());
-                                } else if !rec.is_external {
-                                    if let Some(f) = probe_python_module_on_disk(
+                                } else if !rec.is_external
+                                    && let Some(f) = probe_python_module_on_disk(
                                         root,
                                         rel_path,
                                         &rec.target_module,
-                                    ) {
-                                        site.resolved_target_file = Some(f);
-                                    }
+                                    )
+                                {
+                                    site.resolved_target_file = Some(f);
                                 }
                                 if rec.target_symbol.is_some() {
                                     site.receiver = rec.target_symbol.clone();
@@ -3229,12 +3208,12 @@ fn prebind_py_module_defs(n: Node, src: &[u8], scope: &mut HashMap<String, PySco
                 }
             }
             "decorated_definition" => {
-                if let Some(def_node) = ch.child_by_field_name("definition") {
-                    if let Some(name_node) = def_node.child_by_field_name("name") {
-                        let nm = node_text(name_node, src);
-                        if !nm.is_empty() {
-                            scope.entry(nm).or_insert(PyScopeBinding::LocalDef);
-                        }
+                if let Some(def_node) = ch.child_by_field_name("definition")
+                    && let Some(name_node) = def_node.child_by_field_name("name")
+                {
+                    let nm = node_text(name_node, src);
+                    if !nm.is_empty() {
+                        scope.entry(nm).or_insert(PyScopeBinding::LocalDef);
                     }
                 }
             }
@@ -3430,21 +3409,22 @@ fn record_py_attr_ref(
         PyScopeBinding::DottedRoot(list) => {
             if let Some((orig_mod, disk_opt, is_ext)) =
                 list.iter().find(|(m, _, _)| m == &full_recv)
+                && (!*is_ext || is_upper_snake_case_const(&attr_name))
             {
-                if !*is_ext || is_upper_snake_case_const(&attr_name) {
-                    site.resolved_target_module =
-                        Some(disk_opt.clone().unwrap_or_else(|| orig_mod.clone()));
-                    site.resolved_target_file = disk_opt.clone();
-                    site.resolved_target_symbol = Some(attr_name);
-                    site.resolved_is_external = *is_ext;
-                    refs_out.push(site);
-                }
+                site.resolved_target_module =
+                    Some(disk_opt.clone().unwrap_or_else(|| orig_mod.clone()));
+                site.resolved_target_file = disk_opt.clone();
+                site.resolved_target_symbol = Some(attr_name);
+                site.resolved_is_external = *is_ext;
+                refs_out.push(site);
             }
         }
     }
     true
 }
 
+// Internal recursive Python AST walker; keeping explicit output slices avoids per-recursion wrapper structs.
+#[allow(clippy::too_many_arguments)]
 fn walk_py_node(
     root: &Path,
     rel_path: &str,
@@ -3480,10 +3460,10 @@ fn walk_py_node(
         "function_definition" => {
             if let Some(name_node) = n.child_by_field_name("name") {
                 let nm = node_text(name_node, src);
-                if !nm.is_empty() {
-                    if let Some(cur) = scopes.last_mut() {
-                        cur.insert(nm, PyScopeBinding::LocalDef);
-                    }
+                if !nm.is_empty()
+                    && let Some(cur) = scopes.last_mut()
+                {
+                    cur.insert(nm, PyScopeBinding::LocalDef);
                 }
             }
             let mut fn_scope: HashMap<String, PyScopeBinding> = HashMap::new();
@@ -3496,19 +3476,19 @@ fn walk_py_node(
                 fn_scope.remove("cls");
                 let mut pw2 = params.walk();
                 for p in params.named_children(&mut pw2) {
-                    if matches!(p.kind(), "default_parameter" | "typed_default_parameter") {
-                        if let Some(val) = p.child_by_field_name("value") {
-                            walk_py_node(
-                                root,
-                                rel_path,
-                                val,
-                                src,
-                                scopes,
-                                aliases_out,
-                                calls_out,
-                                refs_out,
-                            );
-                        }
+                    if matches!(p.kind(), "default_parameter" | "typed_default_parameter")
+                        && let Some(val) = p.child_by_field_name("value")
+                    {
+                        walk_py_node(
+                            root,
+                            rel_path,
+                            val,
+                            src,
+                            scopes,
+                            aliases_out,
+                            calls_out,
+                            refs_out,
+                        );
                     }
                 }
             }
@@ -3530,10 +3510,10 @@ fn walk_py_node(
         "class_definition" => {
             if let Some(name_node) = n.child_by_field_name("name") {
                 let nm = node_text(name_node, src);
-                if !nm.is_empty() {
-                    if let Some(cur) = scopes.last_mut() {
-                        cur.insert(nm, PyScopeBinding::LocalDef);
-                    }
+                if !nm.is_empty()
+                    && let Some(cur) = scopes.last_mut()
+                {
+                    cur.insert(nm, PyScopeBinding::LocalDef);
                 }
             }
             if let Some(supers) = n.child_by_field_name("superclasses") {
@@ -3644,10 +3624,10 @@ fn walk_py_node(
                     refs_out,
                 );
             }
-            if let Some(left) = n.child_by_field_name("left") {
-                if let Some(cur) = scopes.last_mut() {
-                    bind_py_pattern_vars(left, src, cur);
-                }
+            if let Some(left) = n.child_by_field_name("left")
+                && let Some(cur) = scopes.last_mut()
+            {
+                bind_py_pattern_vars(left, src, cur);
             }
             if let Some(body) = n.child_by_field_name("body") {
                 walk_py_node(
@@ -3680,31 +3660,15 @@ fn walk_py_node(
                 if ch.kind() == "with_clause" {
                     let mut w2 = ch.walk();
                     for item in ch.named_children(&mut w2) {
-                        if item.kind() == "with_item" {
-                            if let Some(val) = item.child_by_field_name("value") {
-                                if val.kind() == "as_pattern" {
-                                    if let Some(expr) = val.named_child(0) {
-                                        walk_py_node(
-                                            root,
-                                            rel_path,
-                                            expr,
-                                            src,
-                                            scopes,
-                                            aliases_out,
-                                            calls_out,
-                                            refs_out,
-                                        );
-                                    }
-                                    if let Some(alias) = val.child_by_field_name("alias") {
-                                        if let Some(cur) = scopes.last_mut() {
-                                            bind_py_pattern_vars(alias, src, cur);
-                                        }
-                                    }
-                                } else {
+                        if item.kind() == "with_item"
+                            && let Some(val) = item.child_by_field_name("value")
+                        {
+                            if val.kind() == "as_pattern" {
+                                if let Some(expr) = val.named_child(0) {
                                     walk_py_node(
                                         root,
                                         rel_path,
-                                        val,
+                                        expr,
                                         src,
                                         scopes,
                                         aliases_out,
@@ -3712,6 +3676,22 @@ fn walk_py_node(
                                         refs_out,
                                     );
                                 }
+                                if let Some(alias) = val.child_by_field_name("alias")
+                                    && let Some(cur) = scopes.last_mut()
+                                {
+                                    bind_py_pattern_vars(alias, src, cur);
+                                }
+                            } else {
+                                walk_py_node(
+                                    root,
+                                    rel_path,
+                                    val,
+                                    src,
+                                    scopes,
+                                    aliases_out,
+                                    calls_out,
+                                    refs_out,
+                                );
                             }
                         }
                     }
@@ -3733,10 +3713,10 @@ fn walk_py_node(
             let mut w = n.walk();
             for ch in n.named_children(&mut w) {
                 if ch.kind() == "as_pattern" {
-                    if let Some(alias) = ch.child_by_field_name("alias") {
-                        if let Some(cur) = scopes.last_mut() {
-                            bind_py_pattern_vars(alias, src, cur);
-                        }
+                    if let Some(alias) = ch.child_by_field_name("alias")
+                        && let Some(cur) = scopes.last_mut()
+                    {
+                        bind_py_pattern_vars(alias, src, cur);
                     }
                 } else if ch.kind() == "block" {
                     walk_py_node(
@@ -3838,10 +3818,10 @@ fn walk_py_node(
                     refs_out,
                 );
             }
-            if let Some(nm) = n.child_by_field_name("name") {
-                if let Some(cur) = scopes.last_mut() {
-                    bind_py_pattern_vars(nm, src, cur);
-                }
+            if let Some(nm) = n.child_by_field_name("name")
+                && let Some(cur) = scopes.last_mut()
+            {
+                bind_py_pattern_vars(nm, src, cur);
             }
         }
         "keyword_argument" => {
@@ -3901,19 +3881,19 @@ fn walk_py_node(
             }
         }
         "attribute" => {
-            if !record_py_attr_ref(root, rel_path, n, src, scopes, refs_out) {
-                if let Some(obj) = n.child_by_field_name("object") {
-                    walk_py_node(
-                        root,
-                        rel_path,
-                        obj,
-                        src,
-                        scopes,
-                        aliases_out,
-                        calls_out,
-                        refs_out,
-                    );
-                }
+            if !record_py_attr_ref(root, rel_path, n, src, scopes, refs_out)
+                && let Some(obj) = n.child_by_field_name("object")
+            {
+                walk_py_node(
+                    root,
+                    rel_path,
+                    obj,
+                    src,
+                    scopes,
+                    aliases_out,
+                    calls_out,
+                    refs_out,
+                );
             }
         }
         "identifier" => {
@@ -4035,24 +4015,24 @@ pub fn append_python_constant_ref_relationships(
                         is_external: false,
                     });
                 }
-            } else if r.resolved_target_module.is_some() {
-                if seen.insert((r.line, sym_name.clone(), "UNRES".to_string())) {
-                    rels.push(Relationship {
-                        source: source_path.into(),
-                        target: sym_name.clone(),
-                        kind: "REFERENCES".into(),
-                        evidence: "PYTHON_UNRESOLVED_ALIAS_REF".into(),
-                        confidence: 0.55,
-                        line: r.line,
-                        is_external: false,
-                    });
-                }
+            } else if r.resolved_target_module.is_some()
+                && seen.insert((r.line, sym_name.clone(), "UNRES".to_string()))
+            {
+                rels.push(Relationship {
+                    source: source_path.into(),
+                    target: sym_name.clone(),
+                    kind: "REFERENCES".into(),
+                    evidence: "PYTHON_UNRESOLVED_ALIAS_REF".into(),
+                    confidence: 0.55,
+                    line: r.line,
+                    is_external: false,
+                });
             }
         }
     }
 }
 
-pub fn apply_python_call_resolutions(calls: &[PythonCallSite], rels: &mut Vec<Relationship>) {
+pub fn apply_python_call_resolutions(calls: &[PythonCallSite], rels: &mut [Relationship]) {
     let mut used = vec![false; calls.len()];
     for r in rels.iter_mut() {
         if r.kind != "CALLS" {
@@ -4132,10 +4112,10 @@ fn collect_ts_scope_bindings(node: Node, src: &[u8], out: &mut HashSet<String>) 
             "lexical_declaration" | "variable_declaration" => {
                 let mut vw = ch.walk();
                 for decl in ch.named_children(&mut vw) {
-                    if decl.kind() == "variable_declarator" {
-                        if let Some(nm) = decl.child_by_field_name("name") {
-                            collect_ts_pattern_idents(nm, src, out);
-                        }
+                    if decl.kind() == "variable_declarator"
+                        && let Some(nm) = decl.child_by_field_name("name")
+                    {
+                        collect_ts_pattern_idents(nm, src, out);
                     }
                 }
             }
@@ -4150,10 +4130,8 @@ fn collect_ts_scope_bindings(node: Node, src: &[u8], out: &mut HashSet<String>) 
                     }
                 }
             }
-            "export_statement" => {
-                if ch.child_by_field_name("source").is_none() {
-                    collect_ts_scope_bindings(ch, src, out);
-                }
+            "export_statement" if ch.child_by_field_name("source").is_none() => {
+                collect_ts_scope_bindings(ch, src, out);
             }
             _ => {}
         }

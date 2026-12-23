@@ -207,7 +207,7 @@ impl LiveMcpWireClient {
 
         let serialized_req = serde_json::to_string(&req_obj).expect("Failed to serialize request");
         let wire_req = format!("{}\n", serialized_req);
-        let req_bytes = wire_req.as_bytes().len();
+        let req_bytes = wire_req.len();
 
         let t0 = Instant::now();
         self.stdin
@@ -250,7 +250,7 @@ impl LiveMcpWireClient {
     }
 
     pub fn call_tool(&mut self, tool_name: &str, arguments: &Value) -> WireCallRecord {
-        let args_bytes = serde_json::to_string(arguments).unwrap().as_bytes().len();
+        let args_bytes = serde_json::to_string(arguments).unwrap().len();
 
         let (req_bytes, resp_bytes, resp_val, duration_ms) = self.call_raw(
             "tools/call",
@@ -263,7 +263,7 @@ impl LiveMcpWireClient {
         let result_obj = resp_val
             .get("result")
             .expect("Missing result in JSON-RPC response");
-        let result_bytes = serde_json::to_string(result_obj).unwrap().as_bytes().len();
+        let result_bytes = serde_json::to_string(result_obj).unwrap().len();
 
         let status = if let Some(content_text) = result_obj["content"][0]["text"].as_str() {
             if let Ok(v) = serde_json::from_str::<Value>(content_text) {
@@ -313,24 +313,18 @@ pub fn reset_workspace_contract_state(root: &Path) -> std::io::Result<()> {
     // Verify post-condition: directories exist and are completely empty
     let contracts_count = fs::read_dir(&contracts_dir)?.count();
     if contracts_count != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!(
-                "Stale contracts survived reset: {} items remaining",
-                contracts_count
-            ),
-        ));
+        return Err(std::io::Error::other(format!(
+            "Stale contracts survived reset: {} items remaining",
+            contracts_count
+        )));
     }
 
     let sessions_count = fs::read_dir(&sessions_dir)?.count();
     if sessions_count != 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!(
-                "Stale sessions survived reset: {} items remaining",
-                sessions_count
-            ),
-        ));
+        return Err(std::io::Error::other(format!(
+            "Stale sessions survived reset: {} items remaining",
+            sessions_count
+        )));
     }
 
     Ok(())

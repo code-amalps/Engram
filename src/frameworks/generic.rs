@@ -54,7 +54,10 @@ impl FrameworkRelationshipProvider for GenericPassThroughAdapter {
             let stem = clean.trim_end_matches(".rs");
             vec![
                 format!("{}_test.rs", stem),
-                format!("tests/test_{}.rs", stem.split('/').last().unwrap_or(stem)),
+                format!(
+                    "tests/test_{}.rs",
+                    stem.split('/').next_back().unwrap_or(stem)
+                ),
             ]
         } else if clean.ends_with(".go") {
             let stem = clean.trim_end_matches(".go");

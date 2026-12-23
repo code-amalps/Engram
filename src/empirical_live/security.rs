@@ -1053,7 +1053,7 @@ pub fn from_wide_null(ptr: *const u16) -> String {
 pub fn build_environment_block(vars: &HashMap<String, String>) -> Vec<u16> {
     let mut block = Vec::new();
     let mut sorted: Vec<(&String, &String)> = vars.iter().collect();
-    sorted.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
+    sorted.sort_by_key(|a| a.0.to_ascii_uppercase());
     for (k, v) in sorted {
         let entry = format!("{k}={v}\0");
         block.extend(entry.encode_utf16());
@@ -1865,6 +1865,8 @@ pub fn make_synthetic_dacl(aces: &[Vec<u8>]) -> Vec<u8> {
 }
 
 /// Helper to create a synthetic object-specific ACE binary slice for tests (types 5..8).
+// Public test-helper API compatibility; matches Windows OBJECT_ACE wire fields.
+#[allow(clippy::too_many_arguments)]
 pub fn make_synthetic_object_ace(
     ace_type: u8,
     ace_flags: u8,
@@ -1893,15 +1895,15 @@ pub fn make_synthetic_object_ace(
     ace.extend_from_slice(&ace_size.to_le_bytes());
     ace.extend_from_slice(&mask.to_le_bytes());
     ace.extend_from_slice(&object_flags.to_le_bytes());
-    if (object_flags & 0x01) != 0 {
-        if let Some(g) = object_guid {
-            ace.extend_from_slice(g);
-        }
+    if (object_flags & 0x01) != 0
+        && let Some(g) = object_guid
+    {
+        ace.extend_from_slice(g);
     }
-    if (object_flags & 0x02) != 0 {
-        if let Some(g) = inherited_object_guid {
-            ace.extend_from_slice(g);
-        }
+    if (object_flags & 0x02) != 0
+        && let Some(g) = inherited_object_guid
+    {
+        ace.extend_from_slice(g);
     }
     ace.extend_from_slice(&sid_bytes);
     ace.extend_from_slice(extra);
@@ -2028,7 +2030,7 @@ pub fn parse_dacl_bytes(dacl_bytes: &[u8]) -> Result<DaclSnapshot, SecurityError
                 }
             }
             // Object-specific ACEs (Allowed Object, Denied Object, Audit Object, Alarm Object)
-            5 | 6 | 7 | 8 => {
+            5..=8 => {
                 is_supported_type = true;
                 if ace_size < 12 {
                     return Err(SecurityError::AclConfigurationFailed {
@@ -2487,6 +2489,10 @@ struct ProfileGrantState {
 /// RAII lease representing an active contained subprocess execution.
 /// While any lease is held, `AppContainerProfile::delete()` will fail closed
 /// to prevent concurrent revocation or profile deletion during subprocess execution.
+pub type FaultHook = std::sync::Arc<
+    std::sync::Mutex<Option<Box<dyn Fn(&str) -> Option<SecurityError> + Send + Sync>>>,
+>;
+
 #[derive(Debug)]
 pub struct ExecutionLease<'a> {
     profile: &'a AppContainerProfile,
@@ -2521,9 +2527,7 @@ pub struct AppContainerProfile {
     #[cfg(windows)]
     cleanup_lock: std::sync::Mutex<()>,
     #[doc(hidden)]
-    pub fault_hook: std::sync::Arc<
-        std::sync::Mutex<Option<Box<dyn Fn(&str) -> Option<SecurityError> + Send + Sync>>>,
-    >,
+    pub fault_hook: FaultHook,
 }
 
 impl fmt::Debug for AppContainerProfile {
@@ -2849,10 +2853,10 @@ impl AppContainerProfile {
     /// Check if a test fault should be triggered for the specified operation.
     #[doc(hidden)]
     pub fn check_fault(&self, op: &str) -> Option<SecurityError> {
-        if let Ok(guard) = self.fault_hook.lock() {
-            if let Some(hook) = guard.as_ref() {
-                return hook(op);
-            }
+        if let Ok(guard) = self.fault_hook.lock()
+            && let Some(hook) = guard.as_ref()
+        {
+            return hook(op);
         }
         None
     }
@@ -2991,19 +2995,16 @@ impl AppContainerProfile {
             return Err(err);
         }
 
-        if state.strict_drift_detection {
-            if let Some(baseline) = &state.winsta_baseline {
-                if let Ok(current) = snapshot_user_object_dacl(winsta) {
-                    let sid_str = self.sid_to_string();
-                    if let Err(drift_err) = baseline.detect_concurrent_drift(&current, &sid_str) {
-                        return Err(SecurityError::AclConfigurationFailed {
-                            os_error_code: 0,
-                            message: format!(
-                                "Concurrent WindowStation DACL drift detected: {drift_err}"
-                            ),
-                        });
-                    }
-                }
+        if state.strict_drift_detection
+            && let Some(baseline) = &state.winsta_baseline
+            && let Ok(current) = snapshot_user_object_dacl(winsta)
+        {
+            let sid_str = self.sid_to_string();
+            if let Err(drift_err) = baseline.detect_concurrent_drift(&current, &sid_str) {
+                return Err(SecurityError::AclConfigurationFailed {
+                    os_error_code: 0,
+                    message: format!("Concurrent WindowStation DACL drift detected: {drift_err}"),
+                });
             }
         }
 
@@ -3022,17 +3023,16 @@ impl AppContainerProfile {
             return Err(err);
         }
 
-        if state.strict_drift_detection {
-            if let Some(baseline) = &state.desktop_baseline {
-                if let Ok(current) = snapshot_user_object_dacl(desktop) {
-                    let sid_str = self.sid_to_string();
-                    if let Err(drift_err) = baseline.detect_concurrent_drift(&current, &sid_str) {
-                        return Err(SecurityError::AclConfigurationFailed {
-                            os_error_code: 0,
-                            message: format!("Concurrent Desktop DACL drift detected: {drift_err}"),
-                        });
-                    }
-                }
+        if state.strict_drift_detection
+            && let Some(baseline) = &state.desktop_baseline
+            && let Ok(current) = snapshot_user_object_dacl(desktop)
+        {
+            let sid_str = self.sid_to_string();
+            if let Err(drift_err) = baseline.detect_concurrent_drift(&current, &sid_str) {
+                return Err(SecurityError::AclConfigurationFailed {
+                    os_error_code: 0,
+                    message: format!("Concurrent Desktop DACL drift detected: {drift_err}"),
+                });
             }
         }
 
@@ -3753,25 +3753,25 @@ pub fn get_trusted_system_search_paths() -> Vec<PathBuf> {
         // Python (System ProgramFiles and User LocalAppData)
         if let Ok(local_appdata) = std::env::var("LOCALAPPDATA") {
             let py_base = PathBuf::from(local_appdata).join("Programs").join("Python");
-            if py_base.is_dir() {
-                if let Ok(entries) = std::fs::read_dir(&py_base) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if p.is_dir() && !paths.contains(&p) {
-                            paths.push(p);
-                        }
+            if py_base.is_dir()
+                && let Ok(entries) = std::fs::read_dir(&py_base)
+            {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() && !paths.contains(&p) {
+                        paths.push(p);
                     }
                 }
             }
         }
-        if let Ok(pf) = std::env::var("ProgramFiles") {
-            if let Ok(entries) = std::fs::read_dir(&pf) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    let name = p.file_name().unwrap_or_default().to_string_lossy();
-                    if name.starts_with("Python") && p.is_dir() && !paths.contains(&p) {
-                        paths.push(p);
-                    }
+        if let Ok(pf) = std::env::var("ProgramFiles")
+            && let Ok(entries) = std::fs::read_dir(&pf)
+        {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                if name.starts_with("Python") && p.is_dir() && !paths.contains(&p) {
+                    paths.push(p);
                 }
             }
         }
@@ -3804,30 +3804,23 @@ pub fn get_trusted_system_search_paths() -> Vec<PathBuf> {
 
         for tc_root in tool_cache_roots {
             let py_cache = tc_root.join("Python");
-            if py_cache.is_dir() && !is_untrusted_directory(&py_cache) {
-                if let Ok(entries) = std::fs::read_dir(&py_cache) {
-                    for entry in entries.flatten() {
-                        let version_dir = entry.path();
-                        if version_dir.is_dir() {
-                            let x64 = version_dir.join("x64");
-                            if x64.is_dir()
-                                && !is_untrusted_directory(&x64)
-                                && !paths.contains(&x64)
-                            {
-                                paths.push(x64);
-                            }
-                            let x86 = version_dir.join("x86");
-                            if x86.is_dir()
-                                && !is_untrusted_directory(&x86)
-                                && !paths.contains(&x86)
-                            {
-                                paths.push(x86);
-                            }
-                            if !is_untrusted_directory(&version_dir)
-                                && !paths.contains(&version_dir)
-                            {
-                                paths.push(version_dir);
-                            }
+            if py_cache.is_dir()
+                && !is_untrusted_directory(&py_cache)
+                && let Ok(entries) = std::fs::read_dir(&py_cache)
+            {
+                for entry in entries.flatten() {
+                    let version_dir = entry.path();
+                    if version_dir.is_dir() {
+                        let x64 = version_dir.join("x64");
+                        if x64.is_dir() && !is_untrusted_directory(&x64) && !paths.contains(&x64) {
+                            paths.push(x64);
+                        }
+                        let x86 = version_dir.join("x86");
+                        if x86.is_dir() && !is_untrusted_directory(&x86) && !paths.contains(&x86) {
+                            paths.push(x86);
+                        }
+                        if !is_untrusted_directory(&version_dir) && !paths.contains(&version_dir) {
+                            paths.push(version_dir);
                         }
                     }
                 }
@@ -4059,10 +4052,11 @@ impl EnvironmentPolicy {
         let allowlist = ALLOWLISTED_SYSTEM_VARS_UNIX;
 
         for &key in allowlist {
-            if let Ok(val) = std::env::var(key) {
-                if !Self::is_secret_name(key) && !Self::is_forbidden_metadata_var(key) {
-                    env.insert(key.to_string(), val);
-                }
+            if let Ok(val) = std::env::var(key)
+                && !Self::is_secret_name(key)
+                && !Self::is_forbidden_metadata_var(key)
+            {
+                env.insert(key.to_string(), val);
             }
         }
 

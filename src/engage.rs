@@ -72,12 +72,12 @@ fn get_git_branch(root: &Path) -> String {
         .args(["rev-parse", "--abbrev-ref", "HEAD"])
         .current_dir(root)
         .output();
-    if let Ok(out) = output {
-        if out.status.success() {
-            let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !b.is_empty() {
-                return b;
-            }
+    if let Ok(out) = output
+        && out.status.success()
+    {
+        let b = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !b.is_empty() {
+            return b;
         }
     }
     "HEAD".to_string()
@@ -245,13 +245,13 @@ pub fn execute_engage(root: &Path, req: EngageRequest) -> Result<Value> {
         };
     blocking_violations.extend(boundary_violations);
 
-    if is_blocked && !preflight_res.contract_id.is_empty() {
-        if let Ok(Some(mut contract)) = crate::contract::get_active_contract(&root) {
-            if contract.contract_id == preflight_res.contract_id {
-                contract.status = crate::contract::ContractStatus::BlockedAwaitingHuman;
-                let _ = crate::contract::save_contract(&root, &contract);
-            }
-        }
+    if is_blocked
+        && !preflight_res.contract_id.is_empty()
+        && let Ok(Some(mut contract)) = crate::contract::get_active_contract(&root)
+        && contract.contract_id == preflight_res.contract_id
+    {
+        contract.status = crate::contract::ContractStatus::BlockedAwaitingHuman;
+        let _ = crate::contract::save_contract(&root, &contract);
     }
 
     let next_action = if is_blocked {
@@ -273,16 +273,16 @@ pub fn execute_engage(root: &Path, req: EngageRequest) -> Result<Value> {
     .ok();
 
     let mut files_to_show = ctx.files.clone();
-    if let Some(ref report) = graph_pruning_report {
-        if !report.prioritized_files.is_empty() {
-            files_to_show.sort_by_key(|f| {
-                if let Some(pos) = report.prioritized_files.iter().position(|p| p == &f.path) {
-                    pos
-                } else {
-                    1000
-                }
-            });
-        }
+    if let Some(ref report) = graph_pruning_report
+        && !report.prioritized_files.is_empty()
+    {
+        files_to_show.sort_by_key(|f| {
+            report
+                .prioritized_files
+                .iter()
+                .position(|p| p == &f.path)
+                .unwrap_or(1000)
+        });
     }
 
     let target_files: Vec<Value> = files_to_show

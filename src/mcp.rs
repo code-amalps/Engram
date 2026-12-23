@@ -36,7 +36,7 @@ fn normalize_for_containment(p: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let s = p.to_string_lossy();
-        let stripped = if s.starts_with(r"\\?\") { &s[4..] } else { &s };
+        let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
         PathBuf::from(stripped.to_lowercase().replace('/', "\\"))
     }
     #[cfg(not(windows))]
@@ -244,10 +244,10 @@ pub fn resolve_byte_limit(args: &Value) -> usize {
     {
         return (limit as usize).clamp(1024, 65536);
     }
-    if let Ok(env_val) = std::env::var("ENGRAM_MCP_MAX_BYTES") {
-        if let Ok(limit) = env_val.trim().parse::<usize>() {
-            return limit.clamp(1024, 65536);
-        }
+    if let Ok(env_val) = std::env::var("ENGRAM_MCP_MAX_BYTES")
+        && let Ok(limit) = env_val.trim().parse::<usize>()
+    {
+        return limit.clamp(1024, 65536);
     }
     16_384
 }
@@ -380,10 +380,10 @@ fn clear_omission_samples(man: &mut serde_json::Map<String, Value>) {
 fn clear_file_provenance(obj: &mut serde_json::Map<String, Value>, key: &str) {
     if let Some(files) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
         for f in files.iter_mut() {
-            if let Some(fobj) = f.as_object_mut() {
-                if fobj.contains_key("provenance") {
-                    fobj.insert("provenance".to_string(), json!([]));
-                }
+            if let Some(fobj) = f.as_object_mut()
+                && fobj.contains_key("provenance")
+            {
+                fobj.insert("provenance".to_string(), json!([]));
             }
         }
     }
@@ -414,23 +414,23 @@ fn drain_cone_category(
     reason: &str,
     omissions: &mut Vec<crate::budget::OmissionEntry>,
 ) {
-    if let Some(arr) = cone_obj.get_mut(category).and_then(|v| v.as_array_mut()) {
-        if arr.len() > keep {
-            for item in arr.drain(keep..) {
-                omissions.push(crate::budget::OmissionEntry {
-                    context_item_id: item["entity_id"].as_str().unwrap_or("").to_string(),
-                    symbol: None,
-                    file: item["path"].as_str().unwrap_or("").to_string(),
-                    context_type: context_type.to_string(),
-                    priority_tier,
-                    original_token_count: 50,
-                    included_token_count: 0,
-                    omitted_token_count: 50,
-                    omission_reason: reason.to_string(),
-                    omission_status: "CAPACITY_PRUNED".to_string(),
-                    retrievable_via_targeted_request: true,
-                });
-            }
+    if let Some(arr) = cone_obj.get_mut(category).and_then(|v| v.as_array_mut())
+        && arr.len() > keep
+    {
+        for item in arr.drain(keep..) {
+            omissions.push(crate::budget::OmissionEntry {
+                context_item_id: item["entity_id"].as_str().unwrap_or("").to_string(),
+                symbol: None,
+                file: item["path"].as_str().unwrap_or("").to_string(),
+                context_type: context_type.to_string(),
+                priority_tier,
+                original_token_count: 50,
+                included_token_count: 0,
+                omitted_token_count: 50,
+                omission_reason: reason.to_string(),
+                omission_status: "CAPACITY_PRUNED".to_string(),
+                retrievable_via_targeted_request: true,
+            });
         }
     }
 }
@@ -452,18 +452,18 @@ pub fn enforce_mcp_envelope_boundary(
     id: &Value,
 ) -> Value {
     // Level 0: Pretty-printed response within budget for legacy tools; compact-first for engram_get_context and engram_inspect_symbol
-    if !matches!(tool_name, "engram_get_context" | "engram_inspect_symbol") {
-        if let Ok(pretty_str) = serde_json::to_string_pretty(&payload) {
-            let tool_res = json!({
-                "content": [{
-                    "type": "text",
-                    "text": pretty_str
-                }],
-                "isError": false
-            });
-            if compute_envelope_bytes(id, &tool_res) <= byte_limit {
-                return tool_res;
-            }
+    if !matches!(tool_name, "engram_get_context" | "engram_inspect_symbol")
+        && let Ok(pretty_str) = serde_json::to_string_pretty(&payload)
+    {
+        let tool_res = json!({
+            "content": [{
+                "type": "text",
+                "text": pretty_str
+            }],
+            "isError": false
+        });
+        if compute_envelope_bytes(id, &tool_res) <= byte_limit {
+            return tool_res;
         }
     }
 
@@ -486,14 +486,13 @@ pub fn enforce_mcp_envelope_boundary(
         if let Some(exp) = obj
             .get_mut("explanation")
             .and_then(|v| v.as_str().map(str::to_string))
+            && exp.len() > 150
         {
-            if exp.len() > 150 {
-                let truncated = safe_truncate_str(&exp, 150);
-                obj.insert(
-                    "explanation".to_string(),
-                    json!(format!("{}... [Condensed]", truncated)),
-                );
-            }
+            let truncated = safe_truncate_str(&exp, 150);
+            obj.insert(
+                "explanation".to_string(),
+                json!(format!("{}... [Condensed]", truncated)),
+            );
         }
         if let Some(guidance) = obj.get_mut("targeted_retrieval_guidance") {
             *guidance = json!("Use engram_inspect_symbol for omitted items.");
@@ -501,43 +500,38 @@ pub fn enforce_mcp_envelope_boundary(
         if let Some(man) = obj
             .get_mut("omission_manifest")
             .and_then(|v| v.as_object_mut())
+            && let Some(g) = man.get_mut("targeted_retrieval_guidance")
         {
-            if let Some(g) = man.get_mut("targeted_retrieval_guidance") {
-                *g = json!("Use engram_inspect_symbol for omitted items.");
-            }
+            *g = json!("Use engram_inspect_symbol for omitted items.");
         }
-        if let Some(ctx_obj) = obj.get_mut("context").and_then(|v| v.as_object_mut()) {
-            if let Some(man) = ctx_obj
+        if let Some(ctx_obj) = obj.get_mut("context").and_then(|v| v.as_object_mut())
+            && let Some(man) = ctx_obj
                 .get_mut("omission_manifest")
                 .and_then(|v| v.as_object_mut())
-            {
-                if let Some(g) = man.get_mut("targeted_retrieval_guidance") {
-                    *g = json!("Use engram_inspect_symbol for omitted items.");
-                }
-            }
+            && let Some(g) = man.get_mut("targeted_retrieval_guidance")
+        {
+            *g = json!("Use engram_inspect_symbol for omitted items.");
         }
         if let Some(summary) = obj
             .get_mut("summary")
             .and_then(|v| v.as_str().map(str::to_string))
+            && summary.len() > 100
         {
-            if summary.len() > 100 {
-                let truncated = safe_truncate_str(&summary, 100);
-                obj.insert(
-                    "summary".to_string(),
-                    json!(format!("{}... [Condensed]", truncated)),
-                );
-            }
+            let truncated = safe_truncate_str(&summary, 100);
+            obj.insert(
+                "summary".to_string(),
+                json!(format!("{}... [Condensed]", truncated)),
+            );
         }
         if let Some(na) = obj
             .get_mut("next_action")
             .and_then(|v| v.as_str().map(str::to_string))
+            && na.len() > 80
         {
-            if na.len() > 80 {
-                obj.insert(
-                    "next_action".to_string(),
-                    json!("Proceed with planned changes."),
-                );
-            }
+            obj.insert(
+                "next_action".to_string(),
+                json!("Proceed with planned changes."),
+            );
         }
     }
     if let Ok(compact_str) = serde_json::to_string(&payload) {
@@ -561,18 +555,16 @@ pub fn enforce_mcp_envelope_boundary(
         if let Some(cw) = obj
             .get_mut("cochange_warnings")
             .and_then(|v| v.as_array_mut())
+            && cw.len() > 1
         {
-            if cw.len() > 1 {
-                cw.truncate(1);
-            }
+            cw.truncate(1);
         }
         if let Some(gr) = obj
             .get_mut("governing_rules")
             .and_then(|v| v.as_array_mut())
+            && gr.len() > 2
         {
-            if gr.len() > 2 {
-                gr.truncate(2);
-            }
+            gr.truncate(2);
         }
         if let Some(rd) = obj.get_mut("relevant_decisions") {
             *rd = json!([]);
@@ -589,60 +581,55 @@ pub fn enforce_mcp_envelope_boundary(
             if let Some(deps) = cone
                 .get_mut("import_dependent_entities")
                 .and_then(|v| v.as_array_mut())
+                && deps.len() > 1
             {
-                if deps.len() > 1 {
-                    shed_from_cone += deps.len() - 1;
-                    deps.truncate(1);
-                }
+                shed_from_cone += deps.len() - 1;
+                deps.truncate(1);
             }
             if let Some(deps) = cone
                 .get_mut("dependency_entities")
                 .and_then(|v| v.as_array_mut())
+                && deps.len() > 1
             {
-                if deps.len() > 1 {
-                    deps.truncate(1);
-                }
+                deps.truncate(1);
             }
         }
-        if shed_from_cone > 0 {
-            if let Some(man) = obj
+        if shed_from_cone > 0
+            && let Some(man) = obj
                 .get_mut("omission_manifest")
                 .and_then(|v| v.as_object_mut())
-            {
-                man.insert("budget_status".to_string(), json!("OMISSIONS_RECORDED"));
-                let cur = man
-                    .get("omitted_items_count")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                man.insert(
-                    "omitted_items_count".to_string(),
-                    json!(cur + shed_from_cone as u64),
-                );
-            }
+        {
+            man.insert("budget_status".to_string(), json!("OMISSIONS_RECORDED"));
+            let cur = man
+                .get("omitted_items_count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            man.insert(
+                "omitted_items_count".to_string(),
+                json!(cur + shed_from_cone as u64),
+            );
         }
         clear_file_provenance(obj, "target_files");
         clear_file_provenance(obj, "files");
-        if let Some(ex) = obj.get_mut("excluded_files").and_then(|v| v.as_array_mut()) {
-            if ex.len() > 4 {
-                ex.truncate(4);
-            }
+        if let Some(ex) = obj.get_mut("excluded_files").and_then(|v| v.as_array_mut())
+            && ex.len() > 4
+        {
+            ex.truncate(4);
         }
         if let Some(ctx_obj) = obj.get_mut("context").and_then(|v| v.as_object_mut()) {
             if let Some(cw) = ctx_obj
                 .get_mut("cochange_warnings")
                 .and_then(|v| v.as_array_mut())
+                && cw.len() > 1
             {
-                if cw.len() > 1 {
-                    cw.truncate(1);
-                }
+                cw.truncate(1);
             }
             if let Some(gr) = ctx_obj
                 .get_mut("governing_rules")
                 .and_then(|v| v.as_array_mut())
+                && gr.len() > 2
             {
-                if gr.len() > 2 {
-                    gr.truncate(2);
-                }
+                gr.truncate(2);
             }
             if let Some(rd) = ctx_obj.get_mut("relevant_decisions") {
                 *rd = json!([]);
@@ -652,10 +639,9 @@ pub fn enforce_mcp_envelope_boundary(
             if let Some(ex) = ctx_obj
                 .get_mut("excluded_files")
                 .and_then(|v| v.as_array_mut())
+                && ex.len() > 4
             {
-                if ex.len() > 4 {
-                    ex.truncate(4);
-                }
+                ex.truncate(4);
             }
         }
     }
@@ -676,10 +662,9 @@ pub fn enforce_mcp_envelope_boundary(
             if let Some(direct) = cone
                 .get_mut("direct_entities")
                 .and_then(|v| v.as_array_mut())
+                && direct.len() > 1
             {
-                if direct.len() > 1 {
-                    direct.truncate(1);
-                }
+                direct.truncate(1);
             }
             if let Some(deps) = cone
                 .get_mut("import_dependent_entities")
@@ -706,23 +691,23 @@ pub fn enforce_mcp_envelope_boundary(
                 );
             }
         }
-        if let Some(gaps) = obj.get_mut("ambiguity_gaps").and_then(|v| v.as_array_mut()) {
-            if gaps.len() > 1 {
-                gaps.truncate(1);
-            }
+        if let Some(gaps) = obj.get_mut("ambiguity_gaps").and_then(|v| v.as_array_mut())
+            && gaps.len() > 1
+        {
+            gaps.truncate(1);
         }
-        if let Some(gaps) = obj.get_mut("gaps").and_then(|v| v.as_array_mut()) {
-            if gaps.len() > 1 {
-                gaps.truncate(1);
-            }
+        if let Some(gaps) = obj.get_mut("gaps").and_then(|v| v.as_array_mut())
+            && gaps.len() > 1
+        {
+            gaps.truncate(1);
         }
         if obj.contains_key("excluded_files") {
             obj.insert("excluded_files".to_string(), json!([]));
         }
-        if let Some(viols) = obj.get_mut("violations").and_then(|v| v.as_array_mut()) {
-            if viols.len() > 1 {
-                viols.truncate(1);
-            }
+        if let Some(viols) = obj.get_mut("violations").and_then(|v| v.as_array_mut())
+            && viols.len() > 1
+        {
+            viols.truncate(1);
         }
         if let Some(ctx_obj) = obj.get_mut("context").and_then(|v| v.as_object_mut()) {
             if let Some(man) = ctx_obj
@@ -734,10 +719,9 @@ pub fn enforce_mcp_envelope_boundary(
             if let Some(gaps) = ctx_obj
                 .get_mut("ambiguity_gaps")
                 .and_then(|v| v.as_array_mut())
+                && gaps.len() > 1
             {
-                if gaps.len() > 1 {
-                    gaps.truncate(1);
-                }
+                gaps.truncate(1);
             }
         }
     }
@@ -790,12 +774,10 @@ pub fn enforce_mcp_envelope_boundary(
         min_payload["target_file"] = tf.clone();
     }
     if let Some(t) = payload.get("task") {
-        let task_str = if let Some(s) = t.as_str() {
-            s
-        } else if let Some(s) = t.get("goal").and_then(|g| g.as_str()) {
+        let task_str: &str = if let Some(s) = t.as_str() {
             s
         } else {
-            ""
+            t.get("goal").and_then(|g| g.as_str()).unwrap_or_default()
         };
         let condensed_task = if task_str.len() > 60 {
             safe_truncate_str(task_str, 60)
@@ -1361,8 +1343,8 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                         ));
                         completeness = comp_str;
                     }
-                } else if let Ok(kg_conn) = crate::knowledge_graph::open_graph_db(&root) {
-                    if let Ok(Some((start_line, end_line, sig))) = kg_conn.query_row(
+                } else if let Ok(kg_conn) = crate::knowledge_graph::open_graph_db(&root)
+                    && let Ok(Some((start_line, end_line, sig))) = kg_conn.query_row(
                         "SELECT start_line, end_line, COALESCE(signature, label) FROM kg_nodes WHERE relative_path = ?1 AND (label = ?2 OR label = ?3 OR label = ?4 OR label LIKE '%.' || ?3) AND category != 'FILE' LIMIT 1",
                         rusqlite::params![tf, target, symbol_lookup, dot_member_lookup],
                         |r| Ok((r.get::<_, Option<usize>>(0)?.unwrap_or(1), r.get::<_, Option<usize>>(1)?.unwrap_or(1), r.get::<_, String>(2)?)),
@@ -1386,7 +1368,6 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                             completeness = comp_str;
                         }
                     }
-                }
             }
 
             let mut res_json = json!({
@@ -1433,18 +1414,17 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 }
                 // 3. Shed code_excerpt if oversized
                 if serialized.len() > soft_limit {
-                    if let Some(exc) = res_json.get_mut("code_excerpt") {
-                        if let Some(s) = exc.as_str() {
-                            if s.len() > 400 {
-                                let truncated = safe_truncate_str(s, 250);
-                                *exc = json!(format!(
-                                    "{}\n{}",
-                                    truncated,
-                                    excerpt_truncated_notice(excerpt_lang)
-                                ));
-                                res_json["completeness"] = json!("CONTRACTED");
-                            }
-                        }
+                    if let Some(exc) = res_json.get_mut("code_excerpt")
+                        && let Some(s) = exc.as_str()
+                        && s.len() > 400
+                    {
+                        let truncated = safe_truncate_str(s, 250);
+                        *exc = json!(format!(
+                            "{}\n{}",
+                            truncated,
+                            excerpt_truncated_notice(excerpt_lang)
+                        ));
+                        res_json["completeness"] = json!("CONTRACTED");
                     }
                     serialized = serde_json::to_string(&res_json)?;
                 }
@@ -1504,10 +1484,10 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                     "PACKED_WITHIN_BUDGET".to_string()
                 },
                 budget_tokens_limit: byte_limit / 4,
-                budget_tokens_estimated: (serialized.len() + 3) / 4,
+                budget_tokens_estimated: serialized.len().div_ceil(4),
                 reserved_metadata_tokens: 150,
-                packed_tokens: (serialized.len() + 3) / 4,
-                remaining_tokens: (byte_limit.saturating_sub(serialized.len()) + 3) / 4,
+                packed_tokens: serialized.len().div_ceil(4),
+                remaining_tokens: byte_limit.saturating_sub(serialized.len()).div_ceil(4),
                 omitted_tokens,
                 serialized_payload_bytes: serialized.len(),
                 included_items_count: cone.total_entities().saturating_sub(total_omitted),
@@ -2380,11 +2360,9 @@ pub fn tools_definitions() -> Value {
         core_tools_definitions()
     };
 
-    if show_trace {
-        if let Some(arr) = defs.as_array_mut() {
-            arr.push(trace_feature_tool_definition());
-            arr.push(graph_explain_tool_definition());
-        }
+    if show_trace && let Some(arr) = defs.as_array_mut() {
+        arr.push(trace_feature_tool_definition());
+        arr.push(graph_explain_tool_definition());
     }
 
     defs

@@ -20,11 +20,12 @@ fn collect_rs_files(dir: &Path, base: &Path, files: &mut Vec<String>) {
             let path = entry.path();
             if path.is_dir() {
                 collect_rs_files(&path, base, files);
-            } else if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("rs") {
-                if let Ok(rel) = path.strip_prefix(base) {
-                    let normalized = rel.to_string_lossy().replace('\\', "/");
-                    files.push(normalized);
-                }
+            } else if path.is_file()
+                && path.extension().and_then(|s| s.to_str()) == Some("rs")
+                && let Ok(rel) = path.strip_prefix(base)
+            {
+                let normalized = rel.to_string_lossy().replace('\\', "/");
+                files.push(normalized);
             }
         }
     }
@@ -59,9 +60,9 @@ fn compute_source_fingerprint(manifest_dir: &Path, files: &[String]) -> Option<S
         let full_path = manifest_dir.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
         let content = std::fs::read(&full_path).ok()?;
         let path_bytes = rel_path.as_bytes();
-        hasher.update(&(path_bytes.len() as u32).to_be_bytes());
+        hasher.update((path_bytes.len() as u32).to_be_bytes());
         hasher.update(path_bytes);
-        hasher.update(&(content.len() as u64).to_be_bytes());
+        hasher.update((content.len() as u64).to_be_bytes());
         hasher.update(&content);
     }
     Some(format!("{:X}", hasher.finalize()))
@@ -244,11 +245,8 @@ fn main() {
     } else {
         let mut feats: Vec<String> = std::env::vars()
             .filter_map(|(k, _)| {
-                if let Some(suffix) = k.strip_prefix("CARGO_FEATURE_") {
-                    Some(suffix.to_ascii_lowercase())
-                } else {
-                    None
-                }
+                k.strip_prefix("CARGO_FEATURE_")
+                    .map(|suffix| suffix.to_ascii_lowercase())
             })
             .collect();
         feats.sort();
@@ -264,7 +262,7 @@ fn main() {
         std::env::var("CARGO_BUILD_RUSTFLAGS").unwrap_or_default()
     };
     let rustflags =
-        sanitize_flags_privacy(&raw_rustflags.replace('\r', "").replace('\n', " ").trim());
+        sanitize_flags_privacy(raw_rustflags.replace('\r', "").replace('\n', " ").trim());
 
     let lockfile_path = manifest_dir.join("Cargo.lock");
     let lockfile_sha256 = hash_file_sha256(&lockfile_path).unwrap_or_else(|| "unknown".to_string());
@@ -323,7 +321,7 @@ fn main() {
                 r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe";
             let vs_root = if Path::new(vswhere_path).exists() {
                 Command::new(vswhere_path)
-                    .args(&["-latest", "-property", "installationPath"])
+                    .args(["-latest", "-property", "installationPath"])
                     .output()
                     .ok()
                     .and_then(|out| {
@@ -361,23 +359,23 @@ fn main() {
             None
         };
 
-        if let Some(lp) = linker_file {
-            if lp.exists() {
-                if let Some(h) = hash_file_sha256(&lp) {
-                    l_sha256 = h;
-                }
-                if let Ok(out) = Command::new(&lp).arg("/?").output() {
-                    let s = String::from_utf8_lossy(&out.stdout);
-                    for line in s.lines() {
-                        if line.contains("Microsoft (R) Incremental Linker") {
-                            l_name = line.trim().to_string();
-                            break;
-                        }
+        if let Some(lp) = linker_file
+            && lp.exists()
+        {
+            if let Some(h) = hash_file_sha256(&lp) {
+                l_sha256 = h;
+            }
+            if let Ok(out) = Command::new(&lp).arg("/?").output() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                for line in s.lines() {
+                    if line.contains("Microsoft (R) Incremental Linker") {
+                        l_name = line.trim().to_string();
+                        break;
                     }
                 }
-                if l_name == "unknown" {
-                    l_name = "MSVC link.exe".to_string();
-                }
+            }
+            if l_name == "unknown" {
+                l_name = "MSVC link.exe".to_string();
             }
         }
 

@@ -147,20 +147,19 @@ const GENERIC_UNSCOPED_NAMES: &[&str] = &[
 
 fn extract_symbols_for_paths(root: &Path, paths: &[String]) -> Vec<String> {
     let mut symbols = Vec::new();
-    if let Ok(conn) = db(root) {
-        if let Ok(mut stmt) = conn.prepare(
+    if let Ok(conn) = db(root)
+        && let Ok(mut stmt) = conn.prepare(
             "SELECT name FROM entity_versions WHERE path = ?1 AND invalidated_at_revision IS NULL",
-        ) {
-            for p in paths {
-                if let Ok(mut rows) = stmt.query([p]) {
-                    while let Ok(Some(row)) = rows.next() {
-                        if let Ok(name) = row.get::<_, String>(0) {
-                            if !GENERIC_UNSCOPED_NAMES.contains(&name.as_str())
-                                && !symbols.contains(&name)
-                            {
-                                symbols.push(name);
-                            }
-                        }
+        )
+    {
+        for p in paths {
+            if let Ok(mut rows) = stmt.query([p]) {
+                while let Ok(Some(row)) = rows.next() {
+                    if let Ok(name) = row.get::<_, String>(0)
+                        && !GENERIC_UNSCOPED_NAMES.contains(&name.as_str())
+                        && !symbols.contains(&name)
+                    {
+                        symbols.push(name);
                     }
                 }
             }
@@ -273,7 +272,7 @@ pub fn compute_preflight_fingerprint(
             let mut file_hasher = Sha256::new();
             file_hasher.update(&content);
             let file_hash = file_hasher.finalize();
-            hasher.update(&file_hash);
+            hasher.update(file_hash);
         } else {
             hasher.update(b"NON_EXISTENT");
         }
@@ -896,7 +895,7 @@ pub fn format_preflight_report(res: &PreflightResult) -> String {
             out.push_str(&format!("      ⚠️ {}\n", g));
         }
     }
-    out.push_str("\n");
+    out.push('\n');
 
     out.push_str("IMPACT BLAST RADIUS (Predicted):\n");
     out.push_str(&format!(
@@ -912,7 +911,7 @@ pub fn format_preflight_report(res: &PreflightResult) -> String {
             res.predicted_impact_paths.len() - 4
         ));
     }
-    out.push_str("\n");
+    out.push('\n');
 
     if !res.governing_policies.is_empty() {
         out.push_str("GOVERNING ARCHITECTURAL DECISIONS:\n");
@@ -1032,7 +1031,7 @@ pub fn format_postflight_report(res: &PostflightResult, ci_mode: bool) -> String
     } else {
         out.push_str("  ❌ Constitution:      FAIL (Rule violations detected)\n");
     }
-    out.push_str("\n");
+    out.push('\n');
 
     if !res.generated_candidates.is_empty() {
         out.push_str("CANDIDATE COMPOUNDING (Zero-Poisoning Gate):\n");
@@ -1045,7 +1044,7 @@ pub fn format_postflight_report(res: &PostflightResult, ci_mode: bool) -> String
         if let Some(ref act) = res.human_action_required {
             out.push_str(&format!("  Action Required: {}\n", act));
         }
-        out.push_str("\n");
+        out.push('\n');
     }
 
     out.push_str(&format!(

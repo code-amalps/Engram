@@ -252,7 +252,8 @@ ignore:
         "Scenario 9 failed: mixed separator path inside workspace must be accepted"
     );
 
-    // Scenario 10: Short path representation (`8.3`)
+    // Scenario 10: Short path representation (`8.3`, Windows only)
+    #[cfg(windows)]
     if let Some(short_ws) = get_short_path(&main_rs) {
         let s10 = engine.explain(&short_ws, false);
         assert!(

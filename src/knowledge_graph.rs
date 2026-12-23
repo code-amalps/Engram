@@ -532,6 +532,8 @@ fn normalize_edge_confidence(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
+// Internal provenance constructor; explicit fields keep call sites readable without a builder.
+#[allow(clippy::too_many_arguments)]
 fn default_provenance(
     source_path: String,
     source_line: Option<usize>,
@@ -561,7 +563,7 @@ fn compute_ignore_fingerprint(root: &Path) -> String {
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         if let Ok(bytes) = fs::read(&p) {
-            hasher.update(&(bytes.len() as u64).to_be_bytes());
+            hasher.update((bytes.len() as u64).to_be_bytes());
             hasher.update(&bytes);
         } else {
             hasher.update(b"<missing>");
@@ -577,7 +579,7 @@ fn compute_manifest_fingerprint(root: &Path) -> String {
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         if let Ok(bytes) = fs::read(&p) {
-            hasher.update(&(bytes.len() as u64).to_be_bytes());
+            hasher.update((bytes.len() as u64).to_be_bytes());
             hasher.update(&bytes);
         } else {
             hasher.update(b"<missing>");
@@ -593,7 +595,7 @@ fn compute_governance_fingerprint(root: &Path) -> String {
         hasher.update(rel.as_bytes());
         hasher.update(b"\0");
         if let Ok(bytes) = fs::read(&p) {
-            hasher.update(&(bytes.len() as u64).to_be_bytes());
+            hasher.update((bytes.len() as u64).to_be_bytes());
             hasher.update(&bytes);
         } else {
             hasher.update(b"<missing>");
@@ -622,14 +624,12 @@ fn load_rust_crate_name(root: &Path) -> Option<String> {
             in_pkg = line == "[package]";
             continue;
         }
-        if in_pkg {
-            if let Some(rest) = line.strip_prefix("name") {
-                let rest = rest.trim();
-                if let Some(val) = rest.strip_prefix('=') {
-                    let clean = val.trim().trim_matches(|c| c == '"' || c == '\'');
-                    if !clean.is_empty() {
-                        return Some(clean.replace('-', "_"));
-                    }
+        if in_pkg && let Some(rest) = line.strip_prefix("name") {
+            let rest = rest.trim();
+            if let Some(val) = rest.strip_prefix('=') {
+                let clean = val.trim().trim_matches(|c| c == '"' || c == '\'');
+                if !clean.is_empty() {
+                    return Some(clean.replace('-', "_"));
                 }
             }
         }
@@ -892,10 +892,8 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
     {
         let mut stmt = conn.prepare("SELECT key, value FROM kg_metadata")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        for row in rows {
-            if let Ok((k, v)) = row {
-                meta_map.insert(k, v);
-            }
+        for (k, v) in rows.flatten() {
+            meta_map.insert(k, v);
         }
     }
 
@@ -1078,10 +1076,9 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
     let mut old_changed_module_names: BTreeSet<String> = BTreeSet::new();
     let mut surviving_extractions: BTreeMap<String, (String, Vec<crate::analyzer::Relationship>)> =
         BTreeMap::new();
-    let mut surviving_edges_by_src_path: BTreeMap<
-        String,
-        Vec<(String, String, String, Option<String>, String)>,
-    > = BTreeMap::new();
+    type SurvivingEdgeTuple = (String, String, String, Option<String>, String);
+    let mut surviving_edges_by_src_path: BTreeMap<String, Vec<SurvivingEdgeTuple>> =
+        BTreeMap::new();
     let mut surviving_python_scopes: BTreeMap<String, PythonScopeData> = BTreeMap::new();
     let mut node_id_to_rel_path: BTreeMap<String, String> = BTreeMap::new();
     let mut node_id_to_label: BTreeMap<String, String> = BTreeMap::new();
@@ -1509,17 +1506,17 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             .entry(s.label.to_ascii_lowercase())
             .or_default()
             .push(s.clone());
-        if let Some((_, dotted_bare)) = s.label.rsplit_once('.') {
-            if !dotted_bare.is_empty() {
-                symbol_name_to_entries
-                    .entry(dotted_bare.to_string())
-                    .or_default()
-                    .push(s.clone());
-                symbol_lower_to_entries
-                    .entry(dotted_bare.to_ascii_lowercase())
-                    .or_default()
-                    .push(s.clone());
-            }
+        if let Some((_, dotted_bare)) = s.label.rsplit_once('.')
+            && !dotted_bare.is_empty()
+        {
+            symbol_name_to_entries
+                .entry(dotted_bare.to_string())
+                .or_default()
+                .push(s.clone());
+            symbol_lower_to_entries
+                .entry(dotted_bare.to_ascii_lowercase())
+                .or_default()
+                .push(s.clone());
         }
     };
 
@@ -1588,19 +1585,19 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 continue;
             }
             for (tid, _cat, res_status, thint, _) in edges {
-                if let Some(tgt_rel) = node_id_to_rel_path.get(tid) {
-                    if !tgt_rel.is_empty() && tier1_changed_paths.contains(tgt_rel) {
-                        tier2_files.insert(src_path.clone());
-                        break;
-                    }
+                if let Some(tgt_rel) = node_id_to_rel_path.get(tid)
+                    && !tgt_rel.is_empty()
+                    && tier1_changed_paths.contains(tgt_rel)
+                {
+                    tier2_files.insert(src_path.clone());
+                    break;
                 }
-                if let Some(tlabel) = node_id_to_label.get(tid) {
-                    if all_changed_sym_names.contains(tlabel)
-                        || all_changed_mod_names.contains(tlabel)
-                    {
-                        tier2_files.insert(src_path.clone());
-                        break;
-                    }
+                if let Some(tlabel) = node_id_to_label.get(tid)
+                    && (all_changed_sym_names.contains(tlabel)
+                        || all_changed_mod_names.contains(tlabel))
+                {
+                    tier2_files.insert(src_path.clone());
+                    break;
                 }
                 if res_status != "RESOLVED"
                     || tid.starts_with("unresolved:")
@@ -1818,14 +1815,14 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                             .or_default()
                             .push((Some(s.to_string()), mod_tgt));
                     }
-                } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE" {
-                    if let Some((f, ns)) = r.target.split_once("::") {
-                        ns_reexport_map.insert((rel_path.clone(), ns.to_string()), f.to_string());
-                        reexport_map
-                            .entry(rel_path.clone())
-                            .or_default()
-                            .push((Some(ns.to_string()), f.to_string()));
-                    }
+                } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE"
+                    && let Some((f, ns)) = r.target.split_once("::")
+                {
+                    ns_reexport_map.insert((rel_path.clone(), ns.to_string()), f.to_string());
+                    reexport_map
+                        .entry(rel_path.clone())
+                        .or_default()
+                        .push((Some(ns.to_string()), f.to_string()));
                 }
             }
         }
@@ -1862,14 +1859,14 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         .or_default()
                         .push((Some(s.to_string()), mod_tgt));
                 }
-            } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE" {
-                if let Some((f, ns)) = r.target.split_once("::") {
-                    ns_reexport_map.insert((item.rel_path.clone(), ns.to_string()), f.to_string());
-                    reexport_map
-                        .entry(item.rel_path.clone())
-                        .or_default()
-                        .push((Some(ns.to_string()), f.to_string()));
-                }
+            } else if r.evidence == "TREE_SITTER_REEXPORT_NAMESPACE"
+                && let Some((f, ns)) = r.target.split_once("::")
+            {
+                ns_reexport_map.insert((item.rel_path.clone(), ns.to_string()), f.to_string());
+                reexport_map
+                    .entry(item.rel_path.clone())
+                    .or_default()
+                    .push((Some(ns.to_string()), f.to_string()));
             }
         }
     }
@@ -2085,10 +2082,10 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         // Check workspace JS/TS package entries (`require("express")`, `import ... from "zod"`, `"zod/v4"`)
         for (pkg_nm, entry_opt) in &manifest_info.js_package_entries {
             if norm == *pkg_nm {
-                if let Some(ent) = entry_opt {
-                    if current_files.contains_key(ent) {
-                        return Some(ResolutionMatch::Unique(ent.clone()));
-                    }
+                if let Some(ent) = entry_opt
+                    && current_files.contains_key(ent)
+                {
+                    return Some(ResolutionMatch::Unique(ent.clone()));
                 }
                 for fallback_ent in ["lib/express.js", "index.js", "src/index.ts", "src/index.js"] {
                     if current_files.contains_key(fallback_ent) {
@@ -2127,9 +2124,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         format!("{root_pfx}{sub}.ts"),
                         format!("{root_pfx}{sub}.js"),
                     ];
-                    if sub == "v4-mini" {
-                        cands.push(format!("{root_pfx}src/v4/mini/index.ts"));
-                    } else if sub == "mini" {
+                    if sub == "v4-mini" || sub == "mini" {
                         cands.push(format!("{root_pfx}src/v4/mini/index.ts"));
                     }
                     for cand in cands {
@@ -2194,47 +2189,43 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             resolved_reexport_map.insert(src_f.clone(), out_entries);
         }
     }
-    let resolved_py_reexports: HashMap<
-        String,
-        HashMap<String, Vec<(Option<String>, String, bool, Option<String>)>>,
-    > = python_reexport_map
-        .iter()
-        .map(|(cur_f, sym_map)| {
-            let mut out_sym_map: HashMap<
-                String,
-                Vec<(Option<String>, String, bool, Option<String>)>,
-            > = HashMap::new();
-            for (sym, aliases) in sym_map {
-                let mut vec = Vec::new();
-                for alias in aliases {
-                    if alias.is_external {
-                        let ext_sym = alias.target_symbol.as_deref().unwrap_or(sym);
-                        vec.push((
-                            None,
-                            String::new(),
-                            true,
-                            Some(format!("{}::{ext_sym}", alias.target_module)),
-                        ));
-                    } else {
-                        let next_file_opt =
-                            resolve_workspace_file(&alias.target_module).or_else(|| {
-                                resolve_workspace_file(&alias.target_module.replace('.', "/"))
-                            });
-                        if let Some(ResolutionMatch::Unique(next_f)) = next_file_opt {
-                            vec.push((alias.target_symbol.clone(), next_f, false, None));
+    type PyReexportTarget = (Option<String>, String, bool, Option<String>);
+    let resolved_py_reexports: HashMap<String, HashMap<String, Vec<PyReexportTarget>>> =
+        python_reexport_map
+            .iter()
+            .map(|(cur_f, sym_map)| {
+                let mut out_sym_map: HashMap<String, Vec<PyReexportTarget>> = HashMap::new();
+                for (sym, aliases) in sym_map {
+                    let mut vec = Vec::new();
+                    for alias in aliases {
+                        if alias.is_external {
+                            let ext_sym = alias.target_symbol.as_deref().unwrap_or(sym);
+                            vec.push((
+                                None,
+                                String::new(),
+                                true,
+                                Some(format!("{}::{ext_sym}", alias.target_module)),
+                            ));
+                        } else {
+                            let next_file_opt = resolve_workspace_file(&alias.target_module)
+                                .or_else(|| {
+                                    resolve_workspace_file(&alias.target_module.replace('.', "/"))
+                                });
+                            if let Some(ResolutionMatch::Unique(next_f)) = next_file_opt {
+                                vec.push((alias.target_symbol.clone(), next_f, false, None));
+                            }
                         }
                     }
+                    if !vec.is_empty() {
+                        out_sym_map.insert(sym.clone(), vec);
+                    }
                 }
-                if !vec.is_empty() {
-                    out_sym_map.insert(sym.clone(), vec);
-                }
-            }
-            (cur_f.clone(), out_sym_map)
-        })
-        .collect();
-    let barrel_memo: std::cell::RefCell<
-        HashMap<(String, String), (BTreeSet<String>, Option<String>)>,
-    > = std::cell::RefCell::new(HashMap::new());
+                (cur_f.clone(), out_sym_map)
+            })
+            .collect();
+    type BarrelEntry = (BTreeSet<String>, Option<String>);
+    let barrel_memo: std::cell::RefCell<HashMap<(String, String), BarrelEntry>> =
+        std::cell::RefCell::new(HashMap::new());
     let barrel_reach_memo: std::cell::RefCell<HashMap<String, BTreeSet<String>>> =
         std::cell::RefCell::new(HashMap::new());
 
@@ -2256,12 +2247,11 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                     || r.target.starts_with("std::")
                     || r.target.starts_with("core::")
                     || r.target.starts_with("alloc::"))
+                && let Some(tail) = r.target.rsplit("::").next()
             {
-                if let Some(tail) = r.target.rsplit("::").next() {
-                    let clean_tail = tail.trim();
-                    if !clean_tail.is_empty() && clean_tail != "*" {
-                        explicit_ext_imports.insert(clean_tail.to_string());
-                    }
+                let clean_tail = tail.trim();
+                if !clean_tail.is_empty() && clean_tail != "*" {
+                    explicit_ext_imports.insert(clean_tail.to_string());
                 }
             }
             match r.kind.as_str() {
@@ -2293,15 +2283,13 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                 }
                 "IMPORTS_SYMBOL" => {
                     if r.evidence == "TREE_SITTER_NAMESPACE_IMPORT" {
-                        if let Some((f_or_mod, rest)) = r.target.split_once("::") {
-                            if let Some(alias) = rest.strip_prefix("* AS ") {
-                                if let Some(ResolutionMatch::Unique(wf)) =
-                                    resolve_workspace_file(f_or_mod)
-                                {
-                                    imported_files.insert(wf.clone());
-                                    local_ns_aliases.insert(alias.trim().to_string(), wf);
-                                }
-                            }
+                        if let Some((f_or_mod, rest)) = r.target.split_once("::")
+                            && let Some(alias) = rest.strip_prefix("* AS ")
+                            && let Some(ResolutionMatch::Unique(wf)) =
+                                resolve_workspace_file(f_or_mod)
+                        {
+                            imported_files.insert(wf.clone());
+                            local_ns_aliases.insert(alias.trim().to_string(), wf);
                         }
                     } else if let Some((f_or_mod, sym)) = r.target.rsplit_once("::") {
                         let resolved_file = match resolve_workspace_file(f_or_mod) {
@@ -2312,13 +2300,11 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                             imported_files.insert(rf.clone());
                             if let Some(ns_tgt) =
                                 ns_reexport_map.get(&(rf.clone(), sym.to_string()))
-                            {
-                                if let Some(ResolutionMatch::Unique(nsf)) =
+                                && let Some(ResolutionMatch::Unique(nsf)) =
                                     resolve_workspace_file(ns_tgt)
-                                {
-                                    imported_files.insert(nsf.clone());
-                                    local_ns_aliases.insert(sym.to_string(), nsf);
-                                }
+                            {
+                                imported_files.insert(nsf.clone());
+                                local_ns_aliases.insert(sym.to_string(), nsf);
                             }
                             explicit_sym_imports
                                 .entry(sym.to_string())
@@ -2329,17 +2315,16 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                             || f_or_mod.starts_with("super::")
                         {
                             explicit_sym_imports.entry(sym.to_string()).or_default();
-                        } else if manifest_info.owns_specifier(&r.target, lang_str) {
-                            if let Some(ResolutionMatch::Unique(wf)) =
+                        } else if manifest_info.owns_specifier(&r.target, lang_str)
+                            && let Some(ResolutionMatch::Unique(wf)) =
                                 resolve_workspace_file(&r.target)
-                            {
-                                imported_files.insert(wf.clone());
-                                if let Some((_, tail)) = r.target.rsplit_once("::") {
-                                    explicit_sym_imports
-                                        .entry(tail.to_string())
-                                        .or_default()
-                                        .insert(wf);
-                                }
+                        {
+                            imported_files.insert(wf.clone());
+                            if let Some((_, tail)) = r.target.rsplit_once("::") {
+                                explicit_sym_imports
+                                    .entry(tail.to_string())
+                                    .or_default()
+                                    .insert(wf);
                             }
                         }
                     }
@@ -2357,53 +2342,52 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         }
 
         // Expand barrel / Python re-export chains (cycle-safe, memoized across Pass 2)
-        let follow_python_or_barrel = |start_file: &str,
-                                       sym_name: &str|
-         -> (BTreeSet<String>, Option<String>) {
-            let memo_key = (start_file.to_string(), sym_name.to_string());
-            if let Some(cached) = barrel_memo.borrow().get(&memo_key) {
-                return cached.clone();
-            }
-            let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
-            let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
-            let mut hits: BTreeSet<String> = BTreeSet::new();
-            let mut ext_hit: Option<String> = None;
-            queue.push_back((start_file.to_string(), sym_name.to_string(), 0));
-            while let Some((cur, cur_sym, depth)) = queue.pop_front() {
-                if !visited.insert((cur.clone(), cur_sym.clone())) {
-                    continue;
+        let follow_python_or_barrel =
+            |start_file: &str, sym_name: &str| -> (BTreeSet<String>, Option<String>) {
+                let memo_key = (start_file.to_string(), sym_name.to_string());
+                if let Some(cached) = barrel_memo.borrow().get(&memo_key) {
+                    return cached.clone();
                 }
-                if let Some(syms) = file_symbols_map.get(&cur) {
-                    let non_impl: Vec<&SymEntry> = syms
-                        .iter()
-                        .filter(|s| s.label == cur_sym && !s.kind.eq_ignore_ascii_case("IMPL"))
-                        .collect();
-                    if !non_impl.is_empty() {
-                        for s in non_impl {
-                            hits.insert(s.id.clone());
-                        }
-                    } else {
-                        for s in syms {
-                            if s.label == cur_sym {
+                let mut visited: BTreeSet<(String, String)> = BTreeSet::new();
+                let mut queue: VecDeque<(String, String, usize)> = VecDeque::new();
+                let mut hits: BTreeSet<String> = BTreeSet::new();
+                let mut ext_hit: Option<String> = None;
+                queue.push_back((start_file.to_string(), sym_name.to_string(), 0));
+                while let Some((cur, cur_sym, depth)) = queue.pop_front() {
+                    if !visited.insert((cur.clone(), cur_sym.clone())) {
+                        continue;
+                    }
+                    if let Some(syms) = file_symbols_map.get(&cur) {
+                        let non_impl: Vec<&SymEntry> = syms
+                            .iter()
+                            .filter(|s| s.label == cur_sym && !s.kind.eq_ignore_ascii_case("IMPL"))
+                            .collect();
+                        if !non_impl.is_empty() {
+                            for s in non_impl {
                                 hits.insert(s.id.clone());
+                            }
+                        } else {
+                            for s in syms {
+                                if s.label == cur_sym {
+                                    hits.insert(s.id.clone());
+                                }
                             }
                         }
                     }
-                }
-                if depth >= 8 {
-                    continue;
-                }
-                if let Some(reexps) = resolved_reexport_map.get(&cur) {
-                    for (opt_sym, next_f) in reexps {
-                        if opt_sym.as_deref() == Some(cur_sym.as_str()) || opt_sym.is_none() {
-                            queue.push_back((next_f.clone(), cur_sym.clone(), depth + 1));
+                    if depth >= 8 {
+                        continue;
+                    }
+                    if let Some(reexps) = resolved_reexport_map.get(&cur) {
+                        for (opt_sym, next_f) in reexps {
+                            if opt_sym.as_deref() == Some(cur_sym.as_str()) || opt_sym.is_none() {
+                                queue.push_back((next_f.clone(), cur_sym.clone(), depth + 1));
+                            }
                         }
                     }
-                }
-                if cur.ends_with(".py") {
-                    if let Some(py_aliases) = resolved_py_reexports
-                        .get(&cur)
-                        .and_then(|m| m.get(&cur_sym))
+                    if cur.ends_with(".py")
+                        && let Some(py_aliases) = resolved_py_reexports
+                            .get(&cur)
+                            .and_then(|m| m.get(&cur_sym))
                     {
                         for (tgt_sym_opt, next_f, is_ext, ext_str) in py_aliases {
                             if *is_ext {
@@ -2417,22 +2401,21 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         }
                     }
                 }
-            }
-            if hits.iter().any(|sid| {
-                sym_id_to_kind
-                    .get(sid)
-                    .is_some_and(|k| !k.eq_ignore_ascii_case("METHOD"))
-            }) {
-                hits.retain(|sid| {
-                    !sym_id_to_kind
+                if hits.iter().any(|sid| {
+                    sym_id_to_kind
                         .get(sid)
-                        .is_some_and(|k| k.eq_ignore_ascii_case("METHOD"))
-                });
-            }
-            let res = (hits, ext_hit);
-            barrel_memo.borrow_mut().insert(memo_key, res.clone());
-            res
-        };
+                        .is_some_and(|k| !k.eq_ignore_ascii_case("METHOD"))
+                }) {
+                    hits.retain(|sid| {
+                        !sym_id_to_kind
+                            .get(sid)
+                            .is_some_and(|k| k.eq_ignore_ascii_case("METHOD"))
+                    });
+                }
+                let res = (hits, ext_hit);
+                barrel_memo.borrow_mut().insert(memo_key, res.clone());
+                res
+            };
         let follow_barrel_symbol = |start_file: &str, sym_name: &str| -> BTreeSet<String> {
             follow_python_or_barrel(start_file, sym_name).0
         };
@@ -3114,8 +3097,7 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                         | "PYTHON_UNRESOLVED_ALIAS_REF"
                                         | "PYTHON_EXTERNAL_CONSTANT_REF"
                                 )
-                            {
-                                if let Some((idx, site)) =
+                                && let Some((idx, site)) =
                                     info.python_scope.refs.iter().enumerate().find(|(i, rf)| {
                                         !used_py_refs[*i]
                                             && rf.line == r.line
@@ -3131,184 +3113,156 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                                     })
                                                     .unwrap_or(false))
                                     })
-                                {
-                                    used_py_refs[idx] = true;
-                                    if site.local_def_same_file {
-                                        let local_hits: Vec<SymEntry> = file_symbols_map
-                                            .get(&info.rel_path)
-                                            .map(|syms| {
-                                                syms.iter()
-                                                    .filter(|s| {
-                                                        s.label == site.ref_name
-                                                            && s.kind
-                                                                .eq_ignore_ascii_case("CONSTANT")
-                                                    })
-                                                    .cloned()
-                                                    .collect()
-                                            })
-                                            .unwrap_or_default();
-                                        if let Some(chosen) = local_hits.first() {
-                                            py_resolved_override = Some((
-                                                src_id.clone(),
-                                                chosen.id.clone(),
-                                                ResolutionStatus::Resolved,
-                                                EvidenceClassification::DirectFact,
-                                                0.98,
-                                                Some(site.ref_name.clone()),
-                                            ));
-                                        }
-                                    } else if site.is_locally_shadowed {
-                                        let unres_id =
-                                            format!("unresolved:shadowed:{}", site.ref_name);
-                                        insert_placeholder_node(
-                                            &mut nodes_to_insert,
-                                            &unres_id,
-                                            NodeCategory::Symbol,
-                                            &site.ref_name,
-                                            ResolutionStatus::Unresolved,
-                                            serde_json::json!({
-                                                "target": site.ref_name,
-                                                "reason": "locally_shadowed"
-                                            }),
-                                        );
+                            {
+                                used_py_refs[idx] = true;
+                                if site.local_def_same_file {
+                                    let local_hits: Vec<SymEntry> = file_symbols_map
+                                        .get(&info.rel_path)
+                                        .map(|syms| {
+                                            syms.iter()
+                                                .filter(|s| {
+                                                    s.label == site.ref_name
+                                                        && s.kind.eq_ignore_ascii_case("CONSTANT")
+                                                })
+                                                .cloned()
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    if let Some(chosen) = local_hits.first() {
                                         py_resolved_override = Some((
                                             src_id.clone(),
-                                            unres_id,
-                                            ResolutionStatus::Unresolved,
-                                            EvidenceClassification::Inferred,
-                                            0.30,
+                                            chosen.id.clone(),
+                                            ResolutionStatus::Resolved,
+                                            EvidenceClassification::DirectFact,
+                                            0.98,
                                             Some(site.ref_name.clone()),
                                         ));
-                                    } else if site.resolved_is_external {
-                                        let pkg = site
-                                            .resolved_target_module
-                                            .as_deref()
-                                            .unwrap_or("external");
-                                        let sym_lbl = site
-                                            .resolved_target_symbol
-                                            .as_deref()
-                                            .unwrap_or(&site.ref_name);
-                                        let ext_key = format!("{pkg}::{sym_lbl}");
-                                        let ext_id = format!("ext:pkg:{ext_key}");
-                                        insert_placeholder_node(
-                                            &mut nodes_to_insert,
-                                            &ext_id,
-                                            NodeCategory::Symbol,
-                                            sym_lbl,
-                                            ResolutionStatus::External,
-                                            serde_json::json!({ "package": pkg, "target": ext_key }),
-                                        );
-                                        py_resolved_override = Some((
-                                            src_id.clone(),
-                                            ext_id,
-                                            ResolutionStatus::External,
-                                            EvidenceClassification::DirectFact,
-                                            0.85,
-                                            Some(ext_key),
-                                        ));
-                                    } else if let Some(ref target_mod) = site.resolved_target_module
-                                    {
-                                        let target_wf =
-                                            site.resolved_target_file.clone().or_else(|| {
-                                                match resolve_workspace_file(target_mod) {
+                                    }
+                                } else if site.is_locally_shadowed {
+                                    let unres_id = format!("unresolved:shadowed:{}", site.ref_name);
+                                    insert_placeholder_node(
+                                        &mut nodes_to_insert,
+                                        &unres_id,
+                                        NodeCategory::Symbol,
+                                        &site.ref_name,
+                                        ResolutionStatus::Unresolved,
+                                        serde_json::json!({
+                                            "target": site.ref_name,
+                                            "reason": "locally_shadowed"
+                                        }),
+                                    );
+                                    py_resolved_override = Some((
+                                        src_id.clone(),
+                                        unres_id,
+                                        ResolutionStatus::Unresolved,
+                                        EvidenceClassification::Inferred,
+                                        0.30,
+                                        Some(site.ref_name.clone()),
+                                    ));
+                                } else if site.resolved_is_external {
+                                    let pkg = site
+                                        .resolved_target_module
+                                        .as_deref()
+                                        .unwrap_or("external");
+                                    let sym_lbl = site
+                                        .resolved_target_symbol
+                                        .as_deref()
+                                        .unwrap_or(&site.ref_name);
+                                    let ext_key = format!("{pkg}::{sym_lbl}");
+                                    let ext_id = format!("ext:pkg:{ext_key}");
+                                    insert_placeholder_node(
+                                        &mut nodes_to_insert,
+                                        &ext_id,
+                                        NodeCategory::Symbol,
+                                        sym_lbl,
+                                        ResolutionStatus::External,
+                                        serde_json::json!({ "package": pkg, "target": ext_key }),
+                                    );
+                                    py_resolved_override = Some((
+                                        src_id.clone(),
+                                        ext_id,
+                                        ResolutionStatus::External,
+                                        EvidenceClassification::DirectFact,
+                                        0.85,
+                                        Some(ext_key),
+                                    ));
+                                } else if let Some(ref target_mod) = site.resolved_target_module {
+                                    let target_wf =
+                                        site.resolved_target_file.clone().or_else(|| {
+                                            match resolve_workspace_file(target_mod) {
+                                                Some(ResolutionMatch::Unique(wf)) => Some(wf),
+                                                _ => match resolve_workspace_file(
+                                                    &target_mod.replace('.', "/"),
+                                                ) {
                                                     Some(ResolutionMatch::Unique(wf)) => Some(wf),
-                                                    _ => match resolve_workspace_file(
-                                                        &target_mod.replace('.', "/"),
-                                                    ) {
-                                                        Some(ResolutionMatch::Unique(wf)) => {
-                                                            Some(wf)
-                                                        }
-                                                        _ => None,
-                                                    },
-                                                }
-                                            });
-                                        let sym_lookup = site
-                                            .resolved_target_symbol
-                                            .as_deref()
-                                            .unwrap_or(&site.ref_name);
-                                        if let Some(wf) = target_wf {
-                                            let (hits, ext_opt) =
-                                                follow_python_or_barrel(&wf, sym_lookup);
-                                            if hits.len() == 1 {
-                                                let hit_id = hits.into_iter().next().unwrap();
-                                                py_resolved_override = Some((
-                                                    src_id.clone(),
-                                                    hit_id,
-                                                    ResolutionStatus::Resolved,
-                                                    EvidenceClassification::DirectFact,
-                                                    0.96,
-                                                    Some(sym_lookup.to_string()),
-                                                ));
-                                            } else if hits.len() > 1 {
-                                                let amb_id = format!(
-                                                    "unresolved:ambiguous:{wf}::{sym_lookup}"
-                                                );
-                                                insert_placeholder_node(
-                                                    &mut nodes_to_insert,
-                                                    &amb_id,
-                                                    NodeCategory::Symbol,
-                                                    sym_lookup,
-                                                    ResolutionStatus::Ambiguous,
-                                                    serde_json::json!({ "candidate_count": hits.len() }),
-                                                );
-                                                py_resolved_override = Some((
-                                                    src_id.clone(),
-                                                    amb_id,
-                                                    ResolutionStatus::Ambiguous,
-                                                    EvidenceClassification::Inferred,
-                                                    0.45,
-                                                    Some(sym_lookup.to_string()),
-                                                ));
-                                            } else if let Some(ext_sym) = ext_opt {
-                                                let ext_id = format!("ext:pkg:{ext_sym}");
-                                                insert_placeholder_node(
-                                                    &mut nodes_to_insert,
-                                                    &ext_id,
-                                                    NodeCategory::Symbol,
-                                                    sym_lookup,
-                                                    ResolutionStatus::External,
-                                                    serde_json::json!({ "target": ext_sym }),
-                                                );
-                                                py_resolved_override = Some((
-                                                    src_id.clone(),
-                                                    ext_id,
-                                                    ResolutionStatus::External,
-                                                    EvidenceClassification::DirectFact,
-                                                    0.85,
-                                                    Some(ext_sym),
-                                                ));
-                                            } else {
-                                                let unres_id = format!(
-                                                    "unresolved:missing:{wf}::{sym_lookup}"
-                                                );
-                                                insert_placeholder_node(
-                                                    &mut nodes_to_insert,
-                                                    &unres_id,
-                                                    NodeCategory::Symbol,
-                                                    sym_lookup,
-                                                    ResolutionStatus::Unresolved,
-                                                    serde_json::json!({ "target": format!("{wf}::{sym_lookup}") }),
-                                                );
-                                                py_resolved_override = Some((
-                                                    src_id.clone(),
-                                                    unres_id,
-                                                    ResolutionStatus::Unresolved,
-                                                    EvidenceClassification::Inferred,
-                                                    0.30,
-                                                    Some(sym_lookup.to_string()),
-                                                ));
+                                                    _ => None,
+                                                },
                                             }
-                                        } else {
-                                            let unres_id = format!(
-                                                "unresolved:missing:{target_mod}::{sym_lookup}"
+                                        });
+                                    let sym_lookup = site
+                                        .resolved_target_symbol
+                                        .as_deref()
+                                        .unwrap_or(&site.ref_name);
+                                    if let Some(wf) = target_wf {
+                                        let (hits, ext_opt) =
+                                            follow_python_or_barrel(&wf, sym_lookup);
+                                        if hits.len() == 1 {
+                                            let hit_id = hits.into_iter().next().unwrap();
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                hit_id,
+                                                ResolutionStatus::Resolved,
+                                                EvidenceClassification::DirectFact,
+                                                0.96,
+                                                Some(sym_lookup.to_string()),
+                                            ));
+                                        } else if hits.len() > 1 {
+                                            let amb_id =
+                                                format!("unresolved:ambiguous:{wf}::{sym_lookup}");
+                                            insert_placeholder_node(
+                                                &mut nodes_to_insert,
+                                                &amb_id,
+                                                NodeCategory::Symbol,
+                                                sym_lookup,
+                                                ResolutionStatus::Ambiguous,
+                                                serde_json::json!({ "candidate_count": hits.len() }),
                                             );
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                amb_id,
+                                                ResolutionStatus::Ambiguous,
+                                                EvidenceClassification::Inferred,
+                                                0.45,
+                                                Some(sym_lookup.to_string()),
+                                            ));
+                                        } else if let Some(ext_sym) = ext_opt {
+                                            let ext_id = format!("ext:pkg:{ext_sym}");
+                                            insert_placeholder_node(
+                                                &mut nodes_to_insert,
+                                                &ext_id,
+                                                NodeCategory::Symbol,
+                                                sym_lookup,
+                                                ResolutionStatus::External,
+                                                serde_json::json!({ "target": ext_sym }),
+                                            );
+                                            py_resolved_override = Some((
+                                                src_id.clone(),
+                                                ext_id,
+                                                ResolutionStatus::External,
+                                                EvidenceClassification::DirectFact,
+                                                0.85,
+                                                Some(ext_sym),
+                                            ));
+                                        } else {
+                                            let unres_id =
+                                                format!("unresolved:missing:{wf}::{sym_lookup}");
                                             insert_placeholder_node(
                                                 &mut nodes_to_insert,
                                                 &unres_id,
                                                 NodeCategory::Symbol,
                                                 sym_lookup,
                                                 ResolutionStatus::Unresolved,
-                                                serde_json::json!({ "target": format!("{target_mod}::{sym_lookup}") }),
+                                                serde_json::json!({ "target": format!("{wf}::{sym_lookup}") }),
                                             );
                                             py_resolved_override = Some((
                                                 src_id.clone(),
@@ -3319,6 +3273,26 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                                 Some(sym_lookup.to_string()),
                                             ));
                                         }
+                                    } else {
+                                        let unres_id = format!(
+                                            "unresolved:missing:{target_mod}::{sym_lookup}"
+                                        );
+                                        insert_placeholder_node(
+                                            &mut nodes_to_insert,
+                                            &unres_id,
+                                            NodeCategory::Symbol,
+                                            sym_lookup,
+                                            ResolutionStatus::Unresolved,
+                                            serde_json::json!({ "target": format!("{target_mod}::{sym_lookup}") }),
+                                        );
+                                        py_resolved_override = Some((
+                                            src_id.clone(),
+                                            unres_id,
+                                            ResolutionStatus::Unresolved,
+                                            EvidenceClassification::Inferred,
+                                            0.30,
+                                            Some(sym_lookup.to_string()),
+                                        ));
                                     }
                                 }
                             }
@@ -3523,14 +3497,12 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                                             for imp in &imported_files {
                                                 if let Some(reexp_f) = ns_reexport_map
                                                     .get(&(imp.clone(), qual.clone()))
-                                                {
-                                                    if let Some(ResolutionMatch::Unique(wf)) =
+                                                    && let Some(ResolutionMatch::Unique(wf)) =
                                                         resolve_workspace_file(reexp_f)
-                                                    {
-                                                        for c in &role_narrowed {
-                                                            if c.rel_path == wf {
-                                                                ns_hits.push(c.clone());
-                                                            }
+                                                {
+                                                    for c in &role_narrowed {
+                                                        if c.rel_path == wf {
+                                                            ns_hits.push(c.clone());
                                                         }
                                                     }
                                                 }
@@ -4005,64 +3977,67 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
 
             // Preserve reference/test links to imported/barrel constant receiver objects on member calls
             // such as `globalRegistry.get(...)` or `z.globalRegistry.get(...)`.
-            if edge_cat == RelationCategory::Calls && !r.is_external {
-                if let Some(ref qual) = extract_qualifier_and_bare(target_clean).0 {
-                    let (_, q_obj) = extract_qualifier_and_bare(qual);
-                    if q_obj.len() >= 3 && q_obj != "this" && q_obj != "super" {
-                        if let Some(cands) = symbol_name_to_entries.get(&q_obj) {
-                            let obj_hits: Vec<&SymEntry> = cands
-                                .iter()
-                                .filter(|c| {
-                                    matches!(
-                                        c.kind.to_ascii_uppercase().as_str(),
-                                        "CONSTANT" | "SYMBOL" | "VARIABLE"
-                                    ) && (explicit_sym_imports
-                                        .get(&q_obj)
-                                        .is_some_and(|s| s.contains(&c.rel_path))
-                                        || imported_files.contains(&c.rel_path)
-                                        || barrel_reachable_files.contains(&c.rel_path)
-                                        || c.rel_path == info.rel_path)
-                                })
-                                .collect();
-                            if obj_hits.len() == 1 {
-                                let obj_sym = obj_hits[0];
-                                if obj_sym.id != target_node_id {
-                                    let ref_eid = compute_edge_id(
-                                        &source_node_id,
-                                        RelationCategory::References,
-                                        &obj_sym.id,
-                                    );
-                                    edges_to_insert.entry(ref_eid.clone()).or_insert_with(|| {
-                                        GraphEdge {
-                                            id: ref_eid,
-                                            source_id: source_node_id.clone(),
-                                            target_id: obj_sym.id.clone(),
-                                            category: RelationCategory::References,
-                                            provenance: default_provenance(
-                                                info.rel_path.clone(),
-                                                Some(r.line),
-                                                info.fp.clone(),
-                                                "MEMBER_RECEIVER_REF",
-                                                EvidenceClassification::DerivedFact,
-                                                0.90,
-                                                ResolutionStatus::Resolved,
-                                                Some(q_obj.clone()),
-                                            ),
-                                        }
-                                    });
-                                    if is_test_source
-                                        && obj_sym.rel_path != info.rel_path
-                                        && matches!(
-                                            crate::ast_deps::classify_test_role(&obj_sym.rel_path),
-                                            crate::ast_deps::TestFileRole::Production
-                                        )
-                                    {
-                                        direct_tested_symbols
-                                            .entry(obj_sym.id.clone())
-                                            .or_insert((obj_sym.rel_path.clone(), r.line));
-                                        direct_tested_files.insert(obj_sym.rel_path.clone());
-                                    }
-                                }
+            if edge_cat == RelationCategory::Calls
+                && !r.is_external
+                && let Some(ref qual) = extract_qualifier_and_bare(target_clean).0
+            {
+                let (_, q_obj) = extract_qualifier_and_bare(qual);
+                if q_obj.len() >= 3
+                    && q_obj != "this"
+                    && q_obj != "super"
+                    && let Some(cands) = symbol_name_to_entries.get(&q_obj)
+                {
+                    let obj_hits: Vec<&SymEntry> = cands
+                        .iter()
+                        .filter(|c| {
+                            matches!(
+                                c.kind.to_ascii_uppercase().as_str(),
+                                "CONSTANT" | "SYMBOL" | "VARIABLE"
+                            ) && (explicit_sym_imports
+                                .get(&q_obj)
+                                .is_some_and(|s| s.contains(&c.rel_path))
+                                || imported_files.contains(&c.rel_path)
+                                || barrel_reachable_files.contains(&c.rel_path)
+                                || c.rel_path == info.rel_path)
+                        })
+                        .collect();
+                    if obj_hits.len() == 1 {
+                        let obj_sym = obj_hits[0];
+                        if obj_sym.id != target_node_id {
+                            let ref_eid = compute_edge_id(
+                                &source_node_id,
+                                RelationCategory::References,
+                                &obj_sym.id,
+                            );
+                            edges_to_insert
+                                .entry(ref_eid.clone())
+                                .or_insert_with(|| GraphEdge {
+                                    id: ref_eid,
+                                    source_id: source_node_id.clone(),
+                                    target_id: obj_sym.id.clone(),
+                                    category: RelationCategory::References,
+                                    provenance: default_provenance(
+                                        info.rel_path.clone(),
+                                        Some(r.line),
+                                        info.fp.clone(),
+                                        "MEMBER_RECEIVER_REF",
+                                        EvidenceClassification::DerivedFact,
+                                        0.90,
+                                        ResolutionStatus::Resolved,
+                                        Some(q_obj.clone()),
+                                    ),
+                                });
+                            if is_test_source
+                                && obj_sym.rel_path != info.rel_path
+                                && matches!(
+                                    crate::ast_deps::classify_test_role(&obj_sym.rel_path),
+                                    crate::ast_deps::TestFileRole::Production
+                                )
+                            {
+                                direct_tested_symbols
+                                    .entry(obj_sym.id.clone())
+                                    .or_insert((obj_sym.rel_path.clone(), r.line));
+                                direct_tested_files.insert(obj_sym.rel_path.clone());
                             }
                         }
                     }
@@ -4079,20 +4054,17 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
                         | RelationCategory::Inherits
                         | RelationCategory::Implements
                 )
+                && let Some(target_wf) = sym_id_to_file.get(&target_node_id)
+                && target_wf != &info.rel_path
+                && matches!(
+                    crate::ast_deps::classify_test_role(target_wf),
+                    crate::ast_deps::TestFileRole::Production
+                )
             {
-                if let Some(target_wf) = sym_id_to_file.get(&target_node_id) {
-                    if target_wf != &info.rel_path
-                        && matches!(
-                            crate::ast_deps::classify_test_role(target_wf),
-                            crate::ast_deps::TestFileRole::Production
-                        )
-                    {
-                        direct_tested_symbols
-                            .entry(target_node_id.clone())
-                            .or_insert((target_wf.clone(), r.line));
-                        direct_tested_files.insert(target_wf.clone());
-                    }
-                }
+                direct_tested_symbols
+                    .entry(target_node_id.clone())
+                    .or_insert((target_wf.clone(), r.line));
+                direct_tested_files.insert(target_wf.clone());
             }
 
             let eid = compute_edge_id(&source_node_id, edge_cat, &target_node_id);
@@ -4536,10 +4508,8 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
             {
                 let mut stmt = tx.prepare("SELECT id FROM kg_nodes WHERE relative_path = ?1")?;
                 let rows = stmt.query_map(params![path], |r| r.get::<_, String>(0))?;
-                for nid in rows {
-                    if let Ok(id) = nid {
-                        node_ids.push(id);
-                    }
+                for id in rows.flatten() {
+                    node_ids.push(id);
                 }
             }
             node_ids.push(format!("file:{path}"));
@@ -4708,13 +4678,13 @@ pub fn sync_knowledge_graph(root: &Path, force_full: bool) -> Result<GraphStatus
         )?;
         let mut stmt_py_del =
             tx.prepare("DELETE FROM kg_python_scopes WHERE relative_path = ?1")?;
-        for (p, _) in &parsed_extractions_to_save {
-            if let Some(sc) = python_scopes_to_save.get(p) {
-                if !sc.aliases.is_empty() || !sc.calls.is_empty() {
-                    let sc_json = serde_json::to_string(sc).unwrap_or_else(|_| "{}".to_string());
-                    stmt_py.execute(params![p, sc_json])?;
-                    continue;
-                }
+        for p in parsed_extractions_to_save.keys() {
+            if let Some(sc) = python_scopes_to_save.get(p)
+                && (!sc.aliases.is_empty() || !sc.calls.is_empty())
+            {
+                let sc_json = serde_json::to_string(sc).unwrap_or_else(|_| "{}".to_string());
+                stmt_py.execute(params![p, sc_json])?;
+                continue;
             }
             stmt_py_del.execute(params![p])?;
         }
@@ -5181,13 +5151,13 @@ impl KnowledgeGraphIndex {
                 ambiguous_candidates: Vec::new(),
             };
         }
-        if scope_ref.is_none() {
-            if let Some(nodes) = self.file_to_nodes.get(&norm) {
-                return ScopedTargetResolution {
-                    node_ids: nodes.clone(),
-                    ambiguous_candidates: Vec::new(),
-                };
-            }
+        if scope_ref.is_none()
+            && let Some(nodes) = self.file_to_nodes.get(&norm)
+        {
+            return ScopedTargetResolution {
+                node_ids: nodes.clone(),
+                ambiguous_candidates: Vec::new(),
+            };
         }
 
         // Qualified `<path_or_variant>::<sym_part>` (including `path::ns.member` such as `coerce.ts::coerce.string`)
@@ -5234,50 +5204,49 @@ impl KnowledgeGraphIndex {
         }
 
         // Exact label match when unqualified (unless `file_scope` further filters it)
-        if !norm.contains('/') {
-            if let Some(nodes) = self.label_to_nodes.get(&norm.to_ascii_lowercase()) {
-                let res = narrow_and_disambiguate(nodes.clone(), !norm.contains('.'));
-                if !res.node_ids.is_empty() || !res.ambiguous_candidates.is_empty() {
-                    return res;
-                }
+        if !norm.contains('/')
+            && let Some(nodes) = self.label_to_nodes.get(&norm.to_ascii_lowercase())
+        {
+            let res = narrow_and_disambiguate(nodes.clone(), !norm.contains('.'));
+            if !res.node_ids.is_empty() || !res.ambiguous_candidates.is_empty() {
+                return res;
             }
         }
 
         // Dotted syntax: `<variant_or_path>/<stem>.<sym>` OR `<stem>.<sym>`
-        if let Some((ns_part, sym_part)) = norm.rsplit_once('.') {
-            if !ns_part.is_empty() && !sym_part.is_empty() {
-                let ns_low = ns_part.to_ascii_lowercase();
-                let sym_low = sym_part.to_ascii_lowercase();
-                if let Some(nodes) = self.label_to_nodes.get(&sym_low) {
-                    let ns_matches: Vec<String> = nodes
-                        .iter()
-                        .filter(|id| {
-                            !is_placeholder(id)
-                                && self.nodes_by_id.get(*id).is_some_and(|n| {
-                                    let p = n.relative_path.to_ascii_lowercase();
-                                    if ns_low.contains('/') {
-                                        let p_wo_ext =
-                                            p.rsplit_once('.').map(|(s, _)| s).unwrap_or(&p);
-                                        p_wo_ext == ns_low
-                                            || p_wo_ext.ends_with(&format!("/{ns_low}"))
-                                    } else {
-                                        let stem = p
-                                            .rsplit('/')
-                                            .next()
-                                            .unwrap_or(&p)
-                                            .split('.')
-                                            .next()
-                                            .unwrap_or("");
-                                        stem == ns_low || p.contains(&format!("/{ns_low}/"))
-                                    }
-                                })
-                        })
-                        .cloned()
-                        .collect();
-                    let res = narrow_and_disambiguate(ns_matches, false);
-                    if !res.node_ids.is_empty() || !res.ambiguous_candidates.is_empty() {
-                        return res;
-                    }
+        if let Some((ns_part, sym_part)) = norm.rsplit_once('.')
+            && !ns_part.is_empty()
+            && !sym_part.is_empty()
+        {
+            let ns_low = ns_part.to_ascii_lowercase();
+            let sym_low = sym_part.to_ascii_lowercase();
+            if let Some(nodes) = self.label_to_nodes.get(&sym_low) {
+                let ns_matches: Vec<String> = nodes
+                    .iter()
+                    .filter(|id| {
+                        !is_placeholder(id)
+                            && self.nodes_by_id.get(*id).is_some_and(|n| {
+                                let p = n.relative_path.to_ascii_lowercase();
+                                if ns_low.contains('/') {
+                                    let p_wo_ext = p.rsplit_once('.').map(|(s, _)| s).unwrap_or(&p);
+                                    p_wo_ext == ns_low || p_wo_ext.ends_with(&format!("/{ns_low}"))
+                                } else {
+                                    let stem = p
+                                        .rsplit('/')
+                                        .next()
+                                        .unwrap_or(&p)
+                                        .split('.')
+                                        .next()
+                                        .unwrap_or("");
+                                    stem == ns_low || p.contains(&format!("/{ns_low}/"))
+                                }
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                let res = narrow_and_disambiguate(ns_matches, false);
+                if !res.node_ids.is_empty() || !res.ambiguous_candidates.is_empty() {
+                    return res;
                 }
             }
         }
@@ -5468,18 +5437,17 @@ impl KnowledgeGraphIndex {
             visited_nodes.insert(s.clone());
             queue.push_back((s.clone(), 0));
             // Include edges from/to symbols (and declared modules in reverse lookups) owned by a starting file node at depth 0
-            if let Some(node) = self.nodes_by_id.get(s) {
-                if matches!(node.category, NodeCategory::File | NodeCategory::Test) {
-                    if let Some(out) = self.outgoing.get(s) {
-                        for e in out {
-                            if e.category == RelationCategory::Declares
-                                && (e.target_id.starts_with("symbol:")
-                                    || (incoming_direction && e.target_id.starts_with("module:")))
-                                && visited_nodes.insert(e.target_id.clone())
-                            {
-                                queue.push_back((e.target_id.clone(), 0));
-                            }
-                        }
+            if let Some(node) = self.nodes_by_id.get(s)
+                && matches!(node.category, NodeCategory::File | NodeCategory::Test)
+                && let Some(out) = self.outgoing.get(s)
+            {
+                for e in out {
+                    if e.category == RelationCategory::Declares
+                        && (e.target_id.starts_with("symbol:")
+                            || (incoming_direction && e.target_id.starts_with("module:")))
+                        && visited_nodes.insert(e.target_id.clone())
+                    {
+                        queue.push_back((e.target_id.clone(), 0));
                     }
                 }
             }
@@ -5508,17 +5476,16 @@ impl KnowledgeGraphIndex {
                             | RelationCategory::Inherits
                             | RelationCategory::Extends
                             | RelationCategory::Tests
-                    ) {
-                        if visited_edges.insert(e.id.clone()) {
-                            results.push(e.clone());
-                            let next_id = if incoming_direction {
-                                &e.source_id
-                            } else {
-                                &e.target_id
-                            };
-                            if visited_nodes.insert(next_id.clone()) {
-                                queue.push_back((next_id.clone(), curr_depth + 1));
-                            }
+                    ) && visited_edges.insert(e.id.clone())
+                    {
+                        results.push(e.clone());
+                        let next_id = if incoming_direction {
+                            &e.source_id
+                        } else {
+                            &e.target_id
+                        };
+                        if visited_nodes.insert(next_id.clone()) {
+                            queue.push_back((next_id.clone(), curr_depth + 1));
                         }
                     }
                 }
@@ -5654,12 +5621,11 @@ impl KnowledgeGraphIndex {
                     if matches!(
                         e.category,
                         RelationCategory::Calls | RelationCategory::References
-                    ) {
-                        if visited.insert(e.target_id.clone()) {
-                            let mut next_path = path.clone();
-                            next_path.push(e.target_id.clone());
-                            queue.push_back((e.target_id.clone(), next_path));
-                        }
+                    ) && visited.insert(e.target_id.clone())
+                    {
+                        let mut next_path = path.clone();
+                        next_path.push(e.target_id.clone());
+                        queue.push_back((e.target_id.clone(), next_path));
                     }
                 }
             }
@@ -5743,20 +5709,17 @@ impl KnowledgeGraphIndex {
                                 | RelationCategory::References
                                 | RelationCategory::Inherits
                                 | RelationCategory::Implements
-                        ) {
-                            if let Some(sn) = self.nodes_by_id.get(&e.source_id) {
-                                if !sn.relative_path.is_empty()
-                                    && sn.relative_path != s_file
-                                    && !is_demo_or_bench_rel(&sn.relative_path)
-                                    && sn.category != NodeCategory::Test
-                                    && matches!(
-                                        crate::ast_deps::classify_test_role(&sn.relative_path),
-                                        crate::ast_deps::TestFileRole::Production
-                                    )
-                                {
-                                    prod_files.insert(sn.relative_path.as_str());
-                                }
-                            }
+                        ) && let Some(sn) = self.nodes_by_id.get(&e.source_id)
+                            && !sn.relative_path.is_empty()
+                            && sn.relative_path != s_file
+                            && !is_demo_or_bench_rel(&sn.relative_path)
+                            && sn.category != NodeCategory::Test
+                            && matches!(
+                                crate::ast_deps::classify_test_role(&sn.relative_path),
+                                crate::ast_deps::TestFileRole::Production
+                            )
+                        {
+                            prod_files.insert(sn.relative_path.as_str());
                         }
                     }
                 }
@@ -5793,20 +5756,17 @@ impl KnowledgeGraphIndex {
             }
 
             // If seed node at depth 0 is a file, also evaluate blast-radius from its declared symbols.
-            if curr_depth == 0 {
-                if let Some(curr_node) = self.nodes_by_id.get(&curr) {
-                    if curr_node.category == NodeCategory::File
-                        || curr_node.category == NodeCategory::Test
+            if curr_depth == 0
+                && let Some(curr_node) = self.nodes_by_id.get(&curr)
+                && (curr_node.category == NodeCategory::File
+                    || curr_node.category == NodeCategory::Test)
+                && let Some(edges) = self.outgoing.get(&curr)
+            {
+                for e in edges {
+                    if e.category == RelationCategory::Declares
+                        && visited_nodes.insert(e.target_id.clone())
                     {
-                        if let Some(edges) = self.outgoing.get(&curr) {
-                            for e in edges {
-                                if e.category == RelationCategory::Declares {
-                                    if visited_nodes.insert(e.target_id.clone()) {
-                                        queue.push_back((e.target_id.clone(), curr_depth));
-                                    }
-                                }
-                            }
-                        }
+                        queue.push_back((e.target_id.clone(), curr_depth));
                     }
                 }
             }
@@ -5815,20 +5775,19 @@ impl KnowledgeGraphIndex {
                 if matches!(curr_node.label.as_str(), "__init__" | "constructor")
                     && !curr_node.relative_path.is_empty()
                 {
-                    if let Some(m_line) = curr_node.start_line {
-                        if let Some(f_nodes) = self.file_to_nodes.get(&curr_node.relative_path) {
-                            for nid in f_nodes {
-                                if let Some(pnode) = self.nodes_by_id.get(nid) {
-                                    if pnode.category == NodeCategory::Type
-                                        && pnode
-                                            .start_line
-                                            .zip(pnode.end_line)
-                                            .is_some_and(|(s, e)| m_line >= s && m_line <= e)
-                                        && visited_nodes.insert(nid.clone())
-                                    {
-                                        queue.push_back((nid.clone(), curr_depth));
-                                    }
-                                }
+                    if let Some(m_line) = curr_node.start_line
+                        && let Some(f_nodes) = self.file_to_nodes.get(&curr_node.relative_path)
+                    {
+                        for nid in f_nodes {
+                            if let Some(pnode) = self.nodes_by_id.get(nid)
+                                && pnode.category == NodeCategory::Type
+                                && pnode
+                                    .start_line
+                                    .zip(pnode.end_line)
+                                    .is_some_and(|(s, e)| m_line >= s && m_line <= e)
+                                && visited_nodes.insert(nid.clone())
+                            {
+                                queue.push_back((nid.clone(), curr_depth));
                             }
                         }
                     }
@@ -5847,28 +5806,25 @@ impl KnowledgeGraphIndex {
                                 .chars()
                                 .next()
                                 .is_some_and(|c| c.is_ascii_lowercase()));
-                    if is_private_helper {
-                        if let Some(in_edges) = self.incoming.get(&curr) {
-                            let same_file_callers: Vec<String> = in_edges
-                                .iter()
-                                .filter(|e| e.category == RelationCategory::Calls)
-                                .filter_map(|e| {
-                                    self.nodes_by_id.get(&e.source_id).and_then(|sn| {
-                                        if sn.relative_path == curr_node.relative_path
-                                            && sn.id != curr
-                                        {
-                                            Some(sn.id.clone())
-                                        } else {
-                                            None
-                                        }
-                                    })
-                                })
-                                .collect();
-                            if !same_file_callers.is_empty() && same_file_callers.len() <= 2 {
-                                for caller_id in same_file_callers {
-                                    if visited_nodes.insert(caller_id.clone()) {
-                                        queue.push_back((caller_id, curr_depth));
+                    if is_private_helper && let Some(in_edges) = self.incoming.get(&curr) {
+                        let same_file_callers: Vec<String> = in_edges
+                            .iter()
+                            .filter(|e| e.category == RelationCategory::Calls)
+                            .filter_map(|e| {
+                                self.nodes_by_id.get(&e.source_id).and_then(|sn| {
+                                    if sn.relative_path == curr_node.relative_path && sn.id != curr
+                                    {
+                                        Some(sn.id.clone())
+                                    } else {
+                                        None
                                     }
+                                })
+                            })
+                            .collect();
+                        if !same_file_callers.is_empty() && same_file_callers.len() <= 2 {
+                            for caller_id in same_file_callers {
+                                if visited_nodes.insert(caller_id.clone()) {
+                                    queue.push_back((caller_id, curr_depth));
                                 }
                             }
                         }
@@ -5915,15 +5871,6 @@ impl KnowledgeGraphIndex {
                     {
                         continue;
                     }
-                    if e.category == RelationCategory::Tests
-                        && curr_depth >= 1
-                        && matches!(
-                            e.provenance.extraction_method.as_str(),
-                            "test_shared_regression_usage" | "test_shared_file_target"
-                        )
-                    {
-                        continue;
-                    }
                     if !target_is_demo && is_demo_or_bench_rel(&src_node.relative_path) {
                         continue;
                     }
@@ -5942,18 +5889,29 @@ impl KnowledgeGraphIndex {
                     }
                     let src_is_test = src_node.category == NodeCategory::Test
                         || matches!(src_role, crate::ast_deps::TestFileRole::TestSuite);
-                    if curr_depth >= 1 && src_is_test {
-                        let domain_match =
-                            test_stem_matches_domain_target(&src_node.relative_path, target);
-                        if !domain_match
-                            && (start_is_type
-                                || curr_is_type
-                                || hop1_prod_callers > 4
-                                || curr_test_fanin >= 3
-                                || self.has_shared_test_edge_to(&src_node.relative_path, &curr))
-                        {
-                            continue;
-                        }
+                    let domain_match = curr_depth >= 1
+                        && src_is_test
+                        && test_stem_matches_domain_target(&src_node.relative_path, target);
+                    if e.category == RelationCategory::Tests
+                        && curr_depth >= 1
+                        && !domain_match
+                        && matches!(
+                            e.provenance.extraction_method.as_str(),
+                            "test_shared_regression_usage" | "test_shared_file_target"
+                        )
+                    {
+                        continue;
+                    }
+                    if curr_depth >= 1
+                        && src_is_test
+                        && !domain_match
+                        && (start_is_type
+                            || curr_is_type
+                            || hop1_prod_callers > 4
+                            || curr_test_fanin >= 3
+                            || self.has_shared_test_edge_to(&src_node.relative_path, &curr))
+                    {
+                        continue;
                     }
                     if visited_nodes.insert(e.source_id.clone()) {
                         findings.push(ImpactFinding {
@@ -5975,10 +5933,10 @@ impl KnowledgeGraphIndex {
             // Outgoing governing contracts
             if let Some(edges) = self.outgoing.get(&curr) {
                 for e in edges {
-                    if e.category == RelationCategory::GovernedBy {
-                        if let Some(tgt_node) = self.nodes_by_id.get(&e.target_id) {
-                            governing_contracts.insert(tgt_node.label.clone());
-                        }
+                    if e.category == RelationCategory::GovernedBy
+                        && let Some(tgt_node) = self.nodes_by_id.get(&e.target_id)
+                    {
+                        governing_contracts.insert(tgt_node.label.clone());
                     }
                 }
             }
@@ -6077,57 +6035,41 @@ impl KnowledgeGraphIndex {
             if curr_depth >= max_depth {
                 continue;
             }
-            if curr_depth == 0 {
-                if let Some(curr_node) = self.nodes_by_id.get(&curr) {
-                    if matches!(curr_node.category, NodeCategory::File | NodeCategory::Test) {
-                        if let Some(edges) = self.outgoing.get(&curr) {
-                            for e in edges {
-                                if e.category == RelationCategory::Declares
-                                    && visited.insert((e.target_id.clone(), via_shared))
-                                {
-                                    let mut next_path = path_vec.clone();
-                                    if let Some(tn) = self.nodes_by_id.get(&e.target_id) {
-                                        next_path.push(tn.label.clone());
-                                    }
-                                    queue.push_back((
-                                        e.target_id.clone(),
-                                        curr_depth,
-                                        via_shared,
-                                        next_path,
-                                    ));
-                                }
-                            }
+            if curr_depth == 0
+                && let Some(curr_node) = self.nodes_by_id.get(&curr)
+                && matches!(curr_node.category, NodeCategory::File | NodeCategory::Test)
+                && let Some(edges) = self.outgoing.get(&curr)
+            {
+                for e in edges {
+                    if e.category == RelationCategory::Declares
+                        && visited.insert((e.target_id.clone(), via_shared))
+                    {
+                        let mut next_path = path_vec.clone();
+                        if let Some(tn) = self.nodes_by_id.get(&e.target_id) {
+                            next_path.push(tn.label.clone());
                         }
+                        queue.push_back((e.target_id.clone(), curr_depth, via_shared, next_path));
                     }
                 }
             }
-            if let Some(curr_node) = self.nodes_by_id.get(&curr) {
-                if matches!(curr_node.label.as_str(), "__init__" | "constructor")
-                    && !curr_node.relative_path.is_empty()
-                {
-                    if let Some(m_line) = curr_node.start_line {
-                        if let Some(f_nodes) = self.file_to_nodes.get(&curr_node.relative_path) {
-                            for nid in f_nodes {
-                                if let Some(pnode) = self.nodes_by_id.get(nid) {
-                                    if pnode.category == NodeCategory::Type
-                                        && pnode
-                                            .start_line
-                                            .zip(pnode.end_line)
-                                            .is_some_and(|(s, e)| m_line >= s && m_line <= e)
-                                        && visited.insert((nid.clone(), via_shared))
-                                    {
-                                        let mut next_path = path_vec.clone();
-                                        next_path.push(pnode.label.clone());
-                                        queue.push_back((
-                                            nid.clone(),
-                                            curr_depth,
-                                            via_shared,
-                                            next_path,
-                                        ));
-                                    }
-                                }
-                            }
-                        }
+            if let Some(curr_node) = self.nodes_by_id.get(&curr)
+                && matches!(curr_node.label.as_str(), "__init__" | "constructor")
+                && !curr_node.relative_path.is_empty()
+                && let Some(m_line) = curr_node.start_line
+                && let Some(f_nodes) = self.file_to_nodes.get(&curr_node.relative_path)
+            {
+                for nid in f_nodes {
+                    if let Some(pnode) = self.nodes_by_id.get(nid)
+                        && pnode.category == NodeCategory::Type
+                        && pnode
+                            .start_line
+                            .zip(pnode.end_line)
+                            .is_some_and(|(s, e)| m_line >= s && m_line <= e)
+                        && visited.insert((nid.clone(), via_shared))
+                    {
+                        let mut next_path = path_vec.clone();
+                        next_path.push(pnode.label.clone());
+                        queue.push_back((nid.clone(), curr_depth, via_shared, next_path));
                     }
                 }
             }
@@ -6315,21 +6257,15 @@ impl KnowledgeGraphIndex {
             if matches!(
                 edge.category,
                 RelationCategory::Imports | RelationCategory::DependsOn | RelationCategory::Calls
-            ) {
-                if let (Some(src_node), Some(tgt_node)) = (
-                    self.nodes_by_id.get(&edge.source_id),
-                    self.nodes_by_id.get(&edge.target_id),
-                ) {
-                    if let (Some(src_mod), Some(tgt_mod)) =
-                        (&src_node.module_path, &tgt_node.module_path)
-                    {
-                        if src_mod != tgt_mod {
-                            if let Some(entry) = module_map.get_mut(src_mod) {
-                                entry.2 += 1;
-                            }
-                        }
-                    }
-                }
+            ) && let (Some(src_node), Some(tgt_node)) = (
+                self.nodes_by_id.get(&edge.source_id),
+                self.nodes_by_id.get(&edge.target_id),
+            ) && let (Some(src_mod), Some(tgt_mod)) =
+                (&src_node.module_path, &tgt_node.module_path)
+                && src_mod != tgt_mod
+                && let Some(entry) = module_map.get_mut(src_mod)
+            {
+                entry.2 += 1;
             }
         }
 
@@ -6343,7 +6279,7 @@ impl KnowledgeGraphIndex {
                 test_count: tests,
             });
         }
-        result.sort_by(|a, b| b.symbol_count.cmp(&a.symbol_count));
+        result.sort_by_key(|s| std::cmp::Reverse(s.symbol_count));
         result
     }
 
@@ -6557,19 +6493,18 @@ pub fn rank_context_with_graph(
 
                     if let Some(edges) = index.incoming.get(&node.id) {
                         for e in edges {
-                            if let Some(src) = index.nodes_by_id.get(&e.source_id) {
-                                if !src.relative_path.is_empty() {
-                                    *scored_files
-                                        .entry(src.relative_path.clone())
-                                        .or_insert(0.0) += 2.0;
-                                    if matches!(src.category, NodeCategory::Test)
-                                        || matches!(
-                                            crate::ast_deps::classify_test_role(&src.relative_path),
-                                            crate::ast_deps::TestFileRole::TestSuite
-                                        )
-                                    {
-                                        discovered_tests.insert(src.relative_path.clone());
-                                    }
+                            if let Some(src) = index.nodes_by_id.get(&e.source_id)
+                                && !src.relative_path.is_empty()
+                            {
+                                *scored_files.entry(src.relative_path.clone()).or_insert(0.0) +=
+                                    2.0;
+                                if matches!(src.category, NodeCategory::Test)
+                                    || matches!(
+                                        crate::ast_deps::classify_test_role(&src.relative_path),
+                                        crate::ast_deps::TestFileRole::TestSuite
+                                    )
+                                {
+                                    discovered_tests.insert(src.relative_path.clone());
                                 }
                             }
                         }
@@ -6580,12 +6515,11 @@ pub fn rank_context_with_graph(
                                 if let Some(tgt) = index.nodes_by_id.get(&e.target_id) {
                                     discovered_contracts.insert(tgt.label.clone());
                                 }
-                            } else if let Some(tgt) = index.nodes_by_id.get(&e.target_id) {
-                                if !tgt.relative_path.is_empty() {
-                                    *scored_files
-                                        .entry(tgt.relative_path.clone())
-                                        .or_insert(0.0) += 1.5;
-                                }
+                            } else if let Some(tgt) = index.nodes_by_id.get(&e.target_id)
+                                && !tgt.relative_path.is_empty()
+                            {
+                                *scored_files.entry(tgt.relative_path.clone()).or_insert(0.0) +=
+                                    1.5;
                             }
                         }
                     }

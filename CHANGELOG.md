@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+- **Validation Hot-Path Optimization (`src/storage.rs`, `src/git.rs`, `src/guard.rs`):** Added pure-Rust `read_git_head()` (`.git` dir, `gitdir:` linked worktrees, `commondir`, loose refs, `packed-refs`, detached SHA-1/SHA-256 HEADs, with `git rev-parse HEAD` fallback) and `revision_from_changed()` reusing already-fetched `actual` changed files inside `guard::impact_with_task_data()`. Alternating paired A/B benchmark (Windows x64, 25-file repo, `n=25`): dirty `validate` p50 `316.23 → 156.33 ms` (`-50.56%`, p95 `-47.93%`, paired diff `-152.92 ms`), dirty `validate` with `PATTERN` rule `306.15 → 172.03 ms` (`-43.81%`, p95 `-45.51%`, paired diff `-141.95 ms`). Full CLI-spawn `<= 15 ms` remains unreachable on Windows x64 (`~16.74 ms` startup + `~78.72 ms` `git status` floor).
+- **Documentation Modernization (`README.md`, `docs/KNOWN_LIMITATIONS_REGISTER.md`, `docs/ROADMAP.md`, `docs/MCP_INTEGRATION.md`):** Rewrote root `README.md` for `v1.6.1` with verified checksums for all 4 platforms, accurate `derived_symbols.db` + `knowledge_graph.db` cache layout, executed quick-start output, separated benchmark categories, and honest `UNVERIFIED_AT_ZERO_SPEND` disclosure. Corrected MCP parameter-name drift (`file_path`, `by`, `files`) and tool-surface counts (`5` core / `17` `--all-tools` / `19` with trace) in `docs/MCP_INTEGRATION.md`.
+
+### Fixed
+- **MCP `--all-tools` Schema Parity (`src/mcp.rs`):** Added missing `compact`, `detail_level`, `symbols`, `adaptive`, and `max_bytes` schema properties to `all_tools_definitions()` for `engram_get_context` matching `core_tools_definitions()`.
+- **Preflight Impact Hygiene (`src/flywheel.rs`):** Filtered bare external/stdlib tokens (e.g. `startswith`) out of `predicted_impact_paths` in `preflight()`.
+- **Ecosystem Empty-State UX (`src/printer.rs`):** Prints supported manifest types when `engram ecosystem` detects no package manifest.
+
+### Added
+- **Regression Suite (`tests/post_v161_closure_test.rs`):** Covers `read_git_head()` (branch, packed-refs, detached, worktree), `revision_from_changed()` invalidation/recovery/concurrent edits, `engram_get_context` schema parity, `preflight` external token filtering, and `hub_test_fanin >= 3` tier isolation.
+- **Deterministic Agent-Level Efficiency Harness (`engram-eval/tools/agent_efficiency_harness.py`):** Zero-cost local benchmark (`tiktoken` `o200k_base` / `cl100k_base`) with `--provider-telemetry` JSONL ingestion schema. On 6 scripted tasks: tool calls `-74.0%` (`50 → 13`), turns `12 → 7`, `100%` completion & parity, `0.0%` missed impact, `1/1` tight-budget recovery; ~380-line module `-37.8%` est. tokens (`6,908 → 4,297`), small ~80-line modules `+8.63%` to `+69.98%` framing overhead (aggregate `+16.47%` overhead). Provider-billed usage remains **`UNVERIFIED_AT_ZERO_SPEND`**.
+
+---
+
 ## [1.6.1] - 2026-12-23
 
 ### Fixed

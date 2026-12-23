@@ -18,9 +18,15 @@ When an AI assistant launches Engram, it spawns `engram mcp` as a subprocess and
 
 ---
 
-## 2. Complete Reference of 17 Registered MCP Tools
+## 2. Complete Reference of MCP Tool Surfaces
 
-Engram registers 17 purpose-built MCP tools across 5 functional categories:
+By default, `engram mcp` exposes a **lean 5-tool core surface** (`engram_engage`, `engram_get_context`, `engram_inspect_symbol`, `engram_preflight`, `engram_postflight`) to minimize tool-schema context overhead.
+
+- **All 17 specialist tools:** pass `--all-tools` or set `ENGRAM_ALL_TOOLS=1` (or `ENGRAM_SPECIALIST_TOOLS=1`).
+- **Optional +2 trace/graph tools (19 total):** set `ENGRAM_ENABLE_TRACE=1` (or `ENGRAM_TRACE_TOOL=1` / `ENGRAM_GRAPH_TOOLS=1`) to add `engram_trace_feature` and `engram_graph_explain`.
+- **Response byte ceiling:** `ENGRAM_MCP_MAX_BYTES` (default `16384`, clamped `1024..=65536`).
+
+The 17 primary tools span 5 functional categories:
 
 ### Category A: Core Context & Single-Shot Planning (3 Tools)
 
@@ -80,7 +86,8 @@ Fast 1-hop reverse dependency and blast radius impact query for a target symbol 
 #### 7. `engram_get_cochanges`
 Retrieves historical Git co-change coupling signals and statistics for a given file.
 - **Parameters:**
-  - `file` (*string*, required): Target relative file path.
+  - `file_path` (*string*, required): Relative file path within repository.
+  - `min_probability` (*number*, optional): Minimum co-change probability threshold (`0.0`–`1.0`).
 - **Returns:** Statistically coupled files frequently modified in tandem.
 
 #### 8. `engram_drift`
@@ -113,7 +120,9 @@ Proposes an architectural decision into engineering memory (marked `PROVISIONAL`
 Explicitly ratifies an architectural decision with human reviewer authorization and provenance tracking.
 - **Parameters:**
   - `decision_id` (*string*, required): The decision ID to ratify.
-  - `reviewer` (*string*, required): Reviewer identifier.
+  - `by` (*string*, optional): Reviewer identity or authorizing human.
+  - `reason` (*string*, optional): Ratification rationale or justification.
+  - `commit` (*string*, optional): Git commit SHA being ratified (defaults to `HEAD`).
 - **Returns:** Ratification confirmation and updated status (`ACCEPTED`).
 
 ---
@@ -123,7 +132,7 @@ Explicitly ratifies an architectural decision with human reviewer authorization 
 #### 12. `engram_check_constitution`
 Evaluates architectural constitution rules and boundary isolation policies against changed files.
 - **Parameters:**
-  - `changed_files` (*array of strings*, required): List of modified files to validate.
+  - `files` (*array of strings*, optional): Specific file paths to check (defaults to current `git` diff).
 - **Returns:** Evaluation result (`PASSED` or `VIOLATED`) with specific rule citations.
 
 #### 13. `engram_preflight`

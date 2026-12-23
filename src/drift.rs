@@ -413,11 +413,7 @@ pub fn matches_governed_surface(root: &Path, memory: &DurableMemory, changed_fil
 
         // Check file content on disk for code files
         let abs = root.join(changed_file);
-        if std::fs::read_to_string(&abs).is_ok_and(|c| c.contains(sym)) {
-            return true;
-        }
-
-        false
+        std::fs::read_to_string(&abs).is_ok_and(|c| c.contains(sym))
     };
 
     // 3. Target matching

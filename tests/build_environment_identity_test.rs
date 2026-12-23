@@ -26,23 +26,55 @@ fn repo_root() -> PathBuf {
 }
 
 fn find_build_script_binary() -> PathBuf {
-    let build_dir = repo_root().join("target").join("debug").join("build");
-    let mut candidates = Vec::new();
-    if let Ok(entries) = fs::read_dir(&build_dir) {
+    let target_root = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_root().join("target"));
+    let exe_name = if cfg!(windows) {
+        "build-script-build.exe"
+    } else {
+        "build-script-build"
+    };
+    let preferred_profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let other_profile = if cfg!(debug_assertions) {
+        "release"
+    } else {
+        "debug"
+    };
+    let mut build_dirs = vec![
+        target_root.join(preferred_profile).join("build"),
+        target_root.join(other_profile).join("build"),
+    ];
+    if let Ok(entries) = fs::read_dir(&target_root) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir()
-                && path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().starts_with("engram-"))
-                    .unwrap_or(false)
-            {
-                let bin = path.join("build-script-build.exe");
-                if bin.exists()
-                    && let Ok(meta) = bin.metadata()
-                    && let Ok(mtime) = meta.modified()
+            let p = entry.path();
+            if p.is_dir() {
+                build_dirs.push(p.join(preferred_profile).join("build"));
+                build_dirs.push(p.join(other_profile).join("build"));
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for build_dir in build_dirs {
+        if let Ok(entries) = fs::read_dir(&build_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir()
+                    && path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().starts_with("engram-"))
+                        .unwrap_or(false)
                 {
-                    candidates.push((mtime, bin));
+                    let bin = path.join(exe_name);
+                    if bin.exists()
+                        && let Ok(meta) = bin.metadata()
+                        && let Ok(mtime) = meta.modified()
+                    {
+                        candidates.push((mtime, bin));
+                    }
                 }
             }
         }
@@ -50,7 +82,12 @@ fn find_build_script_binary() -> PathBuf {
     candidates.sort_by_key(|c| std::cmp::Reverse(c.0));
     candidates
         .first()
-        .expect("must find compiled build-script-build.exe in target/debug/build")
+        .unwrap_or_else(|| {
+            panic!(
+                "must find compiled {exe_name} under {}",
+                target_root.display()
+            )
+        })
         .1
         .clone()
 }

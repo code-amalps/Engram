@@ -38,6 +38,7 @@ use std::thread;
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
 /// Static mutex to serialize tests that mutate or snapshot process-wide WindowStation / Desktop DACLs.
+#[cfg(windows)]
 static WINSTA_MUTEX: Mutex<()> = Mutex::new(());
 
 // ============================================================================
@@ -4089,7 +4090,7 @@ fn test_network_egress_probe_classification() {
         }
 
         // 3. Generic inconclusive network error
-        let generic_err = std::io::Error::new(std::io::ErrorKind::Other, "network unreachable");
+        let generic_err = std::io::Error::other("network unreachable");
         let outcome3 =
             NetworkEgressProbe::classify_io_error("p3", "invalid.domain.xyz:80", &generic_err);
         assert!(!outcome3.is_active_rejection());

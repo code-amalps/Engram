@@ -2473,6 +2473,7 @@ unsafe fn revoke_filesystem_access(path: &Path, sid: win32::PSID) -> Result<(), 
     Ok(())
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Default)]
 struct ProfileGrantState {
     winsta_granted: bool,
@@ -2495,6 +2496,7 @@ pub type FaultHook = std::sync::Arc<
 
 #[derive(Debug)]
 pub struct ExecutionLease<'a> {
+    #[cfg_attr(not(windows), allow(dead_code))]
     profile: &'a AppContainerProfile,
 }
 
@@ -3884,16 +3886,17 @@ pub fn get_trusted_system_search_paths() -> Vec<PathBuf> {
         }
         for rustup_root in rustup_roots {
             let toolchains_dir = rustup_root.join("toolchains");
-            if toolchains_dir.is_dir() && !is_untrusted_directory(&toolchains_dir) {
-                if let Ok(entries) = std::fs::read_dir(&toolchains_dir) {
-                    for entry in entries.flatten() {
-                        let bin_dir = entry.path().join("bin");
-                        if bin_dir.is_dir()
-                            && !is_untrusted_directory(&bin_dir)
-                            && !paths.contains(&bin_dir)
-                        {
-                            paths.push(bin_dir);
-                        }
+            if toolchains_dir.is_dir()
+                && !is_untrusted_directory(&toolchains_dir)
+                && let Ok(entries) = std::fs::read_dir(&toolchains_dir)
+            {
+                for entry in entries.flatten() {
+                    let bin_dir = entry.path().join("bin");
+                    if bin_dir.is_dir()
+                        && !is_untrusted_directory(&bin_dir)
+                        && !paths.contains(&bin_dir)
+                    {
+                        paths.push(bin_dir);
                     }
                 }
             }
@@ -3914,18 +3917,19 @@ pub fn get_trusted_system_search_paths() -> Vec<PathBuf> {
         }
         if let Ok(tc) = std::env::var("RUNNER_TOOL_CACHE") {
             let py_cache = PathBuf::from(tc).join("Python");
-            if py_cache.is_dir() && !is_untrusted_directory(&py_cache) {
-                if let Ok(entries) = std::fs::read_dir(&py_cache) {
-                    for entry in entries.flatten() {
-                        let version_dir = entry.path();
-                        if version_dir.is_dir() {
-                            let x64_bin = version_dir.join("x64").join("bin");
-                            if x64_bin.is_dir()
-                                && !is_untrusted_directory(&x64_bin)
-                                && !paths.contains(&x64_bin)
-                            {
-                                paths.push(x64_bin);
-                            }
+            if py_cache.is_dir()
+                && !is_untrusted_directory(&py_cache)
+                && let Ok(entries) = std::fs::read_dir(&py_cache)
+            {
+                for entry in entries.flatten() {
+                    let version_dir = entry.path();
+                    if version_dir.is_dir() {
+                        let x64_bin = version_dir.join("x64").join("bin");
+                        if x64_bin.is_dir()
+                            && !is_untrusted_directory(&x64_bin)
+                            && !paths.contains(&x64_bin)
+                        {
+                            paths.push(x64_bin);
                         }
                     }
                 }

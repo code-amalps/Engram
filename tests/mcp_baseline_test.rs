@@ -1046,7 +1046,7 @@ fn test_p1_14_symlink_escape_rejected() {
         }
     };
     #[cfg(unix)]
-    let (escape_created, link_rel) = {
+    let (_escape_created, link_rel) = {
         let res = std::os::unix::fs::symlink(&external_secret, &link_path);
         assert!(
             res.is_ok(),

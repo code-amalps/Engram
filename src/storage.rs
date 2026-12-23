@@ -689,7 +689,13 @@ pub fn read_git_head(root: &Path) -> Option<String> {
     }
 
     let ref_name = head.strip_prefix("ref:")?.trim();
-    if ref_name.is_empty() || ref_name.contains("..") {
+    if ref_name.is_empty()
+        || ref_name.contains('\\')
+        || ref_name.contains('\0')
+        || !Path::new(ref_name)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
         return None;
     }
 

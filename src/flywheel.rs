@@ -575,22 +575,29 @@ pub fn preflight_task(root: &Path, opts: &PreflightOptions) -> Result<PreflightR
         |p: &str| p.contains('/') || p.contains('\\') || p.contains('.') || root.join(p).exists();
     for p in touched_paths.iter().take(4) {
         if let Ok(cone) = compute_impact_cone(&conn, &root, p, 1) {
-            for aff in cone.all_affected_paths() {
-                if is_repo_path(&aff) && !predicted_impact_paths.contains(&aff) {
-                    predicted_impact_paths.push(aff);
+            for ent in cone.all_entities() {
+                if !ent.is_external
+                    && is_repo_path(&ent.path)
+                    && !predicted_impact_paths.contains(&ent.path)
+                {
+                    predicted_impact_paths.push(ent.path.clone());
                 }
             }
         }
     }
     for sym in touched_symbols.iter().take(2) {
         if let Ok(cone) = compute_impact_cone(&conn, &root, sym, 1) {
-            for p in cone.all_affected_paths() {
-                if is_repo_path(&p) && !predicted_impact_paths.contains(&p) {
-                    predicted_impact_paths.push(p);
+            for ent in cone.all_entities() {
+                if !ent.is_external
+                    && is_repo_path(&ent.path)
+                    && !predicted_impact_paths.contains(&ent.path)
+                {
+                    predicted_impact_paths.push(ent.path.clone());
                 }
             }
         }
     }
+    predicted_impact_paths.sort();
     for p in &touched_paths {
         if !predicted_impact_paths.contains(p) {
             predicted_impact_paths.push(p.clone());

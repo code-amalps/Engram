@@ -107,6 +107,24 @@ fn test_read_git_head_branch_detached_packed_and_worktree() {
     let wt_head = read_git_head(&wt_path);
     let _ = fs::remove_dir_all(&wt_path);
     assert_eq!(wt_head.as_deref(), Some(expected.as_str()));
+
+    // Malformed / unsafe HEAD contents return None so callers fall back to `git rev-parse HEAD`
+    let bad_repo = TempRepo::new("git_head_malformed");
+    bad_repo.write("a.txt", "x\n");
+    for bad_head in [
+        "not-a-valid-head\n",
+        "ref: /etc/passwd\n",
+        "ref: ../outside\n",
+        "ref: refs\\heads\\main\n",
+        "ref: refs/heads/does_not_exist\n",
+    ] {
+        bad_repo.write(".git/HEAD", bad_head);
+        assert_eq!(
+            read_git_head(bad_repo.path()),
+            None,
+            "expected None for malformed HEAD {bad_head:?}"
+        );
+    }
 }
 
 #[test]
@@ -154,6 +172,26 @@ fn test_revision_from_changed_invalidation_recovery_and_in_process_validate() {
     }
     let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 5.0;
     assert!(avg_ms.is_finite());
+
+    // Dirty validate() exercises impact_with_task_data() -> revision_from_changed()
+    // and records matching dirty revision_id in change_events
+    repo.write(
+        "src/auth.py",
+        "def verify(tok: str) -> bool:\n    return tok.startswith('dirty_check_')\n",
+    );
+    let dirty_actual = git_changed(repo.path());
+    let expected_dirty_rev = revision_from_changed(repo.path(), &dirty_actual);
+    let dirty_out = validate(repo.path(), &task_id).unwrap();
+    assert_eq!(dirty_out["valid"], true);
+    let conn = engram::storage::db(repo.path()).unwrap();
+    let recorded_rev: String = conn
+        .query_row(
+            "SELECT revision_id FROM change_events WHERE task_id = ?1 LIMIT 1",
+            [&task_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded_rev, expected_dirty_rev);
 }
 
 #[test]
@@ -193,7 +231,7 @@ fn test_preflight_excludes_bare_external_tokens_from_predicted_impact_paths() {
     let repo = TempRepo::new("preflight_ext_filter");
     repo.write(
         "src/auth.py",
-        "def verify_token(token: str) -> bool:\n    return token.startswith('tok_')\n",
+        "import os\n\ndef verify_token(token: str) -> bool:\n    _ = os.path.join('a', 'b')\n    return token.startswith('tok_')\n",
     );
     repo.write(
         "src/api.py",
@@ -210,11 +248,34 @@ fn test_preflight_excludes_bare_external_tokens_from_predicted_impact_paths() {
         res.predicted_impact_paths
     );
     assert!(
+        !res.predicted_impact_paths
+            .iter()
+            .any(|p| p == "os.path.join"),
+        "dotted external symbol leaked into predicted_impact_paths: {:?}",
+        res.predicted_impact_paths
+    );
+    assert!(
         res.predicted_impact_paths
             .iter()
             .any(|p| p == "src/auth.py"),
         "expected src/auth.py in predicted_impact_paths: {:?}",
         res.predicted_impact_paths
+    );
+}
+
+#[test]
+fn test_ecosystem_empty_manifest_cli_guidance() {
+    let repo = TempRepo::new("eco_empty");
+    repo.write("src/app.py", "def main():\n    return 1\n");
+    let out = Command::new(env!("CARGO_BIN_EXE_engram"))
+        .args(["-C", repo.path().to_str().unwrap(), "ecosystem"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("No package manifest detected"),
+        "expected empty-manifest guidance, got:\n{stdout}"
     );
 }
 

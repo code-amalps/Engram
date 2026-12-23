@@ -200,8 +200,8 @@ pub fn parse_full_go_mod(contents: &str) -> GoModDocument {
         }
 
         // Single-line directives
-        if line.starts_with("module ") {
-            let mod_part = line["module ".len()..].trim();
+        if let Some(rest) = line.strip_prefix("module ") {
+            let mod_part = rest.trim();
             let clean = mod_part
                 .split("//")
                 .next()
@@ -211,37 +211,27 @@ pub fn parse_full_go_mod(contents: &str) -> GoModDocument {
             if !clean.is_empty() {
                 doc.module = Some(clean.to_string());
             }
-        } else if line.starts_with("go ") {
-            let ver = line["go ".len()..]
-                .trim()
-                .split("//")
-                .next()
-                .unwrap_or("")
-                .trim();
+        } else if let Some(rest) = line.strip_prefix("go ") {
+            let ver = rest.trim().split("//").next().unwrap_or("").trim();
             doc.go_version = Some(ver.to_string());
-        } else if line.starts_with("toolchain ") {
-            let tc = line["toolchain ".len()..]
-                .trim()
-                .split("//")
-                .next()
-                .unwrap_or("")
-                .trim();
+        } else if let Some(rest) = line.strip_prefix("toolchain ") {
+            let tc = rest.trim().split("//").next().unwrap_or("").trim();
             doc.toolchain = Some(tc.to_string());
-        } else if line.starts_with("require ") {
-            let req_part = line["require ".len()..].trim();
+        } else if let Some(rest) = line.strip_prefix("require ") {
+            let req_part = rest.trim();
             let is_indirect = raw_line.contains("// indirect");
             let clean = req_part.split("//").next().unwrap_or(req_part).trim();
             if let Some(req) = parse_require_line(clean, is_indirect) {
                 doc.requires.push(req);
             }
-        } else if line.starts_with("replace ") {
-            let rep_part = line["replace ".len()..].trim();
+        } else if let Some(rest) = line.strip_prefix("replace ") {
+            let rep_part = rest.trim();
             let clean = rep_part.split("//").next().unwrap_or(rep_part).trim();
             if let Some(rep) = parse_replace_line(clean) {
                 doc.replaces.push(rep);
             }
-        } else if line.starts_with("exclude ") {
-            let exc_part = line["exclude ".len()..].trim();
+        } else if let Some(rest) = line.strip_prefix("exclude ") {
+            let exc_part = rest.trim();
             let clean = exc_part.split("//").next().unwrap_or(exc_part).trim();
             doc.excludes.push(clean.to_string());
         }
@@ -314,10 +304,10 @@ pub fn parse_go_mod(contents: &str) -> Option<String> {
 /// Locate and read `go.mod` in root directory returning full `GoModDocument`.
 pub fn load_root_go_mod_doc(root: &Path) -> Option<GoModDocument> {
     let mod_path = root.join("go.mod");
-    if mod_path.exists() {
-        if let Ok(content) = std::fs::read_to_string(&mod_path) {
-            return Some(parse_full_go_mod(&content));
-        }
+    if mod_path.exists()
+        && let Ok(content) = std::fs::read_to_string(&mod_path)
+    {
+        return Some(parse_full_go_mod(&content));
     }
     None
 }
@@ -333,13 +323,10 @@ pub fn normalize_go_symbol_name(sym: &str) -> String {
     if let Some(pos) = trimmed.find('.') {
         let receiver = &trimmed[..pos];
         let method = &trimmed[pos + 1..];
-        let norm_recv = receiver.trim_start_matches(|c| c == '*' || c == '&').trim();
+        let norm_recv = receiver.trim_start_matches(['*', '&']).trim();
         format!("{norm_recv}.{method}")
     } else {
-        trimmed
-            .trim_start_matches(|c| c == '*' || c == '&')
-            .trim()
-            .to_string()
+        trimmed.trim_start_matches(['*', '&']).trim().to_string()
     }
 }
 
@@ -374,15 +361,16 @@ pub fn resolve_go_dependency_origin(
 
         let target_dir = root.join(&normalized);
         let mut target_files = Vec::new();
-        if target_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&target_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() && p.extension().map(|e| e == "go").unwrap_or(false) {
-                        if let Ok(rel) = p.strip_prefix(root) {
-                            target_files.push(crate::analyzer::normalize_rel_path(rel));
-                        }
-                    }
+        if target_dir.is_dir()
+            && let Ok(entries) = std::fs::read_dir(&target_dir)
+        {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension().map(|e| e == "go").unwrap_or(false)
+                    && let Ok(rel) = p.strip_prefix(root)
+                {
+                    target_files.push(crate::analyzer::normalize_rel_path(rel));
                 }
             }
         }
@@ -399,10 +387,11 @@ pub fn resolve_go_dependency_origin(
         if let Ok(entries) = std::fs::read_dir(&vendor_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.is_file() && p.extension().map(|e| e == "go").unwrap_or(false) {
-                    if let Ok(rel) = p.strip_prefix(root) {
-                        target_files.push(crate::analyzer::normalize_rel_path(rel));
-                    }
+                if p.is_file()
+                    && p.extension().map(|e| e == "go").unwrap_or(false)
+                    && let Ok(rel) = p.strip_prefix(root)
+                {
+                    target_files.push(crate::analyzer::normalize_rel_path(rel));
                 }
             }
         }
@@ -428,16 +417,16 @@ pub fn resolve_go_dependency_origin(
                     let norm = crate::analyzer::normalize_rel_path(Path::new(&combined));
                     let local_target = root.join(&norm);
                     let mut target_files = Vec::new();
-                    if local_target.is_dir() {
-                        if let Ok(entries) = std::fs::read_dir(&local_target) {
-                            for entry in entries.flatten() {
-                                let p = entry.path();
-                                if p.is_file() && p.extension().map(|e| e == "go").unwrap_or(false)
-                                {
-                                    if let Ok(rel) = p.strip_prefix(root) {
-                                        target_files.push(crate::analyzer::normalize_rel_path(rel));
-                                    }
-                                }
+                    if local_target.is_dir()
+                        && let Ok(entries) = std::fs::read_dir(&local_target)
+                    {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            if p.is_file()
+                                && p.extension().map(|e| e == "go").unwrap_or(false)
+                                && let Ok(rel) = p.strip_prefix(root)
+                            {
+                                target_files.push(crate::analyzer::normalize_rel_path(rel));
                             }
                         }
                     }
@@ -455,35 +444,35 @@ pub fn resolve_go_dependency_origin(
 
     // 4. Current / local module resolution
     // INVARIANT: Must strictly start with declared module path to be LOCAL!
-    if let Some(doc) = go_mod {
-        if let Some(ref mod_path) = doc.module {
-            if import_path == mod_path || import_path.starts_with(&format!("{mod_path}/")) {
-                let sub_path = if import_path == mod_path {
-                    ".".to_string()
-                } else {
-                    import_path[mod_path.len() + 1..].to_string()
-                };
+    if let Some(doc) = go_mod
+        && let Some(ref mod_path) = doc.module
+        && (import_path == mod_path || import_path.starts_with(&format!("{mod_path}/")))
+    {
+        let sub_path = if import_path == mod_path {
+            ".".to_string()
+        } else {
+            import_path[mod_path.len() + 1..].to_string()
+        };
 
-                let target_dir = root.join(&sub_path);
-                let mut target_files = Vec::new();
-                if target_dir.is_dir() {
-                    if let Ok(entries) = std::fs::read_dir(&target_dir) {
-                        for entry in entries.flatten() {
-                            let p = entry.path();
-                            if p.is_file() && p.extension().map(|e| e == "go").unwrap_or(false) {
-                                if let Ok(rel) = p.strip_prefix(root) {
-                                    target_files.push(crate::analyzer::normalize_rel_path(rel));
-                                }
-                            }
-                        }
-                    }
+        let target_dir = root.join(&sub_path);
+        let mut target_files = Vec::new();
+        if target_dir.is_dir()
+            && let Ok(entries) = std::fs::read_dir(&target_dir)
+        {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file()
+                    && p.extension().map(|e| e == "go").unwrap_or(false)
+                    && let Ok(rel) = p.strip_prefix(root)
+                {
+                    target_files.push(crate::analyzer::normalize_rel_path(rel));
                 }
-                if target_files.is_empty() {
-                    target_files.push(sub_path);
-                }
-                return (PackageOrigin::Local, target_files);
             }
         }
+        if target_files.is_empty() {
+            target_files.push(sub_path);
+        }
+        return (PackageOrigin::Local, target_files);
     }
 
     // 5. External module or standard library
@@ -491,14 +480,13 @@ pub fn resolve_go_dependency_origin(
         return (PackageOrigin::External, vec![import_path.to_string()]);
     }
 
-    if let Some(doc) = go_mod {
-        if doc
+    if let Some(doc) = go_mod
+        && doc
             .requires
             .iter()
             .any(|r| r.path == import_path || import_path.starts_with(&format!("{}/", r.path)))
-        {
-            return (PackageOrigin::External, vec![import_path.to_string()]);
-        }
+    {
+        return (PackageOrigin::External, vec![import_path.to_string()]);
     }
 
     // 6. Explicitly UNRESOLVED (never degraded silently)
@@ -701,38 +689,36 @@ fn extract_types(
                     signature,
                 });
 
-                if kind == "INTERFACE" {
-                    if let Some(tn) = type_node {
-                        let mut iface_methods = Vec::new();
-                        let mut iface_cursor = tn.walk();
-                        for elem in tn.children(&mut iface_cursor) {
-                            if elem.kind() == "method_elem" || elem.kind() == "method_spec" {
-                                if let Some(m_name_node) = elem.child_by_field_name("name") {
-                                    let m_name = node_text(m_name_node, src);
-                                    let params = elem
-                                        .child_by_field_name("parameters")
-                                        .map(|p| extract_parameter_types(p, src))
-                                        .unwrap_or_default();
-                                    let results = extract_result_types(
-                                        elem.child_by_field_name("result"),
-                                        src,
-                                    );
+                if kind == "INTERFACE"
+                    && let Some(tn) = type_node
+                {
+                    let mut iface_methods = Vec::new();
+                    let mut iface_cursor = tn.walk();
+                    for elem in tn.children(&mut iface_cursor) {
+                        if (elem.kind() == "method_elem" || elem.kind() == "method_spec")
+                            && let Some(m_name_node) = elem.child_by_field_name("name")
+                        {
+                            let m_name = node_text(m_name_node, src);
+                            let params = elem
+                                .child_by_field_name("parameters")
+                                .map(|p| extract_parameter_types(p, src))
+                                .unwrap_or_default();
+                            let results =
+                                extract_result_types(elem.child_by_field_name("result"), src);
 
-                                    iface_methods.push(GoMethodSignature {
-                                        name: m_name,
-                                        params,
-                                        results,
-                                    });
-                                }
-                            }
+                            iface_methods.push(GoMethodSignature {
+                                name: m_name,
+                                params,
+                                results,
+                            });
                         }
-                        ifaces_out.push(GoInterfaceDef {
-                            name,
-                            methods: iface_methods,
-                            line: child.start_position().row + 1,
-                            end_line: child.end_position().row + 1,
-                        });
                     }
+                    ifaces_out.push(GoInterfaceDef {
+                        name,
+                        methods: iface_methods,
+                        line: child.start_position().row + 1,
+                        end_line: child.end_position().row + 1,
+                    });
                 }
             }
         }
@@ -763,20 +749,20 @@ fn extract_method(node: Node, src: &[u8]) -> Option<GoMethod> {
 
     let mut cursor = receiver_node.walk();
     for child in receiver_node.children(&mut cursor) {
-        if child.kind() == "parameter_declaration" {
-            if let Some(type_node) = child.child_by_field_name("type") {
-                if type_node.kind() == "pointer_type" {
-                    is_pointer_receiver = true;
-                    let mut pt_cursor = type_node.walk();
-                    for pt_child in type_node.children(&mut pt_cursor) {
-                        if pt_child.kind() == "type_identifier" {
-                            receiver_type = node_text(pt_child, src);
-                            break;
-                        }
+        if child.kind() == "parameter_declaration"
+            && let Some(type_node) = child.child_by_field_name("type")
+        {
+            if type_node.kind() == "pointer_type" {
+                is_pointer_receiver = true;
+                let mut pt_cursor = type_node.walk();
+                for pt_child in type_node.children(&mut pt_cursor) {
+                    if pt_child.kind() == "type_identifier" {
+                        receiver_type = node_text(pt_child, src);
+                        break;
                     }
-                } else if type_node.kind() == "type_identifier" {
-                    receiver_type = node_text(type_node, src);
                 }
+            } else if type_node.kind() == "type_identifier" {
+                receiver_type = node_text(type_node, src);
             }
         }
     }
@@ -1065,18 +1051,18 @@ pub fn convert_go_ast_to_engram_with_root(
     }
 
     // 7. Test file conventions (*_test.go -> target *.go)
-    if rel_path.ends_with("_test.go") {
-        if let Some(target) = rel_path.strip_suffix("_test.go").map(|p| format!("{p}.go")) {
-            rels.push(Relationship {
-                source: rel_path.to_string(),
-                target,
-                kind: "TESTS".to_string(),
-                evidence: "NAMING_CONVENTION".to_string(),
-                confidence: 0.95,
-                line: 1,
-                is_external: false,
-            });
-        }
+    if rel_path.ends_with("_test.go")
+        && let Some(target) = rel_path.strip_suffix("_test.go").map(|p| format!("{p}.go"))
+    {
+        rels.push(Relationship {
+            source: rel_path.to_string(),
+            target,
+            kind: "TESTS".to_string(),
+            evidence: "NAMING_CONVENTION".to_string(),
+            confidence: 0.95,
+            line: 1,
+            is_external: false,
+        });
     }
 
     (symbols, rels)
@@ -1219,10 +1205,10 @@ fn collect_go_short_var_type(
     } else {
         rhs_expr
     };
-    if candidate.kind() == "composite_literal" {
-        if let Some(ty) = extract_go_composite_type(candidate, src) {
-            env.insert(var_name, ty);
-        }
+    if candidate.kind() == "composite_literal"
+        && let Some(ty) = extract_go_composite_type(candidate, src)
+    {
+        env.insert(var_name, ty);
     }
 }
 
@@ -1318,27 +1304,27 @@ fn walk_go_body(
                                 line: arg.start_position().row + 1,
                             });
                         }
-                    } else if arg.kind() == "selector_expression" {
-                        if let (Some(op), Some(fld)) = (
+                    } else if arg.kind() == "selector_expression"
+                        && let (Some(op), Some(fld)) = (
                             arg.child_by_field_name("operand")
                                 .filter(|o| o.kind() == "identifier"),
                             arg.child_by_field_name("field"),
-                        ) {
-                            let op_txt = node_text(op, src).trim().to_string();
-                            let fld_txt = node_text(fld, src).trim().to_string();
-                            if !op_txt.is_empty()
-                                && fld_txt
-                                    .bytes()
-                                    .next()
-                                    .is_some_and(|b| b.is_ascii_uppercase())
-                                && !is_go_builtin_or_primitive(&fld_txt)
-                                && !env.contains_key(&op_txt)
-                            {
-                                type_refs.push(GoTypeRef {
-                                    target: format!("{op_txt}.{fld_txt}"),
-                                    line: arg.start_position().row + 1,
-                                });
-                            }
+                        )
+                    {
+                        let op_txt = node_text(op, src).trim().to_string();
+                        let fld_txt = node_text(fld, src).trim().to_string();
+                        if !op_txt.is_empty()
+                            && fld_txt
+                                .bytes()
+                                .next()
+                                .is_some_and(|b| b.is_ascii_uppercase())
+                            && !is_go_builtin_or_primitive(&fld_txt)
+                            && !env.contains_key(&op_txt)
+                        {
+                            type_refs.push(GoTypeRef {
+                                target: format!("{op_txt}.{fld_txt}"),
+                                line: arg.start_position().row + 1,
+                            });
                         }
                     }
                 }
@@ -1473,19 +1459,19 @@ pub fn resolve_go_import_targets(
     let (origin, mut targets) =
         resolve_go_dependency_origin(dummy_root, current_file, import_path, doc.as_ref());
 
-    if let Some(ws) = workspace_files {
-        if origin == PackageOrigin::Local {
-            let mut matched = Vec::new();
-            for t in &targets {
-                for f in ws {
-                    if (f.starts_with(&format!("{t}/")) || f == t) && f.ends_with(".go") {
-                        matched.push(f.clone());
-                    }
+    if let Some(ws) = workspace_files
+        && origin == PackageOrigin::Local
+    {
+        let mut matched = Vec::new();
+        for t in &targets {
+            for f in ws {
+                if (f.starts_with(&format!("{t}/")) || f == t) && f.ends_with(".go") {
+                    matched.push(f.clone());
                 }
             }
-            if !matched.is_empty() {
-                targets = matched;
-            }
+        }
+        if !matched.is_empty() {
+            targets = matched;
         }
     }
 

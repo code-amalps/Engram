@@ -287,12 +287,12 @@ impl Sandbox {
             .current_dir(&self.path)
             .status();
 
-        if let (Ok(s1), Ok(s2)) = (config_name, config_email) {
-            if !s1.success() || !s2.success() {
-                return Err(BenchmarkRunnerError::Execution(
-                    "git config returned non-zero exit status".to_string(),
-                ));
-            }
+        if let (Ok(s1), Ok(s2)) = (config_name, config_email)
+            && (!s1.success() || !s2.success())
+        {
+            return Err(BenchmarkRunnerError::Execution(
+                "git config returned non-zero exit status".to_string(),
+            ));
         }
 
         Ok(())
@@ -833,8 +833,10 @@ impl MultiArmOrchestrator {
     pub fn execute_run(&self) -> Result<BenchmarkRunReport, BenchmarkRunnerError> {
         let mut raw_sessions = Vec::new();
         let mut matched_pairs = Vec::new();
-        let mut accounting = BenchmarkAccountingSummary::default();
-        accounting.total_scenarios = self.corpus.scenarios.len();
+        let mut accounting = BenchmarkAccountingSummary {
+            total_scenarios: self.corpus.scenarios.len(),
+            ..Default::default()
+        };
 
         let corpus_digest = self.corpus.compute_corpus_digest()?;
 

@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased] - v1.6.1 Maintenance Closure
+
+### Fixed
+- **Cross-Platform Compile & Clippy CI Backlog:** Added `#[cfg(windows)]` guard on `tests/security_boundary_audit_test.rs` Scenario 10 (`get_short_path`), eliminating the Linux/macOS `E0425` test compilation failure, and cleared all 478 Clippy warnings (0 warnings under `cargo clippy --locked --all-targets --all-features -- -D warnings` on Clippy `0.1.99`; zero crate/module-level suppressions).
+- **Indirect-Test Domain-Match Consistency (`src/knowledge_graph.rs`):** Aligned `collect_impact_bfs_from_seeds` with `classify_test_impact_with_scope` so `domain_match` takes precedence over `test_shared_regression_usage` / `test_shared_file_target` when building `findings`, without relaxing hub-test suppression or degrading precision.
+- **Validation Hot-Path Overhead (`src/guard.rs`):** Eliminated eager `git_changed()` spawning (`.unwrap_or` -> `.unwrap_or_else`), redundant SQLite opens, and wasted `ensure_fresh()` walks in `validate()`.
+
+### Added
+- **Explicit Initialization Mutation Contract (`src/main.rs`):** Added `engram init --read-only` (zero workspace mutations) and `engram init --no-engramignore` (restricts creation to `.engram/`), plus explicit `mode`, `mutated`, `authorized_files`, `planned_files`, `created_files`, and `preserved_files` JSON output. Never overwrites pre-existing user files.
+
+### Changed
+- **GitHub Actions Node 24 Upgrades:** Updated and SHA-pinned workflows (`ci.yml`, `engram-guard.yml`, `release.yml`) to `actions/checkout@v7.0.1`, `actions/cache@v6.1.0`, `actions/upload-artifact@v7.0.2`, `actions/download-artifact@v8.0.2`, `actions/attest-build-provenance@v4.2.2`, `softprops/action-gh-release@v3.1.0`, and `dtolnay/rust-toolchain@e3de266d...` (eliminating Node.js 20 deprecation warnings).
+
+---
+
 ## [1.6.0] - 2026-12-22
 
 ### Engram v1.6.0 Stable Release

@@ -235,10 +235,11 @@ pub fn extract_import_specifier(text: &str, lang: &str) -> String {
     } else if lang == "csharp" && text.starts_with("using ") {
         return text[6..].trim().trim_matches(';').to_string();
     } else if lang == "rust" {
-        if text.starts_with("use ") {
-            return text[4..].trim().trim_matches(';').to_string();
-        } else if text.starts_with("mod ") {
-            return text[4..].trim().trim_matches(';').to_string();
+        if let Some(rest) = text
+            .strip_prefix("use ")
+            .or_else(|| text.strip_prefix("mod "))
+        {
+            return rest.trim().trim_matches(';').to_string();
         }
     } else if lang == "java" && text.starts_with("import ") {
         return text[7..]
@@ -655,15 +656,14 @@ pub fn normalize_signature(sig: &str) -> String {
         if c == '(' || c == '[' {
             // Only pop trailing space if preceded by an identifier (e.g. `getItem (` -> `getItem(`)
             // Do NOT pop trailing space if preceded by `:`, `=>`, `->`, `=`, `,`
-            if let Some(trimmed) = out.strip_suffix(' ') {
-                if !trimmed.ends_with(':')
-                    && !trimmed.ends_with("=>")
-                    && !trimmed.ends_with("->")
-                    && !trimmed.ends_with('=')
-                    && !trimmed.ends_with(',')
-                {
-                    out.pop();
-                }
+            if let Some(trimmed) = out.strip_suffix(' ')
+                && !trimmed.ends_with(':')
+                && !trimmed.ends_with("=>")
+                && !trimmed.ends_with("->")
+                && !trimmed.ends_with('=')
+                && !trimmed.ends_with(',')
+            {
+                out.pop();
             }
             out.push(c);
             prev_char = Some(c);
@@ -849,17 +849,15 @@ pub fn generate_bounded_excerpt(
                 }
                 added_members += 1;
             }
-        } else if m.member_kind == "field" {
-            if m.visibility == "public" || m.visibility == "pub" {
-                if is_python {
-                    contracted.push(format!("    {}", m.signature));
-                } else if lang == "rust" {
-                    contracted.push(format!("  {},", m.signature));
-                } else {
-                    contracted.push(format!("  {};", m.signature));
-                }
-                added_members += 1;
+        } else if m.member_kind == "field" && (m.visibility == "public" || m.visibility == "pub") {
+            if is_python {
+                contracted.push(format!("    {}", m.signature));
+            } else if lang == "rust" {
+                contracted.push(format!("  {},", m.signature));
+            } else {
+                contracted.push(format!("  {};", m.signature));
             }
+            added_members += 1;
         }
     }
 
@@ -891,17 +889,16 @@ fn extract_ts_decorators(node: Node, src: &[u8]) -> Vec<String> {
             decorators.push(node_text(child, src));
         }
     }
-    if node.kind() == "class_declaration" {
-        if let Some(parent) = node.parent() {
-            if parent.kind() == "export_statement" {
-                let mut pcursor = parent.walk();
-                for child in parent.children(&mut pcursor) {
-                    if child.kind() == "decorator" {
-                        let text = node_text(child, src);
-                        if !decorators.contains(&text) {
-                            decorators.push(text);
-                        }
-                    }
+    if node.kind() == "class_declaration"
+        && let Some(parent) = node.parent()
+        && parent.kind() == "export_statement"
+    {
+        let mut pcursor = parent.walk();
+        for child in parent.children(&mut pcursor) {
+            if child.kind() == "decorator" {
+                let text = node_text(child, src);
+                if !decorators.contains(&text) {
+                    decorators.push(text);
                 }
             }
         }
@@ -1349,44 +1346,64 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
 
         for (line_idx, line) in source.lines().enumerate() {
             let row = line_idx + 1;
-            if let Some(ref re) = class_re {
-                if let Some(caps) = re.captures(line) {
-                    let name = caps[1].to_string();
-                    let sig = normalize_signature(line);
-                    let fp = hash(sig.as_bytes());
-                    let stable = hash(format!("{path}\0CLASS\0{name}\0{fp}").as_bytes());
-                    out.push(Symbol {
-                        id: format!("ent_{}", &stable[..24]),
-                        path: path.into(),
-                        name,
-                        kind: "CLASS".into(),
-                        line: row,
-                        end_line: row,
-                        signature: sig,
-                        fingerprint: fp,
-                    });
-                }
+            if let Some(ref re) = class_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps[1].to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0CLASS\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "CLASS".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
             }
-            if let Some(ref re) = iface_re {
-                if let Some(caps) = re.captures(line) {
-                    let name = caps[1].to_string();
-                    let sig = normalize_signature(line);
-                    let fp = hash(sig.as_bytes());
-                    let stable = hash(format!("{path}\0INTERFACE\0{name}\0{fp}").as_bytes());
-                    out.push(Symbol {
-                        id: format!("ent_{}", &stable[..24]),
-                        path: path.into(),
-                        name,
-                        kind: "INTERFACE".into(),
-                        line: row,
-                        end_line: row,
-                        signature: sig,
-                        fingerprint: fp,
-                    });
-                }
+            if let Some(ref re) = iface_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps[1].to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0INTERFACE\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "INTERFACE".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
             }
-            if let Some(ref re) = fn_re {
-                if let Some(caps) = re.captures(line) {
+            if let Some(ref re) = fn_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps[1].to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0FUNCTION\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "FUNCTION".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
+            }
+            for fn_like_re in [&cjs_fn_re, &const_fn_re] {
+                if let Some(re) = fn_like_re
+                    && let Some(caps) = re.captures(line)
+                {
                     let name = caps[1].to_string();
                     let sig = normalize_signature(line);
                     let fp = hash(sig.as_bytes());
@@ -1401,26 +1418,6 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
                         signature: sig,
                         fingerprint: fp,
                     });
-                }
-            }
-            for fn_like_re in [&cjs_fn_re, &const_fn_re] {
-                if let Some(re) = fn_like_re {
-                    if let Some(caps) = re.captures(line) {
-                        let name = caps[1].to_string();
-                        let sig = normalize_signature(line);
-                        let fp = hash(sig.as_bytes());
-                        let stable = hash(format!("{path}\0FUNCTION\0{name}\0{fp}").as_bytes());
-                        out.push(Symbol {
-                            id: format!("ent_{}", &stable[..24]),
-                            path: path.into(),
-                            name,
-                            kind: "FUNCTION".into(),
-                            line: row,
-                            end_line: row,
-                            signature: sig,
-                            fingerprint: fp,
-                        });
-                    }
                 }
             }
         }
@@ -1439,77 +1436,77 @@ fn extract_fallback_symbols(source: &str, path: &str, lang: &str, out: &mut Vec<
 
         for (line_idx, line) in source.lines().enumerate() {
             let row = line_idx + 1;
-            if let Some(ref re) = struct_re {
-                if let Some(caps) = re.captures(line) {
-                    let name = caps[1].to_string();
-                    let sig = normalize_signature(line);
-                    let fp = hash(sig.as_bytes());
-                    let stable = hash(format!("{path}\0STRUCT\0{name}\0{fp}").as_bytes());
-                    out.push(Symbol {
-                        id: format!("ent_{}", &stable[..24]),
-                        path: path.into(),
-                        name,
-                        kind: "STRUCT".into(),
-                        line: row,
-                        end_line: row,
-                        signature: sig,
-                        fingerprint: fp,
-                    });
-                }
+            if let Some(ref re) = struct_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps[1].to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0STRUCT\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "STRUCT".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
             }
-            if let Some(ref re) = trait_re {
-                if let Some(caps) = re.captures(line) {
-                    let name = caps[1].to_string();
-                    let sig = normalize_signature(line);
-                    let fp = hash(sig.as_bytes());
-                    let stable = hash(format!("{path}\0TRAIT\0{name}\0{fp}").as_bytes());
-                    out.push(Symbol {
-                        id: format!("ent_{}", &stable[..24]),
-                        path: path.into(),
-                        name,
-                        kind: "TRAIT".into(),
-                        line: row,
-                        end_line: row,
-                        signature: sig,
-                        fingerprint: fp,
-                    });
-                }
+            if let Some(ref re) = trait_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps[1].to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0TRAIT\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "TRAIT".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
             }
-            if let Some(ref re) = impl_re {
-                if let Some(caps) = re.captures(line) {
-                    let name = caps.get(2).map(|m| m.as_str()).unwrap_or("").to_string();
-                    let sig = normalize_signature(line);
-                    let fp = hash(sig.as_bytes());
-                    let stable = hash(format!("{path}\0IMPL\0{name}\0{fp}").as_bytes());
-                    out.push(Symbol {
-                        id: format!("ent_{}", &stable[..24]),
-                        path: path.into(),
-                        name,
-                        kind: "IMPL".into(),
-                        line: row,
-                        end_line: row,
-                        signature: sig,
-                        fingerprint: fp,
-                    });
-                }
+            if let Some(ref re) = impl_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps.get(2).map(|m| m.as_str()).unwrap_or("").to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0IMPL\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "IMPL".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
             }
-            if let Some(ref re) = fn_re {
-                if let Some(caps) = re.captures(line) {
-                    let name = caps[1].to_string();
-                    let sig = normalize_signature(line);
-                    let fp = hash(sig.as_bytes());
-                    let stable = hash(format!("{path}\0FUNCTION\0{name}\0{fp}").as_bytes());
-                    out.push(Symbol {
-                        id: format!("ent_{}", &stable[..24]),
-                        path: path.into(),
-                        name,
-                        kind: "FUNCTION".into(),
-                        line: row,
-                        end_line: row,
-                        signature: sig,
-                        fingerprint: fp,
-                    });
-                }
+            if let Some(ref re) = fn_re
+                && let Some(caps) = re.captures(line)
+            {
+                let name = caps[1].to_string();
+                let sig = normalize_signature(line);
+                let fp = hash(sig.as_bytes());
+                let stable = hash(format!("{path}\0FUNCTION\0{name}\0{fp}").as_bytes());
+                out.push(Symbol {
+                    id: format!("ent_{}", &stable[..24]),
+                    path: path.into(),
+                    name,
+                    kind: "FUNCTION".into(),
+                    line: row,
+                    end_line: row,
+                    signature: sig,
+                    fingerprint: fp,
+                });
             }
         }
     }
@@ -1735,6 +1732,8 @@ fn extract_js_ts_value_symbols(n: Node, src: &[u8], path: &str, out: &mut Vec<Sy
     }
 }
 
+// Public API compatibility: AST visitor parameters are called directly across parser modules and tests.
+#[allow(clippy::too_many_arguments)]
 pub fn visit_ast(
     n: Node,
     src: &[u8],
@@ -1779,10 +1778,10 @@ pub fn visit_ast(
             if kind == "CLASS" || kind == "INTERFACE" {
                 extract_typescript_members(n, src, &sym_id, members);
             }
-        } else if lang == "rust" {
-            if kind == "STRUCT" || kind == "TRAIT" || kind == "IMPL" || kind == "ENUM" {
-                extract_rust_members(n, src, &sym_id, members);
-            }
+        } else if lang == "rust"
+            && (kind == "STRUCT" || kind == "TRAIT" || kind == "IMPL" || kind == "ENUM")
+        {
+            extract_rust_members(n, src, &sym_id, members);
         }
     } else if lang == "javascript" || lang == "typescript" {
         extract_js_ts_value_symbols(n, src, path, out);
@@ -1791,49 +1790,48 @@ pub fn visit_ast(
     let skip_children_imports =
         crate::ast_deps::extract_node_relationships(n, src, path, lang, rels);
 
-    if let Some(mut target) = extract_call_target(n, src, lang) {
-        if !target.is_empty() && target.len() < 120 {
-            let evidence = if (lang == "typescript" || lang == "javascript")
-                && n.kind() == "call_expression"
-                && n.child_by_field_name("function")
-                    .is_some_and(|f| f.kind() == "member_expression")
+    if let Some(mut target) = extract_call_target(n, src, lang)
+        && !target.is_empty()
+        && target.len() < 120
+    {
+        let evidence = if (lang == "typescript" || lang == "javascript")
+            && n.kind() == "call_expression"
+            && n.child_by_field_name("function")
+                .is_some_and(|f| f.kind() == "member_expression")
+        {
+            if !target.contains('.')
+                && let Some(obj) = n
+                    .child_by_field_name("function")
+                    .and_then(|f| f.child_by_field_name("object"))
+                && obj.kind() == "identifier"
             {
-                if !target.contains('.') {
-                    if let Some(obj) = n
-                        .child_by_field_name("function")
-                        .and_then(|f| f.child_by_field_name("object"))
-                    {
-                        if obj.kind() == "identifier" {
-                            let q = node_text(obj, src);
-                            let ns_suffix = format!("::* AS {q}");
-                            if !q.is_empty()
-                                && rels.iter().any(|r| {
-                                    r.evidence == "TREE_SITTER_NAMESPACE_IMPORT"
-                                        && r.target.ends_with(&ns_suffix)
-                                })
-                            {
-                                let prefixed = format!("{q}.{target}");
-                                if prefixed.len() < 120 {
-                                    target = prefixed;
-                                }
-                            }
-                        }
+                let q = node_text(obj, src);
+                let ns_suffix = format!("::* AS {q}");
+                if !q.is_empty()
+                    && rels.iter().any(|r| {
+                        r.evidence == "TREE_SITTER_NAMESPACE_IMPORT"
+                            && r.target.ends_with(&ns_suffix)
+                    })
+                {
+                    let prefixed = format!("{q}.{target}");
+                    if prefixed.len() < 120 {
+                        target = prefixed;
                     }
                 }
-                "TS_MEMBER_CALL_EXPRESSION"
-            } else {
-                "AST_CALL_EXPRESSION"
-            };
-            rels.push(Relationship {
-                source: path.into(),
-                target,
-                kind: "CALLS".into(),
-                evidence: evidence.into(),
-                confidence: 0.95,
-                line: n.start_position().row + 1,
-                is_external: false,
-            });
-        }
+            }
+            "TS_MEMBER_CALL_EXPRESSION"
+        } else {
+            "AST_CALL_EXPRESSION"
+        };
+        rels.push(Relationship {
+            source: path.into(),
+            target,
+            kind: "CALLS".into(),
+            evidence: evidence.into(),
+            confidence: 0.95,
+            line: n.start_position().row + 1,
+            is_external: false,
+        });
     }
 
     let mut c = n.walk();
@@ -2011,24 +2009,18 @@ fn parse_file_ast_with_manifests(
         if !struct_map.is_empty() {
             let mut extra_members = Vec::new();
             for m in &members {
-                if m.member_kind == "method" {
-                    if let Some(parent) = symbols
+                if m.member_kind == "method"
+                    && let Some(parent) = symbols
                         .iter()
                         .find(|s| s.id == m.entity_id && s.kind == "IMPL")
-                    {
-                        if let Some(struct_id) = struct_map.get(&parent.name) {
-                            if struct_id != &m.entity_id {
-                                let mut m_clone = m.clone();
-                                m_clone.entity_id = struct_id.clone();
-                                m_clone.member_id = member_id(
-                                    &m_clone.entity_id,
-                                    &m_clone.name,
-                                    &m_clone.signature,
-                                );
-                                extra_members.push(m_clone);
-                            }
-                        }
-                    }
+                    && let Some(struct_id) = struct_map.get(&parent.name)
+                    && struct_id != &m.entity_id
+                {
+                    let mut m_clone = m.clone();
+                    m_clone.entity_id = struct_id.clone();
+                    m_clone.member_id =
+                        member_id(&m_clone.entity_id, &m_clone.name, &m_clone.signature);
+                    extra_members.push(m_clone);
                 }
             }
             members.extend(extra_members);
@@ -2596,12 +2588,11 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
     // Cross-file Go structural interface matching
     let mut go_file_asts = Vec::new();
     for (abs, rel) in &files {
-        if rel.ends_with(".go") {
-            if let Ok(content) = fs::read_to_string(abs) {
-                if let Ok(ast) = crate::go_parser::extract_go_ast(&content) {
-                    go_file_asts.push((rel.clone(), ast));
-                }
-            }
+        if rel.ends_with(".go")
+            && let Ok(content) = fs::read_to_string(abs)
+            && let Ok(ast) = crate::go_parser::extract_go_ast(&content)
+        {
+            go_file_asts.push((rel.clone(), ast));
         }
     }
     if !go_file_asts.is_empty() {
@@ -2672,18 +2663,19 @@ pub fn analyze(root: &Path) -> Result<AnalysisSummary> {
             removed += 1;
         }
     }
-    if !changed_files_list.is_empty() && changed_files_list.len() < seen.len() {
-        if let Ok(dependents) = crate::incremental::find_tier2_relational_dependents(
+    if !changed_files_list.is_empty()
+        && changed_files_list.len() < seen.len()
+        && let Ok(dependents) = crate::incremental::find_tier2_relational_dependents(
             &tx,
             &changed_files_list,
             &changed_symbols_list,
-        ) {
-            for dep in dependents {
-                tx.execute(
+        )
+    {
+        for dep in dependents {
+            tx.execute(
                     "UPDATE relationships SET created_at_revision = ?1 WHERE path = ?2 AND invalidated_at_revision IS NULL",
                     params![rev, dep],
                 ).ok();
-            }
         }
     }
     tx.execute(
@@ -2747,18 +2739,17 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
     let mut meta_cache: HashMap<String, (i64, i64, String)> = HashMap::new();
     if let Ok(mut ms) =
         conn.prepare("SELECT path, mtime_ns, size_bytes, content_hash FROM file_meta_cache")
-    {
-        if let Ok(rows) = ms.query_map([], |r| {
+        && let Ok(rows) = ms.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
             ))
-        }) {
-            for (p, mt, sz, h) in rows.flatten() {
-                meta_cache.insert(p, (mt, sz, h));
-            }
+        })
+    {
+        for (p, mt, sz, h) in rows.flatten() {
+            meta_cache.insert(p, (mt, sz, h));
         }
     }
     let mut stale = stored_cfg.as_deref() != Some(cur_cfg.as_str());
@@ -2793,15 +2784,16 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_nanos() as i64)
                     .unwrap_or(0);
-                if let Some((c_mt, c_sz, c_hash)) = meta_cache.get(&rel) {
-                    if *c_mt == mt && *c_sz == sz as i64 {
-                        scanned.insert(rel.clone());
-                        if hashes.get(&rel) != Some(c_hash) {
-                            stale = true;
-                            break;
-                        }
-                        continue;
+                if let Some((c_mt, c_sz, c_hash)) = meta_cache.get(&rel)
+                    && *c_mt == mt
+                    && *c_sz == sz as i64
+                {
+                    scanned.insert(rel.clone());
+                    if hashes.get(&rel) != Some(c_hash) {
+                        stale = true;
+                        break;
                     }
+                    continue;
                 }
             }
             let Ok(b) = fs::read(p) else { continue };
@@ -2824,10 +2816,11 @@ pub fn ensure_fresh(root: &Path) -> Result<()> {
         return Ok(());
     }
 
-    if !hashes.is_empty() && stored_cfg.as_deref() == Some(cur_cfg.as_str()) {
-        if crate::incremental::incremental_analyze(&root).is_ok() {
-            return Ok(());
-        }
+    if !hashes.is_empty()
+        && stored_cfg.as_deref() == Some(cur_cfg.as_str())
+        && crate::incremental::incremental_analyze(&root).is_ok()
+    {
+        return Ok(());
     }
 
     let _ = analyze(&root)?;
@@ -2843,5 +2836,5 @@ pub fn tokens(s: &str) -> Vec<String> {
 }
 
 pub fn estimate_tokens(s: &str) -> usize {
-    (s.chars().count() + 3) / 4
+    s.chars().count().div_ceil(4)
 }

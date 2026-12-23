@@ -84,24 +84,21 @@ pub fn execute_gc(root: &Path, opts: &GcOptions) -> Result<GcPlan> {
     let now = Utc::now();
     let ttl = Duration::days(14);
 
-    if let Ok(c_dir) = candidates_dir(&root) {
-        if c_dir.exists() {
-            if let Ok(entries) = fs::read_dir(c_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.extension().is_some_and(|ext| ext == "json") {
-                        if let Ok(content) = fs::read_to_string(&path) {
-                            if let Ok(cand) = serde_json::from_str::<MemoryCandidate>(&content) {
-                                let is_expired = (now - cand.created_at) > ttl;
-                                let is_rejected =
-                                    cand.lifecycle_state == MemoryLifecycleState::Rejected;
-                                if is_expired || is_rejected {
-                                    pruned_candidates.push(cand.candidate_id.clone());
-                                    candidate_paths_to_delete.push(path);
-                                }
-                            }
-                        }
-                    }
+    if let Ok(c_dir) = candidates_dir(&root)
+        && c_dir.exists()
+        && let Ok(entries) = fs::read_dir(c_dir)
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "json")
+                && let Ok(content) = fs::read_to_string(&path)
+                && let Ok(cand) = serde_json::from_str::<MemoryCandidate>(&content)
+            {
+                let is_expired = (now - cand.created_at) > ttl;
+                let is_rejected = cand.lifecycle_state == MemoryLifecycleState::Rejected;
+                if is_expired || is_rejected {
+                    pruned_candidates.push(cand.candidate_id.clone());
+                    candidate_paths_to_delete.push(path);
                 }
             }
         }

@@ -26,7 +26,8 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "ENGRAM_V1_6_STABLE_RELEASED",
+  "current_phase": "ENGRAM_V1_6_STABLE_RELEASED (v1.6.1 Maintenance Closure on maint/v1.6.1-closure)",
+  "maintenance_verdict": "MAINTENANCE_PARTIALLY_COMPLETE",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -63,7 +64,7 @@
     "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
     "release_status": "ENGRAM_V1_6_STABLE_RELEASED"
   },
-  "last_verified_date": "2026-12-22",
+  "last_verified_date": "2026-12-23",
   "work_items": [
     {
       "id": "P0-01",
@@ -835,6 +836,41 @@
       "related_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
       "blockers": [],
       "next_action": "None (programme complete; optional v1.6.1 CI Clippy 1.100.0 legacy backlog cleanup)."
+    },
+    {
+      "id": "V161-MAINT-01",
+      "phase": "v1.6.1-Maint",
+      "description": "Execute v1.6.0 post-release maintenance workstreams A-F on dedicated branch maint/v1.6.1-closure without modifying published v1.6.0 tag or release assets.",
+      "priority": "P1",
+      "status": "IMPLEMENTED",
+      "affected_files": [
+        ".github/workflows/ci.yml",
+        ".github/workflows/engram-guard.yml",
+        ".github/workflows/release.yml",
+        "src/guard.rs",
+        "src/knowledge_graph.rs",
+        "src/main.rs",
+        "tests/security_boundary_audit_test.rs",
+        "tests/v161_indirect_test_consistency_test.rs",
+        "tests/v161_init_mutation_contract_test.rs"
+      ],
+      "root_cause_ref": "v1.6.0 Final Completion Report Maintenance Items A-F",
+      "acceptance_criteria": "0 Clippy warnings under -D warnings, isolated live-stdio bench passed, explicit init mutation contract, Node 24 SHA-pinned workflows, honest evidence-backed status for B and C, v1.6.0 tag untouched.",
+      "tests_required": ["cargo fmt --all -- --check", "cargo clippy --locked --all-targets --all-features -- -D warnings", "full cargo test suite", "isolated engage_bench_test"],
+      "test_results": "fmt=0; clippy -D warnings=0 (478->0 warnings); 920 passed/0 failed/0 ignored (820 rest + 99 empirical_live_test single-threaded + 1 bench_test rerun); isolated live-stdio 5/5 (150 paired runs, raw hash unchanged); validate_real_task paired median 786.94->217.17 ms (-72.4%).",
+      "evidence_paths": [
+        "../engram-eval/reports/v1_6_1_maintenance_closure_report.md",
+        "../engram-eval/reports/v1_6_1_maintenance_closure_report.json",
+        "../engram-eval/reports/v161_live_stdio_raw_results.json",
+        "../engram-eval/reports/v161_validate_before_paired.json",
+        "../engram-eval/reports/v161_validate_after_paired.json"
+      ],
+      "related_commit": null,
+      "blockers": [
+        "Workstream B PARTIAL: 13/25 P9 indirect_tests are shared_integration_tests; broadening hurts precision (non-holdout P 0.2857->0.1176).",
+        "Workstream C PARTIAL: Windows x64 full CLI-spawn floor is ~52.16 ms unthrottled (10.15 ms startup + 42.01 ms git status)."
+      ],
+      "next_action": "Push maint/v1.6.1-closure, open PR against main, and verify live GitHub CI results."
     }
   ]
 }

@@ -46,12 +46,11 @@ impl FrameworkRelationshipProvider for AngularNgRxAdapter {
             return Some(super::AdapterConfidence::Exact);
         }
         let pkg_path = workspace_root.join("package.json");
-        if pkg_path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&pkg_path) {
-                if content.contains("@angular/core") || content.contains("@ngrx/") {
-                    return Some(super::AdapterConfidence::Exact);
-                }
-            }
+        if pkg_path.exists()
+            && let Ok(content) = std::fs::read_to_string(&pkg_path)
+            && (content.contains("@angular/core") || content.contains("@ngrx/"))
+        {
+            return Some(super::AdapterConfidence::Exact);
         }
 
         // 2. File pattern detection in indexed files list -> Pattern
@@ -91,19 +90,19 @@ impl FrameworkRelationshipProvider for AngularNgRxAdapter {
         let mut add_if_exists =
             |rel_path: String, kind: CompanionKind, conf: f64, reason: String| {
                 let p = rel_path.replace('\\', "/");
-                if p != clean && workspace_root.join(&p).exists() {
-                    if !companions
+                if p != clean
+                    && workspace_root.join(&p).exists()
+                    && !companions
                         .iter()
                         .any(|c: &ArchitecturalCompanion| c.path == p)
-                    {
-                        companions.push(ArchitecturalCompanion {
-                            path: p,
-                            kind,
-                            confidence: conf,
-                            reason,
-                            exists_on_disk: true,
-                        });
-                    }
+                {
+                    companions.push(ArchitecturalCompanion {
+                        path: p,
+                        kind,
+                        confidence: conf,
+                        reason,
+                        exists_on_disk: true,
+                    });
                 }
             };
 
@@ -318,19 +317,18 @@ impl FrameworkRelationshipProvider for AngularNgRxAdapter {
                 }
             }
 
-            if let Some(p) = resolved {
-                if !companions
+            if let Some(p) = resolved
+                && !companions
                     .iter()
                     .any(|c: &ArchitecturalCompanion| c.path == p)
-                {
-                    companions.push(ArchitecturalCompanion {
-                        path: p,
-                        kind,
-                        confidence: conf,
-                        reason: reason.to_string(),
-                        exists_on_disk: true,
-                    });
-                }
+            {
+                companions.push(ArchitecturalCompanion {
+                    path: p,
+                    kind,
+                    confidence: conf,
+                    reason: reason.to_string(),
+                    exists_on_disk: true,
+                });
             }
         };
 

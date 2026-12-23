@@ -198,10 +198,10 @@ impl EditorProvider for ClaudeDesktopProvider {
                 .ok()
                 .map(|h| PathBuf::from(h).join(".config/Claude"))
         };
-        if let Some(p) = path {
-            if p.exists() {
-                return DetectionConfidence::Confirmed;
-            }
+        if let Some(p) = path
+            && p.exists()
+        {
+            return DetectionConfidence::Confirmed;
         }
         DetectionConfidence::NotDetected
     }
@@ -246,10 +246,10 @@ impl EditorProvider for WindsurfProvider {
         } else {
             env::var("HOME").ok()
         };
-        if let Some(h) = home {
-            if PathBuf::from(h).join(".codeium").join("windsurf").exists() {
-                return DetectionConfidence::Confirmed;
-            }
+        if let Some(h) = home
+            && PathBuf::from(h).join(".codeium").join("windsurf").exists()
+        {
+            return DetectionConfidence::Confirmed;
         }
         DetectionConfidence::NotDetected
     }
@@ -637,12 +637,12 @@ pub fn orchestrate_setup(root: &Path, opts: SetupOptions) -> Result<SetupReport>
                 if mcp_configured && remove_mcp_config(&config_path)? {
                     changes_applied += 1;
                 }
-                if let Some(ref ip) = instruction_path {
-                    if instruction_has_block {
-                        let res = instructions::strip_managed_block(ip, false)?;
-                        if res.action != instructions::ManagedBlockAction::NotFound {
-                            changes_applied += 1;
-                        }
+                if let Some(ref ip) = instruction_path
+                    && instruction_has_block
+                {
+                    let res = instructions::strip_managed_block(ip, false)?;
+                    if res.action != instructions::ManagedBlockAction::NotFound {
+                        changes_applied += 1;
                     }
                 }
             }
@@ -943,15 +943,15 @@ pub fn remove_mcp_config(dest: &Path) -> Result<bool> {
     })?;
 
     let mut removed = false;
-    if let Some(servers) = config.get_mut("servers").and_then(|s| s.as_object_mut()) {
-        if servers.remove("engram").is_some() {
-            removed = true;
-        }
+    if let Some(servers) = config.get_mut("servers").and_then(|s| s.as_object_mut())
+        && servers.remove("engram").is_some()
+    {
+        removed = true;
     }
-    if let Some(servers) = config.get_mut("mcpServers").and_then(|s| s.as_object_mut()) {
-        if servers.remove("engram").is_some() {
-            removed = true;
-        }
+    if let Some(servers) = config.get_mut("mcpServers").and_then(|s| s.as_object_mut())
+        && servers.remove("engram").is_some()
+    {
+        removed = true;
     }
     if removed {
         let bak = dest.with_extension("json.bak");

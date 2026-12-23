@@ -125,8 +125,12 @@ Engram classifies change impact across 7 deterministic categories (`src/impact.r
 Get Engram running on your project in three commands:
 
 ```bash
-# 1. Initialize workspace (.engram/ folder, database, .engramignore)
+# 1. Initialize workspace (.engram/constitution.yaml, .engram/config.yaml, .engramignore)
 engram init
+
+# Optional: inspect planned files without mutating the workspace, or omit .engramignore
+engram init --read-only
+engram init --no-engramignore
 
 # 2. Parse AST symbols and construct dependency graph
 engram analyze

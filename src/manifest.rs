@@ -10,53 +10,52 @@ pub fn detect_ecosystem(root: &Path) -> Result<EcosystemReport> {
 
     // 1. Node.js / TypeScript / JavaScript (package.json + package-lock.json)
     let package_json_path = root.join("package.json");
-    if package_json_path.exists() {
-        if let Ok(content) = fs::read_to_string(&package_json_path) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-                let resolved_map = load_package_lock(root);
+    if package_json_path.exists()
+        && let Ok(content) = fs::read_to_string(&package_json_path)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&content)
+    {
+        let resolved_map = load_package_lock(root);
 
-                if let Some(scripts) = v.get("scripts").and_then(|s| s.as_object()) {
-                    for (k, val) in scripts {
-                        if let Some(cmd) = val.as_str() {
-                            report.scripts.insert(k.clone(), cmd.to_string());
-                        }
-                    }
+        if let Some(scripts) = v.get("scripts").and_then(|s| s.as_object()) {
+            for (k, val) in scripts {
+                if let Some(cmd) = val.as_str() {
+                    report.scripts.insert(k.clone(), cmd.to_string());
                 }
+            }
+        }
 
-                if let Some(deps) = v.get("dependencies").and_then(|d| d.as_object()) {
-                    for (pkg, ver) in deps {
-                        let declared = ver.as_str().unwrap_or("").to_string();
-                        let resolved = resolved_map.get(pkg).cloned();
-                        classify_npm_package(pkg, declared, resolved, false, &mut report);
-                    }
-                }
+        if let Some(deps) = v.get("dependencies").and_then(|d| d.as_object()) {
+            for (pkg, ver) in deps {
+                let declared = ver.as_str().unwrap_or("").to_string();
+                let resolved = resolved_map.get(pkg).cloned();
+                classify_npm_package(pkg, declared, resolved, false, &mut report);
+            }
+        }
 
-                if let Some(dev_deps) = v.get("devDependencies").and_then(|d| d.as_object()) {
-                    for (pkg, ver) in dev_deps {
-                        let declared = ver.as_str().unwrap_or("").to_string();
-                        let resolved = resolved_map.get(pkg).cloned();
-                        classify_npm_package(pkg, declared, resolved, true, &mut report);
-                    }
-                }
+        if let Some(dev_deps) = v.get("devDependencies").and_then(|d| d.as_object()) {
+            for (pkg, ver) in dev_deps {
+                let declared = ver.as_str().unwrap_or("").to_string();
+                let resolved = resolved_map.get(pkg).cloned();
+                classify_npm_package(pkg, declared, resolved, true, &mut report);
             }
         }
     }
 
     // 2. Rust (Cargo.toml + Cargo.lock)
     let cargo_toml_path = root.join("Cargo.toml");
-    if cargo_toml_path.exists() {
-        if let Ok(content) = fs::read_to_string(&cargo_toml_path) {
-            let cargo_lock_map = load_cargo_lock(root);
-            parse_cargo_toml(&content, &cargo_lock_map, &mut report);
-        }
+    if cargo_toml_path.exists()
+        && let Ok(content) = fs::read_to_string(&cargo_toml_path)
+    {
+        let cargo_lock_map = load_cargo_lock(root);
+        parse_cargo_toml(&content, &cargo_lock_map, &mut report);
     }
 
     // 3. Python (requirements.txt / pyproject.toml)
     let req_path = root.join("requirements.txt");
-    if req_path.exists() {
-        if let Ok(content) = fs::read_to_string(&req_path) {
-            parse_requirements_txt(&content, &mut report);
-        }
+    if req_path.exists()
+        && let Ok(content) = fs::read_to_string(&req_path)
+    {
+        parse_requirements_txt(&content, &mut report);
     }
 
     Ok(report)
@@ -65,25 +64,25 @@ pub fn detect_ecosystem(root: &Path) -> Result<EcosystemReport> {
 fn load_package_lock(root: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let lock_path = root.join("package-lock.json");
-    if let Ok(content) = fs::read_to_string(&lock_path) {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) {
-            // npm v7+ packages map
-            if let Some(packages) = v.get("packages").and_then(|p| p.as_object()) {
-                for (key, val) in packages {
-                    if let Some(pkg_name) = key.strip_prefix("node_modules/") {
-                        if let Some(ver) = val.get("version").and_then(|x| x.as_str()) {
-                            map.insert(pkg_name.to_string(), ver.to_string());
-                        }
-                    }
+    if let Ok(content) = fs::read_to_string(&lock_path)
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(&content)
+    {
+        // npm v7+ packages map
+        if let Some(packages) = v.get("packages").and_then(|p| p.as_object()) {
+            for (key, val) in packages {
+                if let Some(pkg_name) = key.strip_prefix("node_modules/")
+                    && let Some(ver) = val.get("version").and_then(|x| x.as_str())
+                {
+                    map.insert(pkg_name.to_string(), ver.to_string());
                 }
             }
-            // npm v6 legacy dependencies map
-            if let Some(deps) = v.get("dependencies").and_then(|d| d.as_object()) {
-                for (pkg_name, val) in deps {
-                    if let Some(ver) = val.get("version").and_then(|x| x.as_str()) {
-                        map.entry(pkg_name.clone())
-                            .or_insert_with(|| ver.to_string());
-                    }
+        }
+        // npm v6 legacy dependencies map
+        if let Some(deps) = v.get("dependencies").and_then(|d| d.as_object()) {
+            for (pkg_name, val) in deps {
+                if let Some(ver) = val.get("version").and_then(|x| x.as_str()) {
+                    map.entry(pkg_name.clone())
+                        .or_insert_with(|| ver.to_string());
                 }
             }
         }
@@ -149,12 +148,11 @@ fn load_cargo_lock(root: &Path) -> HashMap<String, String> {
                 if let Some(n) = name.strip_suffix('"') {
                     cur_name = Some(n.to_string());
                 }
-            } else if let Some(ver) = line.strip_prefix("version = \"") {
-                if let Some(v) = ver.strip_suffix('"') {
-                    if let Some(n) = cur_name.take() {
-                        map.insert(n, v.to_string());
-                    }
-                }
+            } else if let Some(ver) = line.strip_prefix("version = \"")
+                && let Some(v) = ver.strip_suffix('"')
+                && let Some(n) = cur_name.take()
+            {
+                map.insert(n, v.to_string());
             }
         }
     }
@@ -175,23 +173,25 @@ fn parse_cargo_toml(
             in_dev_deps = line == "[dev-dependencies]";
             continue;
         }
-        if (in_deps || in_dev_deps) && !line.starts_with('#') && line.contains('=') {
-            if let Some((name, rest)) = line.split_once('=') {
-                let pkg_name = name.trim().to_string();
-                let declared = rest.trim().trim_matches('"').to_string();
-                let resolved = lock_map.get(&pkg_name).cloned();
-                let info = PackageInfo {
-                    name: pkg_name,
-                    declared_version: declared,
-                    resolved_version: resolved,
-                    is_dev: in_dev_deps,
-                    ecosystem: "cargo".to_string(),
-                };
-                if in_dev_deps {
-                    report.dev_tools.push(info);
-                } else {
-                    report.libraries.push(info);
-                }
+        if (in_deps || in_dev_deps)
+            && !line.starts_with('#')
+            && line.contains('=')
+            && let Some((name, rest)) = line.split_once('=')
+        {
+            let pkg_name = name.trim().to_string();
+            let declared = rest.trim().trim_matches('"').to_string();
+            let resolved = lock_map.get(&pkg_name).cloned();
+            let info = PackageInfo {
+                name: pkg_name,
+                declared_version: declared,
+                resolved_version: resolved,
+                is_dev: in_dev_deps,
+                ecosystem: "cargo".to_string(),
+            };
+            if in_dev_deps {
+                report.dev_tools.push(info);
+            } else {
+                report.libraries.push(info);
             }
         }
     }

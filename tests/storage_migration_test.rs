@@ -705,7 +705,7 @@ fn test_11_member_id_collision_detection_and_duplicate_safety() -> Result<()> {
     };
 
     // 2. Insert m1 first time
-    let count1 = insert_entity_members(&conn, &[m1.clone()])?;
+    let count1 = insert_entity_members(&conn, std::slice::from_ref(&m1))?;
     assert_eq!(count1, 1);
     assert_eq!(count_entity_members(&conn, "ent_service")?, 1);
 

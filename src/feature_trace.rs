@@ -271,7 +271,7 @@ pub fn trace_feature(root: &Path, req: &TraceRequest) -> Result<FeatureTrace> {
 
     let trace_id = format!(
         "trace_{}",
-        uuid::Uuid::new_v4().to_string().replace('-', "")[..12].to_string()
+        &uuid::Uuid::new_v4().to_string().replace('-', "")[..12]
     );
     let mut diagnostics = Vec::new();
 
@@ -287,10 +287,8 @@ pub fn trace_feature(root: &Path, req: &TraceRequest) -> Result<FeatureTrace> {
     {
         let mut stmt = conn.prepare("SELECT relative_path FROM kg_file_fingerprints")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        for row in rows {
-            if let Ok(f) = row {
-                files.push(f);
-            }
+        for f in rows.flatten() {
+            files.push(f);
         }
     }
 
@@ -833,12 +831,11 @@ pub fn trace_feature(root: &Path, req: &TraceRequest) -> Result<FeatureTrace> {
             bounded.paths.pop();
             serialized = serde_json::to_string(&bounded)?;
         }
-        if serialized.len() > max_bytes {
-            if let Some(top_path) = bounded.paths.first_mut() {
-                if top_path.hops.len() > 4 {
-                    top_path.hops.truncate(4);
-                }
-            }
+        if serialized.len() > max_bytes
+            && let Some(top_path) = bounded.paths.first_mut()
+            && top_path.hops.len() > 4
+        {
+            top_path.hops.truncate(4);
         }
         bounded.diagnostics.push(format!(
             "Response exceeded {} bytes; bounded candidate paths for payload limits.",

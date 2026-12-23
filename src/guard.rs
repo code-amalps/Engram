@@ -352,6 +352,134 @@ pub fn impact_with_scope(
     }))
 }
 
+fn impact_with_task_data(
+    root: &Path,
+    conn: &rusqlite::Connection,
+    id: &str,
+    contract_json: Option<&str>,
+    _actual: &[String],
+    added: &[String],
+) -> Result<Value> {
+    let expected: Value = contract_json
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(json!({"expected_files": []}));
+
+    let expected_files = expected
+        .get("expected_files")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let unexpected: Vec<String> = added
+        .iter()
+        .filter(|f| !expected_files.iter().any(|e| e.as_str() == Some(f)))
+        .cloned()
+        .collect();
+
+    let modules: HashSet<String> = added
+        .iter()
+        .map(|f| f.split('/').next().unwrap_or(f).into())
+        .collect();
+
+    let mut symbols = Vec::new();
+    let mut tests = Vec::new();
+    if !added.is_empty() {
+        let mut stmt = conn.prepare(
+            "SELECT name, kind, start_line 
+             FROM entity_versions 
+             WHERE path=?1 AND invalidated_at_revision IS NULL 
+             ORDER BY start_line",
+        )?;
+        for file in added {
+            for row in stmt.query_map([file], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, usize>(2)?,
+                ))
+            })? {
+                let (name, kind, line) = row?;
+                symbols.push(json!({"path": file, "name": name, "kind": kind, "line": line}));
+            }
+            let lower = file.to_ascii_lowercase();
+            if lower.contains("test") || lower.contains("spec") {
+                tests.push(file.clone());
+            }
+        }
+    }
+
+    let expected_symbols = expected
+        .get("expected_symbols")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let unexpected_symbols: Vec<Value> = symbols
+        .iter()
+        .filter(|symbol| {
+            let actual_id = format!(
+                "{}::{} {}",
+                symbol["path"].as_str().unwrap_or_default(),
+                symbol["kind"].as_str().unwrap_or_default(),
+                symbol["name"].as_str().unwrap_or_default()
+            );
+            !expected_symbols
+                .iter()
+                .any(|item| item.as_str() == Some(&actual_id))
+        })
+        .cloned()
+        .collect();
+
+    if !added.is_empty() {
+        let revision_id = revision(root);
+        let ts = now();
+        for file in added {
+            let symbols_for_file: Vec<Option<String>> = symbols
+                .iter()
+                .filter(|symbol| symbol["path"].as_str() == Some(file))
+                .map(|symbol| symbol["name"].as_str().map(str::to_string))
+                .collect();
+            let names = if symbols_for_file.is_empty() {
+                vec![None]
+            } else {
+                symbols_for_file
+            };
+            for symbol in names {
+                let change_id = format!(
+                    "chg_{}",
+                    &hash(format!("{id}\0{revision_id}\0{file}\0{symbol:?}").as_bytes())[..24]
+                );
+                conn.execute(
+                    "INSERT OR IGNORE INTO change_events(change_id, task_id, revision_id, path, symbol_name, change_kind, origin, evidence_tier, observed_at) 
+                     VALUES(?1, ?2, ?3, ?4, ?5, 'WORKTREE_DELTA', 'UNKNOWN', 'PROVISIONAL', ?6)",
+                    params![change_id, id, revision_id, file, symbol, ts],
+                )?;
+            }
+        }
+    }
+
+    Ok(json!({
+        "task_id": id,
+        "expected": {
+            "files": expected_files,
+            "symbols": expected_symbols
+        },
+        "actual": {
+            "files": added,
+            "symbols": symbols,
+            "tests": tests,
+            "modules": modules
+        },
+        "unexpected_files": unexpected,
+        "unexpected_symbols": unexpected_symbols,
+        "warning": if contract_json.is_some() && (!unexpected.is_empty() || !unexpected_symbols.is_empty()) {
+            Some("Working-tree changes exceed the expected boundary; review whether the expansion is justified.")
+        } else {
+            None
+        }
+    }))
+}
+
 pub fn validate(root: &Path, id: &str) -> Result<Value> {
     let root = root_path(root)?;
     let mut warnings = Vec::new();
@@ -365,20 +493,77 @@ pub fn validate(root: &Path, id: &str) -> Result<Value> {
         get_active_contract(&root).ok().flatten()
     };
 
-    let impact = impact(&root, id).unwrap_or(json!({
-        "actual": {
-            "files": git_changed(&root)
+    let conn = db(&root)?;
+    let (impact, changed_files) = if id.starts_with("task_") {
+        let task_row: Option<(Option<String>, String)> = conn
+            .query_row(
+                "SELECT contract_json, baseline_json FROM tasks WHERE task_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match task_row {
+            Some((c_json, baseline)) => {
+                let actual_git = git_changed(&root);
+                let base: Vec<String> = serde_json::from_str(&baseline).unwrap_or_default();
+                let added: Vec<String> = actual_git
+                    .iter()
+                    .filter(|f| !base.contains(f))
+                    .cloned()
+                    .collect();
+                if !added.is_empty() {
+                    let _ = ensure_fresh(&root);
+                }
+                let imp = impact_with_task_data(
+                    &root,
+                    &conn,
+                    id,
+                    c_json.as_deref(),
+                    &actual_git,
+                    &added,
+                )?;
+                let files = imp["actual"]["files"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or(actual_git);
+                (imp, files)
+            }
+            None => {
+                let files = git_changed(&root);
+                let imp = json!({
+                    "actual": {
+                        "files": files
+                    }
+                });
+                (imp, files)
+            }
         }
-    }));
-
-    let changed_files: Vec<String> = impact["actual"]["files"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_else(|| git_changed(&root));
+    } else {
+        let imp = match impact(&root, id) {
+            Ok(v) => v,
+            Err(_) => {
+                let files = git_changed(&root);
+                json!({
+                    "actual": {
+                        "files": files
+                    }
+                })
+            }
+        };
+        let files = imp["actual"]["files"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_else(|| git_changed(&root));
+        (imp, files)
+    };
 
     let mut contract_val_json = None;
     if let Some(ref c) = contract {
@@ -431,9 +616,7 @@ pub fn validate(root: &Path, id: &str) -> Result<Value> {
         }));
     }
 
-    let conn = db(&root)?;
-
-    // Evaluate Project Constitution rules
+    // Evaluate Project Constitution rules (reusing already-open connection)
     let rule_violations = evaluate_rules(&root, &changed_files, &conn)?;
     let mut active_violations = Vec::new();
     let mut overridden_violations = Vec::new();

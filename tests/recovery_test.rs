@@ -834,8 +834,8 @@ fn test_12_structured_plan_contains_failure_evidence_and_approval_flag() {
     assert_eq!(rep1.plan.failure, "BOUNDARY_VIOLATION");
     assert!(!rep1.plan.evidence.is_empty());
     assert!(rep1.plan.evidence[0].contains("vault.go"));
-    assert_eq!(
-        rep1.plan.human_approval_required, false,
+    assert!(
+        !rep1.plan.human_approval_required,
         "Attempt 1 should not require human approval"
     );
 
@@ -843,8 +843,8 @@ fn test_12_structured_plan_contains_failure_evidence_and_approval_flag() {
     let rep2 = recover_contract(&root, &contract_id).unwrap();
     assert_eq!(rep2.attempt_count, 2);
     assert_eq!(rep2.plan.failure, "BOUNDARY_VIOLATION");
-    assert_eq!(
-        rep2.plan.human_approval_required, true,
+    assert!(
+        rep2.plan.human_approval_required,
         "Attempt 2 (final retry) must require human approval"
     );
 

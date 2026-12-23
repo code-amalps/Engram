@@ -79,7 +79,7 @@ fn test_boundary_02_exact_limit_acceptance() {
 
     let content_text = res["content"][0]["text"].as_str().expect("text string");
     let _: Value = serde_json::from_str(content_text).expect("Must parse cleanly");
-    assert_eq!(res["isError"].as_bool().unwrap(), false);
+    assert!(!res["isError"].as_bool().unwrap());
 }
 
 /// 3. Boundary crossing: 16,383 bytes (accepted), 16,384 bytes (accepted), 16,385 bytes (sheds/compacts)
@@ -487,7 +487,7 @@ fn test_boundary_10_task_b_regression_95kb_reproduction() {
         "Total omitted items count ({}) must record all unselected files without bloating payload",
         omitted_count
     );
-    assert_eq!(man["manifest_truncated"].as_bool().unwrap(), true);
+    assert!(man["manifest_truncated"].as_bool().unwrap());
     assert!(man["unrepresented_omissions_count"].as_i64().unwrap() > 0);
     assert!(
         man["targeted_retrieval_guidance"]

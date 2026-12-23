@@ -38,6 +38,7 @@ use std::thread;
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
 
 /// Static mutex to serialize tests that mutate or snapshot process-wide WindowStation / Desktop DACLs.
+#[cfg(windows)]
 static WINSTA_MUTEX: Mutex<()> = Mutex::new(());
 
 // ============================================================================
@@ -4089,7 +4090,7 @@ fn test_network_egress_probe_classification() {
         }
 
         // 3. Generic inconclusive network error
-        let generic_err = std::io::Error::new(std::io::ErrorKind::Other, "network unreachable");
+        let generic_err = std::io::Error::other("network unreachable");
         let outcome3 =
             NetworkEgressProbe::classify_io_error("p3", "invalid.domain.xyz:80", &generic_err);
         assert!(!outcome3.is_active_rejection());
@@ -5327,12 +5328,12 @@ fn test_appcontainer_network_containment_blocks_loopback_tcp_connect() {
             let v6_port = v6_listener.local_addr().expect("v6 local addr").port();
 
             // Positive control for IPv6
-            if let Ok(mut v6_client) = TcpStream::connect(("::1", v6_port)) {
-                if let Ok((mut accepted_v6, _)) = v6_listener.accept() {
-                    let _ = v6_client.write_all(b"IPV6_PING");
-                    let mut b = [0u8; 9];
-                    let _ = accepted_v6.read_exact(&mut b);
-                }
+            if let Ok(mut v6_client) = TcpStream::connect(("::1", v6_port))
+                && let Ok((mut accepted_v6, _)) = v6_listener.accept()
+            {
+                let _ = v6_client.write_all(b"IPV6_PING");
+                let mut b = [0u8; 9];
+                let _ = accepted_v6.read_exact(&mut b);
             }
 
             // Contained attempt to IPv6
@@ -5894,29 +5895,29 @@ fn test_appcontainer_toolchain_offline_compilation_boundary() {
                 Duration::from_secs(30),
             );
 
-            if let Ok(output) = compile_res {
-                if output.exit_code == 0 {
-                    assert!(
-                        staged_out_file.exists(),
-                        "Compiled binary staged_main.exe must exist"
-                    );
+            if let Ok(output) = compile_res
+                && output.exit_code == 0
+            {
+                assert!(
+                    staged_out_file.exists(),
+                    "Compiled binary staged_main.exe must exist"
+                );
 
-                    // Execute compiled binary inside the AppContainer
-                    let run_job = ProcessJobObject::create().expect("run job");
-                    let run_res = spawn_contained_appcontainer_process(
-                        &profile,
-                        &run_job,
-                        &staged_out_file,
-                        &[],
-                        &sandbox_dir,
-                        &env_vars,
-                        Duration::from_secs(10),
-                    )
-                    .expect("spawn compiled binary");
+                // Execute compiled binary inside the AppContainer
+                let run_job = ProcessJobObject::create().expect("run job");
+                let run_res = spawn_contained_appcontainer_process(
+                    &profile,
+                    &run_job,
+                    &staged_out_file,
+                    &[],
+                    &sandbox_dir,
+                    &env_vars,
+                    Duration::from_secs(10),
+                )
+                .expect("spawn compiled binary");
 
-                    assert_eq!(run_res.exit_code, 0);
-                    assert!(run_res.stdout.contains("contained_offline_ok"));
-                }
+                assert_eq!(run_res.exit_code, 0);
+                assert!(run_res.stdout.contains("contained_offline_ok"));
             }
         }
 
@@ -6800,7 +6801,7 @@ fn test_dacl_integrity_synthetic_comparisons_and_unsupported_aces() {
             &[32, 544],
             b"",
         );
-        let snap_obj = parse_dacl_bytes(&make_synthetic_dacl(&[ace_obj_only.clone()]))
+        let snap_obj = parse_dacl_bytes(&make_synthetic_dacl(std::slice::from_ref(&ace_obj_only)))
             .expect("parse obj only");
         assert_eq!(snap_obj.aces[0].ace_type, 5);
         assert!(snap_obj.aces[0].is_supported_type);
@@ -6819,7 +6820,7 @@ fn test_dacl_integrity_synthetic_comparisons_and_unsupported_aces() {
             &[32, 545],
             b"",
         );
-        let snap_inh = parse_dacl_bytes(&make_synthetic_dacl(&[ace_inh_only.clone()]))
+        let snap_inh = parse_dacl_bytes(&make_synthetic_dacl(std::slice::from_ref(&ace_inh_only)))
             .expect("parse inh only");
         assert_eq!(snap_inh.aces[0].ace_type, 6);
         assert!(snap_inh.aces[0].object_type_guid.is_none());
@@ -6837,8 +6838,8 @@ fn test_dacl_integrity_synthetic_comparisons_and_unsupported_aces() {
             &[32, 544],
             b"extra",
         );
-        let snap_both =
-            parse_dacl_bytes(&make_synthetic_dacl(&[ace_both.clone()])).expect("parse both");
+        let snap_both = parse_dacl_bytes(&make_synthetic_dacl(std::slice::from_ref(&ace_both)))
+            .expect("parse both");
         assert!(snap_both.aces[0].object_type_guid.is_some());
         assert!(snap_both.aces[0].inherited_object_type_guid.is_some());
         assert_eq!(snap_both.aces[0].extra_data, b"extra");
@@ -6852,8 +6853,8 @@ fn test_dacl_integrity_synthetic_comparisons_and_unsupported_aces() {
         assert!(snap_neither.aces[0].inherited_object_type_guid.is_none());
 
         // 5e. Exact snapshot equality and differences in GUID
-        let snap_both2 =
-            parse_dacl_bytes(&make_synthetic_dacl(&[ace_both.clone()])).expect("parse both 2");
+        let snap_both2 = parse_dacl_bytes(&make_synthetic_dacl(std::slice::from_ref(&ace_both)))
+            .expect("parse both 2");
         assert_eq!(snap_both, snap_both2);
         assert!(snap_both.is_exact_match(&snap_both2));
 
@@ -7098,7 +7099,7 @@ fn test_dacl_state_representation_and_control_semantics() {
     };
 
     let ace1 = make_synthetic_ace(0, 0, 0x00020123, &[32, 544], b"");
-    let dacl_populated = make_synthetic_dacl(&[ace1.clone()]);
+    let dacl_populated = make_synthetic_dacl(std::slice::from_ref(&ace1));
     let dacl_empty = make_synthetic_dacl(&[]);
 
     // 1. State 1: DACL absent (SE_DACL_PRESENT flag is 0)

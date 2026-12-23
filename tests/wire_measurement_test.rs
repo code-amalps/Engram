@@ -129,7 +129,7 @@ impl McpWireHarness {
 
         let serialized_req = serde_json::to_string(&req_obj).unwrap();
         let wire_req = format!("{}\n", serialized_req);
-        let req_bytes = wire_req.as_bytes().len();
+        let req_bytes = wire_req.len();
 
         self.stdin.write_all(wire_req.as_bytes()).unwrap();
         self.stdin.flush().unwrap();
@@ -143,7 +143,7 @@ impl McpWireHarness {
     }
 
     pub fn call_tool(&mut self, tool_name: &str, arguments: Value) -> WireExchangeMeasurement {
-        let args_bytes = serde_json::to_string(&arguments).unwrap().as_bytes().len();
+        let args_bytes = serde_json::to_string(&arguments).unwrap().len();
 
         let t0 = Instant::now();
         let (req_bytes, resp_bytes, resp_val) = self.call_raw(
@@ -157,7 +157,7 @@ impl McpWireHarness {
 
         let result_bytes = resp_val
             .get("result")
-            .map(|r| serde_json::to_string(r).unwrap().as_bytes().len())
+            .map(|r| serde_json::to_string(r).unwrap().len())
             .unwrap_or(0);
 
         WireExchangeMeasurement {
@@ -192,8 +192,8 @@ fn test_wire_byte_counter_ascii_exactness() {
     let s = serde_json::to_string(&msg).unwrap();
     let framed = format!("{}\n", s);
 
-    assert_eq!(framed.len(), framed.as_bytes().len());
-    assert_eq!(framed.as_bytes().len(), s.as_bytes().len() + 1);
+    assert_eq!(framed.len(), framed.len());
+    assert_eq!(framed.len(), s.len() + 1);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn test_wire_byte_counter_multibyte_unicode() {
 
     // Verify string char count != byte count due to multi-byte UTF-8
     assert!(unicode_task.len() > unicode_task.chars().count());
-    assert_eq!(wire_bytes.len(), serialized.as_bytes().len() + 1);
+    assert_eq!(wire_bytes.len(), serialized.len() + 1);
 
     // Round-trip parse must preserve exact unicode content
     let parsed: Value = serde_json::from_slice(&wire_bytes).unwrap();

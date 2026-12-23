@@ -193,19 +193,19 @@ pub fn print_validation(val: &Value) {
         if is_valid { "PASSED" } else { "FAILED" }
     );
 
-    if let Some(violations) = val.get("rule_violations").and_then(|v| v.as_array()) {
-        if !violations.is_empty() {
-            println!("\nActive Constitution Rule Violations:");
-            for v in violations {
-                println!(
-                    "  ⚠️  [{}] {}: {} ({}:{})",
-                    v["severity"].as_str().unwrap_or(""),
-                    v["rule_id"].as_str().unwrap_or(""),
-                    v["message"].as_str().unwrap_or(""),
-                    v["file"].as_str().unwrap_or(""),
-                    v["line"]
-                );
-            }
+    if let Some(violations) = val.get("rule_violations").and_then(|v| v.as_array())
+        && !violations.is_empty()
+    {
+        println!("\nActive Constitution Rule Violations:");
+        for v in violations {
+            println!(
+                "  ⚠️  [{}] {}: {} ({}:{})",
+                v["severity"].as_str().unwrap_or(""),
+                v["rule_id"].as_str().unwrap_or(""),
+                v["message"].as_str().unwrap_or(""),
+                v["file"].as_str().unwrap_or(""),
+                v["line"]
+            );
         }
     }
 

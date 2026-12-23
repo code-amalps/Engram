@@ -28,6 +28,8 @@ impl ParseStatus {
         }
     }
 
+    // Infallible lossy parse defaulting to Complete; cannot implement std::str::FromStr without changing API.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Self {
         match s {
             "PARTIAL" => ParseStatus::Partial,
@@ -1017,7 +1019,7 @@ pub fn validate_and_consume_bypass(
             let consuming_file =
                 engram_dir.join(format!("bypass_trivial.consuming.{}", uuid_simple()));
 
-            if let Err(_) = fs::rename(&file, &consuming_file) {
+            if fs::rename(&file, &consuming_file).is_err() {
                 // If rename failed, another process consumed it concurrently
                 return Ok(BypassValidationResult::Rejected(
                     "Bypass record was already consumed concurrently".to_string(),

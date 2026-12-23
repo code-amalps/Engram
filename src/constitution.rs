@@ -66,18 +66,18 @@ pub fn load_constitution_at_revision(root: &Path, rev: &str) -> Result<Vec<Const
             .current_dir(root)
             .output();
 
-        if let Ok(out) = output {
-            if out.status.success() {
-                let content = String::from_utf8_lossy(&out.stdout);
-                let parsed: ConstitutionFile = serde_yaml::from_str::<ConstitutionFile>(&content)
-                    .with_context(|| {
+        if let Ok(out) = output
+            && out.status.success()
+        {
+            let content = String::from_utf8_lossy(&out.stdout);
+            let parsed: ConstitutionFile = serde_yaml::from_str::<ConstitutionFile>(&content)
+                .with_context(|| {
                     format!(
                         "Failed to parse Project Constitution YAML at revision {}:{}",
                         trimmed, cand
                     )
                 })?;
-                return Ok(parsed.rules.into_iter().filter(|r| r.enabled).collect());
-            }
+            return Ok(parsed.rules.into_iter().filter(|r| r.enabled).collect());
         }
     }
 
@@ -165,10 +165,10 @@ pub fn evaluate_rules(
                 };
 
                 for file in modified_files {
-                    if let Some(target_glob) = &rule.target_files {
-                        if !glob_matches(file, target_glob) {
-                            continue;
-                        }
+                    if let Some(target_glob) = &rule.target_files
+                        && !glob_matches(file, target_glob)
+                    {
+                        continue;
                     }
 
                     let file_abs = root.join(file);

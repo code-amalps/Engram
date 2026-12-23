@@ -84,7 +84,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum CommandLine {
     /// Initialize .engram configuration and rules in repository
-    Init,
+    Init {
+        /// Inspect repository and report planned initialization files without mutating the workspace
+        #[arg(long)]
+        read_only: bool,
+        /// Do not create .engramignore (only initialize files under .engram/)
+        #[arg(long)]
+        no_engramignore: bool,
+    },
     /// Analyze repository structure, symbols, and dependencies
     #[command(alias = ".")]
     Analyze {
@@ -844,12 +851,10 @@ fn collect_python_dependencies(root: &Path) -> BTreeSet<String> {
                 if clean.contains(']') {
                     in_bracket_list = false;
                 }
-            } else if in_dep_section {
-                if let Some((k, _)) = clean.split_once('=') {
-                    let norm = normalize_py_dep_token(k);
-                    if !norm.is_empty() && norm != "python" {
-                        deps.insert(norm);
-                    }
+            } else if in_dep_section && let Some((k, _)) = clean.split_once('=') {
+                let norm = normalize_py_dep_token(k);
+                if !norm.is_empty() && norm != "python" {
+                    deps.insert(norm);
                 }
             }
         }
@@ -1096,36 +1101,81 @@ fn format_engramignore(profile: &RepoInitProfile) -> String {
     lines.join("\n") + "\n"
 }
 
-fn init(root: &Path) -> Result<Value> {
+fn init_with_options(root: &Path, read_only: bool, create_engramignore: bool) -> Result<Value> {
     let root = root_path(root)?;
     let dir = root.join(".engram");
-    fs::create_dir_all(&dir)?;
     let profile = detect_repo_init_profile(&root);
 
-    let has_user_constitution =
-        dir.join("constitution.yaml").exists() || dir.join("constitution.yml").exists();
-    if !has_user_constitution {
-        fs::write(
-            dir.join("constitution.yaml"),
-            format_constitution_yaml(&profile),
-        )?;
-    }
-
+    let constitution_path = dir.join("constitution.yaml");
+    let constitution_yml_path = dir.join("constitution.yml");
+    let has_user_constitution = constitution_path.exists() || constitution_yml_path.exists();
     let cfg_path = dir.join("config.yaml");
-    if !cfg_path.exists() {
-        fs::write(cfg_path, format_config_yaml(&profile))?;
+    let ig_path = root.join(".engramignore");
+
+    let mut authorized_files: Vec<&'static str> =
+        vec![".engram/constitution.yaml", ".engram/config.yaml"];
+    if create_engramignore {
+        authorized_files.push(".engramignore");
     }
 
-    let ig = root.join(".engramignore");
-    if !ig.exists() {
-        fs::write(ig, format_engramignore(&profile))?;
+    let mut planned_files: Vec<&'static str> = Vec::new();
+    let mut preserved_files: Vec<&'static str> = Vec::new();
+    let mut created_files: Vec<&'static str> = Vec::new();
+
+    if has_user_constitution {
+        if constitution_path.exists() {
+            preserved_files.push(".engram/constitution.yaml");
+        } else {
+            preserved_files.push(".engram/constitution.yml");
+        }
+    } else {
+        planned_files.push(".engram/constitution.yaml");
+    }
+    if cfg_path.exists() {
+        preserved_files.push(".engram/config.yaml");
+    } else {
+        planned_files.push(".engram/config.yaml");
+    }
+    if create_engramignore {
+        if ig_path.exists() {
+            preserved_files.push(".engramignore");
+        } else {
+            planned_files.push(".engramignore");
+        }
+    } else if ig_path.exists() {
+        preserved_files.push(".engramignore");
     }
 
+    if !read_only {
+        if !dir.exists() {
+            fs::create_dir_all(&dir)?;
+        }
+        if !has_user_constitution {
+            fs::write(&constitution_path, format_constitution_yaml(&profile))?;
+            created_files.push(".engram/constitution.yaml");
+        }
+        if !cfg_path.exists() {
+            fs::write(&cfg_path, format_config_yaml(&profile))?;
+            created_files.push(".engram/config.yaml");
+        }
+        if create_engramignore && !ig_path.exists() {
+            fs::write(&ig_path, format_engramignore(&profile))?;
+            created_files.push(".engramignore");
+        }
+    }
+
+    let mutated = !created_files.is_empty();
     Ok(json!({
         "root": root,
         "project_id": project_id(&root),
         "cache": cache_dir(&root)?,
-        "initialized": true,
+        "initialized": !read_only,
+        "mode": if read_only { "read_only" } else { "authorized" },
+        "mutated": mutated,
+        "authorized_files": authorized_files,
+        "planned_files": planned_files,
+        "created_files": created_files,
+        "preserved_files": preserved_files,
         "detected_languages": profile.languages,
         "detected_framework": profile.framework,
     }))
@@ -1176,7 +1226,10 @@ fn run() -> Result<()> {
                 }
             }
         }
-        Some(CommandLine::Init) => print_json(init(root)?)?,
+        Some(CommandLine::Init {
+            read_only,
+            no_engramignore,
+        }) => print_json(init_with_options(root, read_only, !no_engramignore)?)?,
         Some(CommandLine::Context {
             task,
             token_budget,
@@ -1237,17 +1290,16 @@ fn run() -> Result<()> {
                         std::env::var("GITHUB_ACTIONS").is_ok() || std::env::var("CI").is_ok();
                     print!("{}", contract::format_check_report(&result, is_github_ci));
                 }
-                if let Ok(summary_file) = std::env::var("GITHUB_STEP_SUMMARY") {
-                    if !summary_file.is_empty() {
-                        use std::io::Write;
-                        if let Ok(mut f) = fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(&summary_file)
-                        {
-                            let _ =
-                                writeln!(f, "{}", contract::format_check_markdown_summary(&result));
-                        }
+                if let Ok(summary_file) = std::env::var("GITHUB_STEP_SUMMARY")
+                    && !summary_file.is_empty()
+                {
+                    use std::io::Write;
+                    if let Ok(mut f) = fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&summary_file)
+                    {
+                        let _ = writeln!(f, "{}", contract::format_check_markdown_summary(&result));
                     }
                 }
                 if result.exit_code != 0 {
@@ -2227,7 +2279,7 @@ fn run() -> Result<()> {
                 staleness_threshold,
             };
             let rep = drift::analyze_drift(root, &opts)?;
-            let is_json = force_json || format.to_ascii_lowercase() == "json";
+            let is_json = force_json || format.eq_ignore_ascii_case("json");
             if is_json {
                 print_json(&rep)?;
             } else {
@@ -2279,8 +2331,8 @@ fn run() -> Result<()> {
                         };
                         let res = ci_guard::run_guard(root, &opts);
                         let is_json = force_json
-                            || fmt.to_ascii_lowercase() == "json"
-                            || format.to_ascii_lowercase() == "json";
+                            || fmt.eq_ignore_ascii_case("json")
+                            || format.eq_ignore_ascii_case("json");
                         if is_json {
                             print_json(&res)?;
                         } else {
@@ -2316,7 +2368,7 @@ fn run() -> Result<()> {
             };
 
             let res = ci_guard::run_guard(root, &opts);
-            let is_json = force_json || format.to_ascii_lowercase() == "json";
+            let is_json = force_json || format.eq_ignore_ascii_case("json");
 
             if is_json {
                 print_json(&res)?;

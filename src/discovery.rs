@@ -91,8 +91,19 @@ fn default_true() -> bool {
 /// Normalizes a path on Windows by resolving canonical paths across existing ancestors
 /// and stripping any leading verbatim `\\?\` prefix.
 pub fn normalize_path(p: &Path) -> PathBuf {
+    // Strip a leading Windows verbatim prefix (`\\?\`) before walking ancestors
+    // when the literal path does not exist (e.g., Unix/macOS where `/var` is a symlink
+    // to `/private/var` so `canonicalize` must run on the stripped path).
+    let stripped_storage;
+    let mut curr = if !p.exists()
+        && let Some(rest) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\"))
+    {
+        stripped_storage = PathBuf::from(rest);
+        stripped_storage.as_path()
+    } else {
+        p
+    };
     let mut ancestors = Vec::new();
-    let mut curr = p;
     while !curr.exists() {
         if let Some(file_name) = curr.file_name() {
             ancestors.push(file_name);
@@ -150,27 +161,26 @@ impl DiscoveryEngine {
 
         for cfg_path in &yaml_candidates {
             if cfg_path.is_file() {
-                if let Ok(content) = fs::read_to_string(cfg_path) {
-                    if let Ok(cfg) = serde_yaml::from_str::<EngramConfig>(&content) {
-                        if let Some(ig) = cfg.ignore {
-                            use_gitignore = ig.use_gitignore;
-                            use_engramignore = ig.use_engramignore;
+                if let Ok(content) = fs::read_to_string(cfg_path)
+                    && let Ok(cfg) = serde_yaml::from_str::<EngramConfig>(&content)
+                    && let Some(ig) = cfg.ignore
+                {
+                    use_gitignore = ig.use_gitignore;
+                    use_engramignore = ig.use_engramignore;
 
-                            let mut builder = GitignoreBuilder::new(&root);
-                            for pat in &ig.exclude {
-                                let _ = builder.add_line(Some(cfg_path.clone()), pat);
-                            }
-                            for pat in &ig.include {
-                                let line = if pat.starts_with('!') {
-                                    pat.clone()
-                                } else {
-                                    format!("!{pat}")
-                                };
-                                let _ = builder.add_line(Some(cfg_path.clone()), &line);
-                            }
-                            yaml_matcher = builder.build().ok();
-                        }
+                    let mut builder = GitignoreBuilder::new(&root);
+                    for pat in &ig.exclude {
+                        let _ = builder.add_line(Some(cfg_path.clone()), pat);
                     }
+                    for pat in &ig.include {
+                        let line = if pat.starts_with('!') {
+                            pat.clone()
+                        } else {
+                            format!("!{pat}")
+                        };
+                        let _ = builder.add_line(Some(cfg_path.clone()), &line);
+                    }
+                    yaml_matcher = builder.build().ok();
                 }
                 break;
             }
@@ -181,28 +191,27 @@ impl DiscoveryEngine {
         let mut engramignore_matcher = None;
         if use_engramignore {
             let engramignore_path = root.join(".engramignore");
-            if engramignore_path.is_file() {
-                if let Ok(content) = fs::read_to_string(&engramignore_path) {
-                    let mut builder = GitignoreBuilder::new(&root);
-                    for line in content.lines().map(str::trim) {
-                        if line.is_empty() || line.starts_with('#') {
-                            continue;
-                        }
-                        if let Some((cat, pat)) = line.split_once(':') {
-                            let cat_clean = cat.trim().to_ascii_uppercase();
-                            let pat_clean = pat.trim().replace('\\', "/");
-                            legacy_patterns.push((cat_clean.clone(), pat_clean.clone()));
-                            if cat_clean != "SOURCE" && cat_clean != "GENERATED" {
-                                let _ =
-                                    builder.add_line(Some(engramignore_path.clone()), &pat_clean);
-                            }
-                        } else {
-                            let pat_clean = line.replace('\\', "/");
+            if engramignore_path.is_file()
+                && let Ok(content) = fs::read_to_string(&engramignore_path)
+            {
+                let mut builder = GitignoreBuilder::new(&root);
+                for line in content.lines().map(str::trim) {
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    if let Some((cat, pat)) = line.split_once(':') {
+                        let cat_clean = cat.trim().to_ascii_uppercase();
+                        let pat_clean = pat.trim().replace('\\', "/");
+                        legacy_patterns.push((cat_clean.clone(), pat_clean.clone()));
+                        if cat_clean != "SOURCE" && cat_clean != "GENERATED" {
                             let _ = builder.add_line(Some(engramignore_path.clone()), &pat_clean);
                         }
+                    } else {
+                        let pat_clean = line.replace('\\', "/");
+                        let _ = builder.add_line(Some(engramignore_path.clone()), &pat_clean);
                     }
-                    engramignore_matcher = builder.build().ok();
                 }
+                engramignore_matcher = builder.build().ok();
             }
         }
 
@@ -279,32 +288,23 @@ impl DiscoveryEngine {
 
         // 3. Engram benchmark hierarchy handling
         if depth == 2 {
-            if let Some(parent) = entry.path().parent() {
-                if parent.file_name().is_some_and(|p| p == "benchmarks") {
-                    if name != "matched-pair-harness" {
-                        return true;
-                    }
-                }
+            if let Some(parent) = entry.path().parent()
+                && parent.file_name().is_some_and(|p| p == "benchmarks")
+                && name != "matched-pair-harness"
+            {
+                return true;
             }
-        } else if depth == 3 {
-            if let Some(parent) = entry.path().parent() {
-                if parent
-                    .file_name()
-                    .is_some_and(|p| p == "matched-pair-harness")
-                    && matches!(
-                        name.as_ref(),
-                        "runs"
-                            | "reports"
-                            | "workloads"
-                            | "results"
-                            | "datasets"
-                            | "bin"
-                            | "scratch"
-                    )
-                {
-                    return true;
-                }
-            }
+        } else if depth == 3
+            && let Some(parent) = entry.path().parent()
+            && parent
+                .file_name()
+                .is_some_and(|p| p == "matched-pair-harness")
+            && matches!(
+                name.as_ref(),
+                "runs" | "reports" | "workloads" | "results" | "datasets" | "bin" | "scratch"
+            )
+        {
+            return true;
         }
 
         // 4. Configuration-based directory pruning (engram.yaml, .engramignore, .gitignore)

@@ -765,6 +765,8 @@ pub fn prepare_task_context(
 }
 
 /// Prepares task-aware context optionally scoped to a repository subpath and/or language.
+// Public API compatibility across CLI callers and integration tests.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_task_context_scoped(
     root: &Path,
     task: &str,

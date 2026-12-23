@@ -597,18 +597,17 @@ impl SandboxToolDispatcher {
                             .map(|u| PathBuf::from(u).join(".rustup"))
                             .ok()
                     });
-                if let Some(rpath) = rustup_path {
-                    if rpath.exists() {
-                        let _ = profile.grant_path_access(&rpath, GENERIC_READ_EXECUTE);
-                        let settings_file = rpath.join("settings.toml");
-                        if settings_file.exists() {
-                            let _ = profile.grant_path_access(&settings_file, GENERIC_READ_EXECUTE);
-                        }
-                        let toolchains_dir = rpath.join("toolchains");
-                        if toolchains_dir.exists() {
-                            let _ =
-                                profile.grant_path_access(&toolchains_dir, GENERIC_READ_EXECUTE);
-                        }
+                if let Some(rpath) = rustup_path
+                    && rpath.exists()
+                {
+                    let _ = profile.grant_path_access(&rpath, GENERIC_READ_EXECUTE);
+                    let settings_file = rpath.join("settings.toml");
+                    if settings_file.exists() {
+                        let _ = profile.grant_path_access(&settings_file, GENERIC_READ_EXECUTE);
+                    }
+                    let toolchains_dir = rpath.join("toolchains");
+                    if toolchains_dir.exists() {
+                        let _ = profile.grant_path_access(&toolchains_dir, GENERIC_READ_EXECUTE);
                     }
                 }
 
@@ -665,93 +664,91 @@ impl SandboxToolDispatcher {
             )));
         }
 
-        // Windows Job Object setup
-        #[cfg(windows)]
-        let job = match crate::empirical_live::security::ProcessJobObject::create() {
-            Ok(j) => Some(j),
-            Err(e) => {
-                return Err(DispatcherError::SecurityContainmentFailed(format!(
-                    "Failed to create Windows Job Object for process tree containment: {e}"
-                )));
-            }
-        };
-
-        // 4. Eliminate spawn-then-assign race condition: spawn suspended on Windows
+        // Windows Job Object setup and contained execution
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x00000004); // CREATE_SUSPENDED
-        }
-
-        let start = Instant::now();
-        let mut child = cmd.spawn().map_err(|e| {
-            DispatcherError::CommandExecutionFailed(format!(
-                "Failed to spawn command '{cmd_str}': {e}"
-            ))
-        })?;
-
-        // 5. Assign to Job Object before any user code can execute, then resume with strict accounting (AUD-B5-03)
-        #[cfg(windows)]
-        if let Some(ref j) = job {
-            if let Err(e) = j.assign_process(&child) {
-                let _ = child.kill();
-                let _ = j.terminate(1);
-                return Err(DispatcherError::SecurityContainmentFailed(format!(
-                    "Failed to assign child process to Job Object (fail-closed): {e}"
-                )));
-            }
-            if let Err(e) = j.resume_child(&mut child) {
-                let _ = child.kill();
-                let _ = j.terminate(1);
-                return Err(DispatcherError::SecurityContainmentFailed(format!(
-                    "Failed to resume suspended child process: {e}"
-                )));
-            }
-        }
-
-        // Wait bounded by timeout
-        let timeout = self.command_timeout;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    let output = child.wait_with_output().map_err(|e| {
-                        DispatcherError::CommandExecutionFailed(format!(
-                            "Failed to collect output: {e}"
-                        ))
-                    })?;
-
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let exit_code = status.code().unwrap_or(-1);
-
-                    return Ok(format!(
-                        "Exit code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
-                        exit_code, stdout, stderr
-                    ));
+            let job = match crate::empirical_live::security::ProcessJobObject::create() {
+                Ok(j) => Some(j),
+                Err(e) => {
+                    return Err(DispatcherError::SecurityContainmentFailed(format!(
+                        "Failed to create Windows Job Object for process tree containment: {e}"
+                    )));
                 }
-                Ok(None) => {
-                    if start.elapsed() >= timeout {
-                        #[cfg(windows)]
+            };
+
+            // 4. Eliminate spawn-then-assign race condition: spawn suspended on Windows
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x00000004); // CREATE_SUSPENDED
+            }
+
+            let start = Instant::now();
+            let mut child = cmd.spawn().map_err(|e| {
+                DispatcherError::CommandExecutionFailed(format!(
+                    "Failed to spawn command '{cmd_str}': {e}"
+                ))
+            })?;
+
+            // 5. Assign to Job Object before any user code can execute, then resume with strict accounting (AUD-B5-03)
+            if let Some(ref j) = job {
+                if let Err(e) = j.assign_process(&child) {
+                    let _ = child.kill();
+                    let _ = j.terminate(1);
+                    return Err(DispatcherError::SecurityContainmentFailed(format!(
+                        "Failed to assign child process to Job Object (fail-closed): {e}"
+                    )));
+                }
+                if let Err(e) = j.resume_child(&mut child) {
+                    let _ = child.kill();
+                    let _ = j.terminate(1);
+                    return Err(DispatcherError::SecurityContainmentFailed(format!(
+                        "Failed to resume suspended child process: {e}"
+                    )));
+                }
+            }
+
+            // Wait bounded by timeout
+            let timeout = self.command_timeout;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let output = child.wait_with_output().map_err(|e| {
+                            DispatcherError::CommandExecutionFailed(format!(
+                                "Failed to collect output: {e}"
+                            ))
+                        })?;
+
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        let stderr = String::from_utf8_lossy(&output.stderr);
+                        let exit_code = status.code().unwrap_or(-1);
+
+                        return Ok(format!(
+                            "Exit code: {}\n--- stdout ---\n{}\n--- stderr ---\n{}",
+                            exit_code, stdout, stderr
+                        ));
+                    }
+                    Ok(None) => {
+                        if start.elapsed() >= timeout {
+                            if let Some(ref j) = job {
+                                let _ = j.terminate(1);
+                            }
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(DispatcherError::CommandTimeout {
+                                timeout_secs: timeout.as_secs(),
+                            });
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Err(e) => {
                         if let Some(ref j) = job {
                             let _ = j.terminate(1);
                         }
                         let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(DispatcherError::CommandTimeout {
-                            timeout_secs: timeout.as_secs(),
-                        });
+                        return Err(DispatcherError::CommandExecutionFailed(format!(
+                            "Wait error: {e}"
+                        )));
                     }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                Err(e) => {
-                    #[cfg(windows)]
-                    if let Some(ref j) = job {
-                        let _ = j.terminate(1);
-                    }
-                    let _ = child.kill();
-                    return Err(DispatcherError::CommandExecutionFailed(format!(
-                        "Wait error: {e}"
-                    )));
                 }
             }
         }

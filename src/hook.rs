@@ -154,16 +154,15 @@ pub fn resolve_hooks_dir(root: &Path) -> Result<PathBuf> {
         .args(["rev-parse", "--git-path", "hooks"])
         .current_dir(root)
         .output()
+        && out.status.success()
     {
-        if out.status.success() {
-            let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !path_str.is_empty() {
-                let p = PathBuf::from(path_str);
-                if p.is_absolute() {
-                    return Ok(p);
-                } else {
-                    return Ok(root.join(p));
-                }
+        let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !path_str.is_empty() {
+            let p = PathBuf::from(path_str);
+            if p.is_absolute() {
+                return Ok(p);
+            } else {
+                return Ok(root.join(p));
             }
         }
     }
@@ -172,57 +171,57 @@ pub fn resolve_hooks_dir(root: &Path) -> Result<PathBuf> {
     let dot_git = root.join(".git");
     if dot_git.is_dir() {
         let config_file = dot_git.join("config");
-        if config_file.is_file() {
-            if let Ok(cfg) = fs::read_to_string(&config_file) {
-                for line in cfg.lines() {
-                    let trimmed = line.trim();
-                    if let Some(val) = trimmed.strip_prefix("hooksPath") {
-                        if let Some((_, path_part)) = val.split_once('=') {
-                            let hp = path_part.trim().trim_matches('"').trim_matches('\'');
-                            if !hp.is_empty() {
-                                let p = PathBuf::from(hp);
-                                return Ok(if p.is_absolute() { p } else { root.join(p) });
-                            }
-                        }
+        if config_file.is_file()
+            && let Ok(cfg) = fs::read_to_string(&config_file)
+        {
+            for line in cfg.lines() {
+                let trimmed = line.trim();
+                if let Some(val) = trimmed.strip_prefix("hooksPath")
+                    && let Some((_, path_part)) = val.split_once('=')
+                {
+                    let hp = path_part.trim().trim_matches('"').trim_matches('\'');
+                    if !hp.is_empty() {
+                        let p = PathBuf::from(hp);
+                        return Ok(if p.is_absolute() { p } else { root.join(p) });
                     }
                 }
             }
         }
         return Ok(dot_git.join("hooks"));
     }
-    if dot_git.is_file() {
-        if let Ok(content) = fs::read_to_string(&dot_git) {
-            for line in content.lines() {
-                if let Some(gitdir_rel) = line.trim().strip_prefix("gitdir:") {
-                    let gitdir_path = Path::new(gitdir_rel.trim());
-                    let gitdir = if gitdir_path.is_absolute() {
-                        gitdir_path.to_path_buf()
+    if dot_git.is_file()
+        && let Ok(content) = fs::read_to_string(&dot_git)
+    {
+        for line in content.lines() {
+            if let Some(gitdir_rel) = line.trim().strip_prefix("gitdir:") {
+                let gitdir_path = Path::new(gitdir_rel.trim());
+                let gitdir = if gitdir_path.is_absolute() {
+                    gitdir_path.to_path_buf()
+                } else {
+                    root.join(gitdir_path)
+                };
+                // Check for commondir in linked worktrees
+                let commondir_file = gitdir.join("commondir");
+                if commondir_file.is_file()
+                    && let Ok(common_rel) = fs::read_to_string(&commondir_file)
+                {
+                    let common_path = Path::new(common_rel.trim());
+                    let common = if common_path.is_absolute() {
+                        common_path.to_path_buf()
                     } else {
-                        root.join(gitdir_path)
+                        gitdir.join(common_path)
                     };
-                    // Check for commondir in linked worktrees
-                    let commondir_file = gitdir.join("commondir");
-                    if commondir_file.is_file() {
-                        if let Ok(common_rel) = fs::read_to_string(&commondir_file) {
-                            let common_path = Path::new(common_rel.trim());
-                            let common = if common_path.is_absolute() {
-                                common_path.to_path_buf()
-                            } else {
-                                gitdir.join(common_path)
-                            };
-                            let hooks = common.join("hooks");
-                            if let Ok(c) = fs::canonicalize(&hooks) {
-                                return Ok(c);
-                            }
-                            return Ok(hooks);
-                        }
-                    }
-                    let hooks = gitdir.join("hooks");
+                    let hooks = common.join("hooks");
                     if let Ok(c) = fs::canonicalize(&hooks) {
                         return Ok(c);
                     }
                     return Ok(hooks);
                 }
+                let hooks = gitdir.join("hooks");
+                if let Ok(c) = fs::canonicalize(&hooks) {
+                    return Ok(c);
+                }
+                return Ok(hooks);
             }
         }
     }
@@ -485,13 +484,13 @@ pub fn run_hook(
 
             if is_bypassed {
                 let _ = crate::storage::remove_bypass_trivial(&resolved_root);
-            } else if let Some(ref cid) = guard_res.context.contract_id {
-                if let Err(e) = crate::recovery::resolve_session(&resolved_root, cid) {
-                    eprintln!(
-                        "\n❌ Engram Pre-Commit Guard: Failed resolving recovery session for contract '{cid}': {e}"
-                    );
-                    return Ok(2);
-                }
+            } else if let Some(ref cid) = guard_res.context.contract_id
+                && let Err(e) = crate::recovery::resolve_session(&resolved_root, cid)
+            {
+                eprintln!(
+                    "\n❌ Engram Pre-Commit Guard: Failed resolving recovery session for contract '{cid}': {e}"
+                );
+                return Ok(2);
             }
 
             println!(

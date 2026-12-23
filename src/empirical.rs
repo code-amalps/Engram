@@ -130,19 +130,19 @@ impl TokenUsage {
             .checked_add(completion)
             .ok_or(ConsistencyError::TokenOverflow { prompt, completion })?;
 
-        if let Some(cached) = cached_input {
-            if cached > prompt {
-                return Err(ConsistencyError::CachedTokensExceedPrompt { cached, prompt });
-            }
+        if let Some(cached) = cached_input
+            && cached > prompt
+        {
+            return Err(ConsistencyError::CachedTokensExceedPrompt { cached, prompt });
         }
 
-        if let Some(created) = cache_creation {
-            if created > prompt {
-                return Err(ConsistencyError::CachedTokensExceedPrompt {
-                    cached: created,
-                    prompt,
-                });
-            }
+        if let Some(created) = cache_creation
+            && created > prompt
+        {
+            return Err(ConsistencyError::CachedTokensExceedPrompt {
+                cached: created,
+                prompt,
+            });
         }
 
         Ok(Self {
@@ -181,22 +181,22 @@ impl TokenUsage {
             });
         }
 
-        if let Some(cached) = self.cached_input_tokens {
-            if cached > self.prompt_tokens {
-                return Err(ConsistencyError::CachedTokensExceedPrompt {
-                    cached,
-                    prompt: self.prompt_tokens,
-                });
-            }
+        if let Some(cached) = self.cached_input_tokens
+            && cached > self.prompt_tokens
+        {
+            return Err(ConsistencyError::CachedTokensExceedPrompt {
+                cached,
+                prompt: self.prompt_tokens,
+            });
         }
 
-        if let Some(created) = self.cache_creation_input_tokens {
-            if created > self.prompt_tokens {
-                return Err(ConsistencyError::CachedTokensExceedPrompt {
-                    cached: created,
-                    prompt: self.prompt_tokens,
-                });
-            }
+        if let Some(created) = self.cache_creation_input_tokens
+            && created > self.prompt_tokens
+        {
+            return Err(ConsistencyError::CachedTokensExceedPrompt {
+                cached: created,
+                prompt: self.prompt_tokens,
+            });
         }
 
         Ok(())

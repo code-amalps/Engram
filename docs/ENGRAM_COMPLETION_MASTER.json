@@ -1,7 +1,9 @@
 {
   "programme": "Engram Final Completion Programme",
   "programme_status": "ENGRAM_V1_6_STABLE_RELEASED",
-  "last_updated": "2026-12-22",
+  "maintenance_status": "MAINTENANCE_PARTIALLY_COMPLETE",
+  "maintenance_branch": "maint/v1.6.1-closure",
+  "last_updated": "2026-12-23",
   "spend_usd": 0.0,
   "main_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
@@ -166,6 +168,24 @@
       "dependencies": ["R13", "R13-Rem", "R14", "R15"],
       "git_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
       "remaining_work": "None"
+    },
+    {
+      "phase": "v1.6.1-Maintenance",
+      "objective": "Close Clippy CI backlog, non-Windows compile bug, indirect-test domain-match consistency, validate hot path, isolated live-stdio bench, .engramignore init contract, and Actions Node 24 upgrades",
+      "status": "Partial",
+      "stages": {"implemented": true, "tested": true, "independently_verified": true, "accepted": true, "released": false},
+      "blocks_release": false,
+      "dependencies": ["R16"],
+      "git_commit": null,
+      "workstreams": {
+        "A_clippy_ci_backlog": {"status": "PASS", "before_warnings_local": 478, "after_warnings_local": 0, "fixed_non_windows_compile_error": "tests/security_boundary_audit_test.rs:256"},
+        "B_indirect_test_retrieval": {"status": "PARTIAL", "baseline_p9_recall": 0.12, "baseline_p9_precision": 0.50, "reason": "13/25 misses are intentionally suppressed shared_integration_tests; full classifier->findings sync dropped non-holdout P 0.2857->0.1176 (+20 FP, +0 TP); domain_match ordering aligned"},
+        "C_validation_latency": {"status": "PARTIAL", "paired_real_task_before_ms": 786.94, "paired_real_task_after_ms": 217.17, "paired_unknown_task_before_ms": 300.72, "paired_unknown_task_after_ms": 225.89, "unthrottled_windows_floor_ms": 52.16},
+        "D_live_stdio_benchmark": {"status": "PASS", "passed": 5, "total_paired_runs": 150, "protected_file_sha256_unchanged": true},
+        "E_engramignore_mutation_semantics": {"status": "PASS", "added_flags": ["--read-only", "--no-engramignore"], "tests_passed": 5},
+        "F_github_actions_node24": {"status": "PASS", "deprecated_node20_actions_remaining": 0, "yaml_valid": 3}
+      },
+      "remaining_work": "Verify PR CI run on Clippy 1.100.0; optional future work: in-process git status backend if <=15ms Windows CLI target is required; non-hub indirect-test graph expansion"
     }
   ]
 }

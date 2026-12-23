@@ -10,18 +10,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased] - v1.6.1 Maintenance Closure
+## [1.6.1] - 2026-12-23
 
 ### Fixed
-- **Cross-Platform Compile & Clippy CI Backlog:** Added `#[cfg(windows)]` guard on `tests/security_boundary_audit_test.rs` Scenario 10 (`get_short_path`), eliminating the Linux/macOS `E0425` test compilation failure, and cleared all 478 Clippy warnings (0 warnings under `cargo clippy --locked --all-targets --all-features -- -D warnings` on Clippy `0.1.99`; zero crate/module-level suppressions).
-- **Indirect-Test Domain-Match Consistency (`src/knowledge_graph.rs`):** Aligned `collect_impact_bfs_from_seeds` with `classify_test_impact_with_scope` so `domain_match` takes precedence over `test_shared_regression_usage` / `test_shared_file_target` when building `findings`, without relaxing hub-test suppression or degrading precision.
-- **Validation Hot-Path Overhead (`src/guard.rs`):** Eliminated eager `git_changed()` spawning (`.unwrap_or` -> `.unwrap_or_else`), redundant SQLite opens, and wasted `ensure_fresh()` walks in `validate()`.
+- **Cross-Platform Compile, Portability & Clippy CI Backlog (PR #4):** Added `#[cfg(windows)]` guard on `tests/security_boundary_audit_test.rs` Scenario 10 (`get_short_path`), cleared all `478` local / `474` CI Clippy warnings (`0` warnings under `rustc`/`clippy 1.100.1`, zero crate/module-level suppressions), made `find_build_script_binary()` layout-agnostic for Cargo `1.100.1` `build-dir` v2 (`target/<triple>/release/build/engram/<hash>/out/...`) across 4 build-identity test suites, switched `tests/phase10_1_dependency_graph_test.rs:1122` to `env!("CARGO_BIN_EXE_engram")`, and fixed `src/discovery.rs::normalize_path()` to strip a leading `\\?\` prefix before canonicalizing when the literal path does not exist (resolving macOS `/var` → `/private/var` symlink failure in Scenario 8).
+- **Indirect-Test Domain-Match Consistency (`src/knowledge_graph.rs`):** Aligned `collect_impact_bfs_from_seeds` with `classify_test_impact_with_scope` so `domain_match` takes precedence over `test_shared_regression_usage` / `test_shared_file_target` when building `findings`, without relaxing hub-test suppression (`direct_tests` strict precision remains `1.0000`).
+- **Validation Hot-Path Overhead (`src/guard.rs`):** Eliminated eager `git_changed()` spawning (`.unwrap_or` → `.unwrap_or_else`), redundant SQLite opens, and wasted `ensure_fresh()` walks in `validate()`. Paired A/B median (host under load): `validate_real_task` `786.94 → 217.17 ms` (`-72.4%`, p95 `-79.1%`), `validate_unknown_task` `300.72 → 225.89 ms` (`-24.9%`, p95 `-43.5%`).
 
 ### Added
-- **Explicit Initialization Mutation Contract (`src/main.rs`):** Added `engram init --read-only` (zero workspace mutations) and `engram init --no-engramignore` (restricts creation to `.engram/`), plus explicit `mode`, `mutated`, `authorized_files`, `planned_files`, `created_files`, and `preserved_files` JSON output. Never overwrites pre-existing user files.
+- **Explicit Initialization Mutation Contract (`src/main.rs`):** Added `engram init --read-only` (zero workspace mutations) and `engram init --no-engramignore` (restricts creation to `.engram/`), plus explicit `mode`, `mutated`, `authorized_files`, `planned_files`, `created_files`, and `preserved_files` JSON output. Pre-existing user files are never overwritten.
 
 ### Changed
-- **GitHub Actions Node 24 Upgrades:** Updated and SHA-pinned workflows (`ci.yml`, `engram-guard.yml`, `release.yml`) to `actions/checkout@v7.0.1`, `actions/cache@v6.1.0`, `actions/upload-artifact@v7.0.2`, `actions/download-artifact@v8.0.2`, `actions/attest-build-provenance@v4.2.2`, `softprops/action-gh-release@v3.1.0`, and `dtolnay/rust-toolchain@e3de266d...` (eliminating Node.js 20 deprecation warnings).
+- **GitHub Actions Node 24 Pinning (PR #5, Owner-Ratified `2026-12-23`):** Upgraded and SHA-pinned all `17/17` `uses:` references across `.github/workflows/{ci,engram-guard,release}.yml` (`actions/checkout@v7.0.1`, `actions/cache@v6.1.0`, `actions/upload-artifact@v7.0.2`, `actions/download-artifact@v8.0.2`, `actions/attest-build-provenance@v4.2.2`, `softprops/action-gh-release@v3.1.0`, `dtolnay/rust-toolchain@e3de266d...`). Upstream `action.yml` runtimes verified (`node24` or `composite` wrapping `node24`). Zero policy, permission, trigger, checksum, or attestation weakening.
+
+### Verification & Disclosed Partial Limits
+- **PR #4 CI (`3a7e1bdd`, runs `51318920058` / `51318920081`):** `7/7` green (`Enforce Change Guard Policies` `0` findings, `Lint & Format Check`, `Linux Musl`, `Linux glibc`, `Windows MSVC`, `macOS Intel`, `macOS Apple Silicon`).
+- **Live-Stdio Paired Benchmark (`tests/engage_bench_test.rs`, isolated via `ENGRAM_BENCH_RAW_RESULTS_OUT`):** `5/5` passed (`150` paired runs / `300` execs); wire savings `EQ-01` `36.89%`, `EQ-02` `34.80%`, `EQ-03` `3.79%`, `EQ-04` `32.84%`, `BYPASS-01` `11.64%`; debug latency (`paired` / `aggregate`): `EQ-01..04` `-62.30%` to `-151.16%` / `-55.89%` to `-124.81%`, `BYPASS-01` `+44.57%` / `+45.75%`. Provider-billed token/turn/tool-call savings remain **`UNVERIFIED_AT_ZERO_SPEND`**.
+- **Partial / Known Limits:** `indirect_tests` P9 View C recall remains `3/25 = 0.12` (hub suppression retained to preserve `1.0000` direct-test strict precision); unthrottled Windows x64 full CLI-spawn `validate` floor is `~52.16 ms` (`10.15 ms` startup + `42.01 ms` `git status`), so the `<= 15 ms` target remains unmet and deferred as future work (in-process git backend).
+- **Dependencies & License:** Zero external dependency changes relative to `v1.6.0` (`AGPL-3.0-or-later`, `114` external deps).
 
 ---
 

@@ -842,7 +842,7 @@
       "phase": "v1.6.1-Maint",
       "description": "Execute v1.6.0 post-release maintenance workstreams A-F on dedicated branch maint/v1.6.1-closure without modifying published v1.6.0 tag or release assets.",
       "priority": "P1",
-      "status": "IMPLEMENTED",
+      "status": "VERIFIED",
       "affected_files": [
         ".github/workflows/ci.yml",
         ".github/workflows/engram-guard.yml",
@@ -865,12 +865,15 @@
         "../engram-eval/reports/v161_validate_before_paired.json",
         "../engram-eval/reports/v161_validate_after_paired.json"
       ],
-      "related_commit": null,
-      "blockers": [
+      "related_commit": "4974a953050c84e116c0a1c4dc07dabbc614a8af",
+      "governance_pr": "https://github.com/code-amalps/Engram/pull/5 (merged 410257d142b4eda4f44eafa3b619b0addcca344f; owner ratified 2026-12-23)",
+      "maintenance_pr": "https://github.com/code-amalps/Engram/pull/4 (merged 4974a953050c84e116c0a1c4dc07dabbc614a8af; 7/7 checks green on 3a7e1bdd)",
+      "blockers": [],
+      "known_partial_limits": [
         "Workstream B PARTIAL: 13/25 P9 indirect_tests are shared_integration_tests; broadening hurts precision (non-holdout P 0.2857->0.1176).",
-        "Workstream C PARTIAL: Windows x64 full CLI-spawn floor is ~52.16 ms unthrottled (10.15 ms startup + 42.01 ms git status)."
+        "Workstream C PARTIAL: Windows x64 full CLI-spawn floor is ~52.16 ms unthrottled (10.15 ms startup + 42.01 ms git status); 15 ms target deferred as future work."
       ],
-      "next_action": "Push maint/v1.6.1-closure, open PR against main, and verify live GitHub CI results."
+      "next_action": "Bump Cargo.toml/Cargo.lock to 1.6.1, push, tag v1.6.1, verify release.yml artifacts/checksums/attestations."
     }
   ]
 }

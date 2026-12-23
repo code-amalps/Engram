@@ -232,6 +232,10 @@ pub fn is_detached_head(root: &Path) -> bool {
 
 /// Get authoritative current commit revision hash (works seamlessly on detached HEAD).
 pub fn current_revision(root: &Path) -> Result<String> {
+    if let Some(rev) = crate::storage::read_git_head(root) {
+        return Ok(rev);
+    }
+
     let output = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)

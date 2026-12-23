@@ -571,10 +571,12 @@ pub fn preflight_task(root: &Path, opts: &PreflightOptions) -> Result<PreflightR
     // 3. Multi-Hop Impact Blast Radius Prediction (bounded to top seeds & depth 1 for predictable latency)
     let conn = db(&root)?;
     let mut predicted_impact_paths = Vec::new();
+    let is_repo_path =
+        |p: &str| p.contains('/') || p.contains('\\') || p.contains('.') || root.join(p).exists();
     for p in touched_paths.iter().take(4) {
         if let Ok(cone) = compute_impact_cone(&conn, &root, p, 1) {
             for aff in cone.all_affected_paths() {
-                if !predicted_impact_paths.contains(&aff) {
+                if is_repo_path(&aff) && !predicted_impact_paths.contains(&aff) {
                     predicted_impact_paths.push(aff);
                 }
             }
@@ -583,7 +585,7 @@ pub fn preflight_task(root: &Path, opts: &PreflightOptions) -> Result<PreflightR
     for sym in touched_symbols.iter().take(2) {
         if let Ok(cone) = compute_impact_cone(&conn, &root, sym, 1) {
             for p in cone.all_affected_paths() {
-                if !predicted_impact_paths.contains(&p) {
+                if is_repo_path(&p) && !predicted_impact_paths.contains(&p) {
                     predicted_impact_paths.push(p);
                 }
             }

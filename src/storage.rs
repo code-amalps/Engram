@@ -644,8 +644,107 @@ pub fn git(root: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// Resolve the Git HEAD commit SHA in pure Rust without spawning `git.exe`.
+/// Handles standard `.git/` directories, linked worktrees/submodules (`gitdir:` file +
+/// `commondir`), loose refs, `packed-refs`, and detached SHA-1/SHA-256 HEADs.
+/// Returns `None` for non-Git directories or exotic ref backends so callers can fall back.
+pub fn read_git_head(root: &Path) -> Option<String> {
+    let is_valid_oid =
+        |s: &str| (s.len() == 40 || s.len() == 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
+
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else if dot_git.is_file() {
+        let raw = fs::read_to_string(&dot_git).ok()?;
+        let target = raw.trim().strip_prefix("gitdir:")?.trim();
+        let p = Path::new(target);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    } else {
+        return None;
+    };
+
+    let common_dir = fs::read_to_string(git_dir.join("commondir"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(|rel| {
+            let p = Path::new(&rel);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                git_dir.join(p)
+            }
+        })
+        .unwrap_or_else(|| git_dir.clone());
+
+    let head_raw = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head_raw.trim();
+    if is_valid_oid(head) {
+        return Some(head.to_ascii_lowercase());
+    }
+
+    let ref_name = head.strip_prefix("ref:")?.trim();
+    if ref_name.is_empty() || ref_name.contains("..") {
+        return None;
+    }
+
+    for base in [&git_dir, &common_dir] {
+        let ref_file = base.join(ref_name);
+        if let Ok(oid) = fs::read_to_string(&ref_file) {
+            let oid = oid.trim();
+            if is_valid_oid(oid) {
+                return Some(oid.to_ascii_lowercase());
+            }
+        }
+    }
+
+    if let Ok(packed) = fs::read_to_string(common_dir.join("packed-refs")) {
+        for line in packed.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+                continue;
+            }
+            if let Some((oid, name)) = line.split_once(' ')
+                && name.trim() == ref_name
+                && is_valid_oid(oid)
+            {
+                return Some(oid.to_ascii_lowercase());
+            }
+        }
+    }
+
+    None
+}
+
+/// Compute a deterministic revision fingerprint reusing an already-fetched changed-file list
+/// so hot paths like `validate()` avoid re-spawning `git rev-parse HEAD` and `git status`.
+pub fn revision_from_changed(root: &Path, changed_files: &[String]) -> String {
+    let head = read_git_head(root).unwrap_or_else(|| git(root, &["rev-parse", "HEAD"]));
+    let head = if head.is_empty() { "WORKTREE" } else { &head };
+    if changed_files.is_empty() {
+        return head.to_string();
+    }
+    let mut sorted: Vec<&str> = changed_files.iter().map(|s| s.as_str()).collect();
+    sorted.sort_unstable();
+    let mut snapshot = String::new();
+    for path in sorted {
+        snapshot.push_str(path);
+        snapshot.push('\n');
+        if let Ok(bytes) = fs::read(root.join(path)) {
+            snapshot.push_str(&hash(&bytes));
+        }
+        snapshot.push('\n');
+    }
+    format!("{head}+dirty:{}", &hash(snapshot.as_bytes())[..16])
+}
+
 pub fn revision(root: &Path) -> String {
-    let head = git(root, &["rev-parse", "HEAD"]);
+    let head = read_git_head(root).unwrap_or_else(|| git(root, &["rev-parse", "HEAD"]));
     let head = if head.is_empty() { "WORKTREE" } else { &head };
     let status = git(root, &["status", "--porcelain=v1", "-uall"]);
     if status.is_empty() {

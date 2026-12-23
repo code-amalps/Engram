@@ -12,7 +12,7 @@ use crate::constitution::evaluate_rules;
 use crate::contract::{
     FileValidationCategory, get_active_contract, get_contract, validate_contract_diff,
 };
-use crate::storage::{db, git_changed, hash, now, revision, root_path};
+use crate::storage::{db, git_changed, hash, now, revision, revision_from_changed, root_path};
 
 pub fn analyze_task(root: &Path, task: &str, budget: usize) -> Result<(String, ContextResult)> {
     let root = root_path(root)?;
@@ -357,7 +357,7 @@ fn impact_with_task_data(
     conn: &rusqlite::Connection,
     id: &str,
     contract_json: Option<&str>,
-    _actual: &[String],
+    actual: &[String],
     added: &[String],
 ) -> Result<Value> {
     let expected: Value = contract_json
@@ -431,7 +431,7 @@ fn impact_with_task_data(
         .collect();
 
     if !added.is_empty() {
-        let revision_id = revision(root);
+        let revision_id = revision_from_changed(root, actual);
         let ts = now();
         for file in added {
             let symbols_for_file: Vec<Option<String>> = symbols

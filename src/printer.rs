@@ -121,6 +121,16 @@ pub fn print_ecosystem(eco: &EcosystemReport) {
             println!("  • {}: {}", k, v);
         }
     }
+
+    if eco.frameworks.is_empty()
+        && eco.libraries.is_empty()
+        && eco.dev_tools.is_empty()
+        && eco.scripts.is_empty()
+    {
+        println!(
+            "  No package manifest detected (supported: Cargo.toml, package.json, pyproject.toml, requirements.txt, go.mod, *.csproj, pom.xml, build.gradle)."
+        );
+    }
 }
 
 pub fn print_impact(val: &Value) {

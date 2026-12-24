@@ -2125,7 +2125,12 @@ pub fn all_tools_definitions() -> Value {
                 "properties": {
                     "task": { "type": "string", "description": "The coding task goal or intent" },
                     "token_budget": { "type": "integer", "minimum": 1, "description": "Maximum token budget limit" },
-                    "details": { "type": "boolean", "description": "Return full verbose payload including complete file excerpts and ecosystem dependencies (default false for compact token-efficient payload)" }
+                    "details": { "type": "boolean", "description": "Return full verbose payload including complete file excerpts and ecosystem dependencies (default false for compact token-efficient payload)" },
+                    "compact": { "type": "boolean", "description": "Progressive disclosure: return compact symbol signatures only (no excerpt bodies)" },
+                    "detail_level": { "type": "string", "enum": ["compact", "contracted", "full"], "description": "Level of detail: compact (signatures), contracted (bounded), or full" },
+                    "symbols": { "type": "array", "items": { "type": "string" }, "description": "Targeted symbol filter: excerpt only these specific symbols" },
+                    "adaptive": { "type": "boolean", "description": "Enable adaptive small-task bypass to save tokens on self-contained tasks" },
+                    "max_bytes": { "type": "integer", "minimum": 1024, "maximum": 65536, "description": "Maximum serialized response size in bytes (default 16384)" }
                 },
                 "required": ["task"]
             }

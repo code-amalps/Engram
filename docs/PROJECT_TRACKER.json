@@ -2,9 +2,10 @@
   "project_name": "Engram",
   "mission": "Local-first, Rust-native, AST-grounded codebase intelligence, dependency graph analysis, and deterministic Change Contracts for AI coding agents.",
   "development_branch": "main",
-  "release_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
-  "release_tag": "v1.6.0",
-  "release_url": "https://github.com/code-amalps/Engram/releases/tag/v1.6.0",
+  "release_commit": "63f84e70fad29c5f0d68a96871416188211f4883",
+  "release_tag": "v1.6.1",
+  "release_url": "https://github.com/code-amalps/Engram/releases/tag/v1.6.1",
+  "prior_release_v1_6_0_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "release_baseline_binary_sha256": "4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32",
@@ -26,8 +27,8 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "ENGRAM_V1_6_STABLE_RELEASED (v1.6.1 Maintenance Closure on maint/v1.6.1-closure)",
-  "maintenance_verdict": "MAINTENANCE_PARTIALLY_COMPLETE",
+  "current_phase": "POST_V1_6_1_CLOSURE_IN_VERIFICATION (branch feat/post-v161-closure)",
+  "maintenance_verdict": "V1_6_1_RELEASED_POST_CLOSURE_VERIFYING",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -873,7 +874,49 @@
         "Workstream B PARTIAL: 13/25 P9 indirect_tests are shared_integration_tests; broadening hurts precision (non-holdout P 0.2857->0.1176).",
         "Workstream C PARTIAL: Windows x64 full CLI-spawn floor is ~52.16 ms unthrottled (10.15 ms startup + 42.01 ms git status); 15 ms target deferred as future work."
       ],
-      "next_action": "Bump Cargo.toml/Cargo.lock to 1.6.1, push, tag v1.6.1, verify release.yml artifacts/checksums/attestations."
+      "next_action": "Published at https://github.com/code-amalps/Engram/releases/tag/v1.6.1 (run 51349438628 attempt 5; 8/8 assets, 4/4 Sigstore ATTEST_OK)."
+    },
+    {
+      "id": "POST-V161-CLOSURE",
+      "phase": "Post-v1.6.1",
+      "description": "Execute post-v1.6.1 limitation closure (Workstreams A-D) and README/docs modernization (Workstream E) on feat/post-v161-closure without pushing or publishing.",
+      "priority": "P1",
+      "status": "IN_PROGRESS",
+      "affected_files": [
+        "src/storage.rs",
+        "src/git.rs",
+        "src/guard.rs",
+        "src/mcp.rs",
+        "src/flywheel.rs",
+        "src/printer.rs",
+        "tests/post_v161_closure_test.rs",
+        "README.md",
+        "CHANGELOG.md",
+        "docs/MCP_INTEGRATION.md",
+        "docs/KNOWN_LIMITATIONS_REGISTER.md",
+        "docs/ROADMAP.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json"
+      ],
+      "workstreams": {
+        "A_indirect_test_recall": "PARTIAL (3/25 findings hop>=2, 3/25 indirect-only, 13/25 shared_integration_tests, 1/25 req_07 fixed v1.6.0, 5/25 beyond depth-2; strict direct-test P=1.0000 preserved)",
+        "B_validation_latency": "PARTIAL (pure-Rust read_git_head + revision_from_changed: dirty validate p50 316.23->156.33 ms [-50.56%], p95 -47.93%, paired diff -152.92 ms; Windows CLI+git floor ~95.4 ms, <=15 ms target unmet on CLI spawn)",
+        "C_agent_efficiency_harness": "PARTIAL (6 scripted tasks: tool calls -74.0% [50->13], turns 12->7, parity 1.00, missed impact 0.0, recovery 1/1; ~380-line module -37.8% o200k_base tokens, aggregate +16.47% small-file framing overhead; provider usage UNVERIFIED_AT_ZERO_SPEND)",
+        "D_usability_and_reliability": "PASS (engram_get_context --all-tools schema parity, preflight bare stdlib token filter, ecosystem empty-manifest hint, MCP_INTEGRATION.md param-name fixes)",
+        "E_readme_and_docs": "PASS (README.md rewritten with verified v1.6.1 checksums, accurate SQLite layout, executed quick-start, separated benchmarks; KNOWN_LIMITATIONS_REGISTER.md & ROADMAP.md created)"
+      },
+      "evidence_paths": [
+        "../engram-eval/reports/post_v161_indirect_25_cases.json",
+        "../engram-eval/reports/post_v161_latency_paired_ab.json",
+        "../engram-eval/reports/post_v161_agent_efficiency_report.json",
+        "../engram-eval/reports/post_v161_agent_efficiency_report.md",
+        "../engram-eval/reports/post_v161_ux_audit_after.json"
+      ],
+      "blockers": [
+        "Live provider-billed agent telemetry remains UNVERIFIED_AT_ZERO_SPEND",
+        "Full CLI-spawn validate <=15 ms requires eliminating git.exe subprocess on Windows"
+      ],
+      "next_action": "Complete fmt, clippy -D warnings, full cargo test, engram guard --base main, commit locally on feat/post-v161-closure, and emit final closure report."
     }
   ]
 }

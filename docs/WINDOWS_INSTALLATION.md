@@ -1,6 +1,6 @@
 # Windows Installation Guide
 
-This guide covers installing, verifying, upgrading, uninstalling, and troubleshooting **Engram** on 64-bit Windows (`x86_64`) using Windows PowerShell 5.1 or PowerShell 7+.
+This guide covers installing, verifying, upgrading, uninstalling, and troubleshooting **Engram** on 64-bit Windows (`x86_64`) using Windows PowerShell 5.1 (live-verified). PowerShell 7+ compatibility is targeted by static inspection but has **not** yet been live-tested locally (`pwsh` is not installed on the verification host).
 
 > **Important Security Note:** Engram's Windows release archives (`*.zip`) are **SHA-256 checked** against `SHA256SUMS` downloaded from the same GitHub release (verifying download integrity, **not** independent publisher authenticity). For stronger publisher/build provenance verification, use optional **Sigstore verification** (`-VerifyAttestation` or `gh attestation verify`). Neither `install.ps1` nor `engram.exe` is currently Authenticode-signed. Never disable or permanently weaken your system-wide PowerShell execution policy.
 
@@ -8,7 +8,7 @@ This guide covers installing, verifying, upgrading, uninstalling, and troublesho
 
 ## 1. Quick Start — Three Supported Copy-Paste Commands
 
-All three commands use the **same** PowerShell idiom (`& ([scriptblock]::Create((irm ...)))`), which accepts parameters directly, works on Windows PowerShell 5.1 and PowerShell 7+, and does **not** close your terminal if an error occurs.
+All three commands use the **same** PowerShell idiom (`& ([scriptblock]::Create((irm ...)))`), which accepts parameters directly, is live-verified on Windows PowerShell 5.1 (PowerShell 7+ untested locally), and does **not** close your terminal if an error occurs.
 
 ### A. Quick Install (Latest Stable)
 

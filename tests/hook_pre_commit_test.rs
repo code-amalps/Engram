@@ -792,7 +792,20 @@ fn test_hook_outdated_binary_without_fallback_diagnostics() {
         .current_dir(&ws)
         .output();
 
-    // Filter out any target or scratch directories from PATH so only outdated binary is on PATH
+    // Filter out any PATH entry containing an engram binary so only the mock outdated binary
+    // is discoverable via PATH, and isolate LOCALAPPDATA/USERPROFILE/HOME on the child process
+    // (avoiding process-global env mutation) so pre-existing installs cannot interfere.
+    let isolated_home = ws.join("isolated_home");
+    fs::create_dir_all(&isolated_home).unwrap();
+    let real_local_engram = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .map(|d| {
+            d.join("Programs")
+                .join("Engram")
+                .join("bin")
+                .join("engram.exe")
+        });
+
     let path_var = std::env::var("PATH").unwrap_or_default();
     let filtered: Vec<_> = std::env::split_paths(&path_var)
         .filter(|p| {
@@ -803,15 +816,39 @@ fn test_hook_outdated_binary_without_fallback_diagnostics() {
                 && !s.contains("target/release")
                 && !s.contains("test_clean_install")
                 && !s.contains("smoke_test")
+                && !p.join("engram").exists()
+                && !p.join("engram.exe").exists()
         })
         .collect();
     let mut new_paths = vec![mock_bin_dir.clone()];
     new_paths.extend(filtered);
     let new_path = std::env::join_paths(new_paths).unwrap();
 
+    // Regression guard: ensure the isolated fallback dir has no Engram binary even if the host does.
+    let isolated_fallback = isolated_home
+        .join("Programs")
+        .join("Engram")
+        .join("bin")
+        .join("engram.exe");
+    assert!(
+        !isolated_fallback.exists(),
+        "Isolated LOCALAPPDATA must not contain engram.exe"
+    );
+    if let Some(host_bin) = &real_local_engram
+        && host_bin.exists()
+    {
+        assert_ne!(
+            host_bin, &isolated_fallback,
+            "Test must isolate LOCALAPPDATA away from the host Engram installation"
+        );
+    }
+
     let commit_out = Command::new("git")
         .args(["commit", "-m", "Outdated commit"])
         .env("PATH", new_path)
+        .env("LOCALAPPDATA", &isolated_home)
+        .env("USERPROFILE", &isolated_home)
+        .env("HOME", &isolated_home)
         .env_remove("ENGRAM_PATH")
         .current_dir(&ws)
         .output()

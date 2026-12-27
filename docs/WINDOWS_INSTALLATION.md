@@ -2,7 +2,7 @@
 
 This guide covers installing, verifying, upgrading, uninstalling, and troubleshooting **Engram** on 64-bit Windows (`x86_64`) using Windows PowerShell 5.1 or PowerShell 7+.
 
-> **Important Security Note:** Engram's Windows release archives (`*.zip`) are **SHA-256 verified** against `SHA256SUMS` before installation and carry **Sigstore build-provenance attestations**. However, `install.ps1` and `engram.exe` are **not currently Authenticode-signed** (no commercial code-signing certificate is provisioned yet). Never disable or permanently weaken your system-wide PowerShell execution policy.
+> **Important Security Note:** Engram's Windows release archives (`*.zip`) are **SHA-256 checked** against `SHA256SUMS` downloaded from the same GitHub release (verifying download integrity, **not** independent publisher authenticity). For stronger publisher/build provenance verification, use optional **Sigstore verification** (`-VerifyAttestation` or `gh attestation verify`). Neither `install.ps1` nor `engram.exe` is currently Authenticode-signed. Never disable or permanently weaken your system-wide PowerShell execution policy.
 
 ---
 
@@ -39,10 +39,13 @@ Combine `-Version` and `-InstallDir` whenever needed:
 ```
 
 Additional optional switches:
+- `-VerifyAttestation` — require Sigstore build-provenance verification via GitHub CLI (`gh attestation verify`) before extraction (fails closed if `gh` is missing or verification fails).
 - `-NoPathUpdate` — skip modifying User `PATH` (for portable or isolated installs).
 - `-PrependPath` — place `-InstallDir` at the front of User `PATH` if an older `engram.exe` appears earlier.
-- `-Token <pat>` (or `$env:GITHUB_TOKEN`) — optional GitHub token to avoid API rate limits (never logged).
+- `-Token <pat>` (or `$env:GITHUB_TOKEN`) — optional GitHub token to avoid API rate limits (only sent to `api.github.com`, never logged).
 - `-Uninstall` — remove `engram.exe` and its User `PATH` entry cleanly.
+
+> **Trust model disclosure (remote in-memory execution):** `& ([scriptblock]::Create((irm ...)))` executes script text returned over HTTPS without prior human inspection or an Authenticode signature — the same trust boundary as `irm | iex`. If you want to inspect the script first, use Section 2. If you want zero PowerShell script execution, use Section 3.
 
 ---
 

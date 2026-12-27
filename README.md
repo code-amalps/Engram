@@ -120,7 +120,7 @@ Published release: **https://github.com/code-amalps/Engram/releases/tag/v1.6.1**
 
 ### Windows (PowerShell)
 
-Installs to `%LOCALAPPDATA%\Programs\Engram\bin\engram.exe`, verifies `SHA256SUMS` fail-closed, runs a staged smoke test, detects `PATH` conflicts, and updates User `PATH` (works on Windows PowerShell 5.1 and PowerShell 7+ without changing execution policies):
+Installs to `%LOCALAPPDATA%\Programs\Engram\bin\engram.exe`, verifies `SHA256SUMS` integrity fail-closed (optional `-VerifyAttestation` adds Sigstore publisher provenance via `gh`), checks archives for path traversal, runs a staged smoke test, detects `PATH` conflicts, and updates User `PATH` (works on Windows PowerShell 5.1; PowerShell 7 untested locally; never changes execution policies):
 
 ```powershell
 # Quick install (latest stable)
@@ -425,7 +425,7 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md) for full milestones:
 - **100% local-first:** No outbound HTTP requests, telemetry beacons, or code uploads.
 - **Workspace containment:** MCP file/target inputs reject null bytes, `..` traversal, external absolute paths, and symlink/junction escapes (`validate_workspace_path`).
 - **Subprocess safety:** External commands use argument arrays (never shell string interpolation).
-- **Installer integrity:** `install.ps1` and `install.sh` verify `SHA256SUMS` fail-closed and abort if `engram` is running on Windows.
+- **Installer integrity:** `install.ps1` enforces HTTPS GitHub origins, checks zip entries against path traversal, verifies `SHA256SUMS` fail-closed (integrity, not publisher identity; optional `-VerifyAttestation` runs `gh attestation verify`), holds a per-directory mutex, and aborts if the target `engram.exe` is running on Windows. `install.sh` verifies `SHA256SUMS` fail-closed.
 - **Deterministic build identity:** Inspect exact commit, dirty flag, `rustc` version, target triple, linker hash, and fingerprint via `engram --version` or `engram --build-info --json`.
 - **Report security issues:** Open a private security advisory on GitHub (`code-amalps/Engram`).
 

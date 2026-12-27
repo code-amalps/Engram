@@ -37,13 +37,14 @@ The Engram extension provides **zero-friction AI agent integration** connecting 
 The extension requires the `engram` CLI binary installed on your system.
 
 To install Engram:
-- **Windows (PowerShell):**
+- **Windows (PowerShell 5.1 / 7+):**
   ```powershell
-  irm https://github.com/code-amalps/Engram/releases/latest/download/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1)))
   ```
+  See [`docs/WINDOWS_INSTALLATION.md`](../../docs/WINDOWS_INSTALLATION.md) for pinned versions, custom directories, inspect-first verification, and execution-policy troubleshooting.
 - **macOS / Linux:**
   ```bash
-  curl -fsSL https://github.com/code-amalps/Engram/releases/latest/download/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/code-amalps/Engram/main/install.sh | sh
   ```
 
 Alternatively, configure an explicit binary path in VS Code Settings:

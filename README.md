@@ -120,15 +120,22 @@ Published release: **https://github.com/code-amalps/Engram/releases/tag/v1.6.1**
 
 ### Windows (PowerShell)
 
-Installs to `%LOCALAPPDATA%\Programs\Engram\bin\engram.exe`, verifies `SHA256SUMS` fail-closed, checks for running `engram` processes, and updates user `PATH`:
+Installs to `%LOCALAPPDATA%\Programs\Engram\bin\engram.exe`, verifies `SHA256SUMS` fail-closed, runs a staged smoke test, detects `PATH` conflicts, and updates User `PATH` (works on Windows PowerShell 5.1 and PowerShell 7+ without changing execution policies):
 
 ```powershell
-# Latest release
-irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1 | iex
+# Quick install (latest stable)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1)))
 
-# Or pinned version / custom directory (download first to inspect)
-.\install.ps1 -Version 1.6.1 -InstallDir "$env:LOCALAPPDATA\Programs\Engram\bin"
+# Pinned version (e.g. v1.6.1)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1))) -Version v1.6.1
+
+# Custom installation directory
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1))) -InstallDir "$env:USERPROFILE\tools\engram"
 ```
+
+Verify in a **new** terminal with `engram --version` (or inspect conflicts via `Get-Command engram -All`). Upgrade by re-running the command; uninstall with `-Uninstall` (plus `-InstallDir` for custom paths).
+
+See [`docs/WINDOWS_INSTALLATION.md`](docs/WINDOWS_INSTALLATION.md) for inspect-first verification, `Unblock-File` / process-only `-ExecutionPolicy Bypass`, manual archive installation (no scripts), and execution-policy troubleshooting.
 
 ### Linux / macOS (`install.sh`)
 

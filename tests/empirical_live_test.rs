@@ -1475,17 +1475,20 @@ fn test_anthropic_wire_format_prompt_cache_telemetry_invariants() {
 
     let resp = from_anthropic_response(&raw_json).expect("parsing cached telemetry should succeed");
 
-    // Invariant: prompt_tokens is normalized total = input_tokens (1500) + cache_read (500) = 2000
-    assert_eq!(resp.usage.prompt_tokens, Some(2000));
+    // Disjoint Anthropic input buckets: input_tokens (1500) + cache_read (500) + cache_creation (100) = 2100
+    assert_eq!(resp.usage.prompt_tokens, Some(2100));
     assert_eq!(resp.usage.cached_input_tokens, Some(500));
     assert_eq!(resp.usage.cache_write_tokens, Some(100));
     assert_eq!(resp.usage.completion_tokens, Some(250));
-    assert_eq!(resp.usage.total_tokens, Some(2250));
+    assert_eq!(resp.usage.total_tokens, Some(2350));
 
-    // Phase 1 invariant: cached is a non-additive subset of prompt tokens
-    assert!(resp.usage.cached_input_tokens.unwrap() <= resp.usage.prompt_tokens.unwrap());
-    // Billed tokens = prompt_tokens + completion_tokens = 2250
-    assert_eq!(resp.usage.billed_tokens(), Some(2250));
+    // Disjoint cache read + cache write must never exceed total prompt tokens
+    assert!(
+        resp.usage.cached_input_tokens.unwrap() + resp.usage.cache_write_tokens.unwrap()
+            <= resp.usage.prompt_tokens.unwrap()
+    );
+    // Billed tokens = prompt_tokens + completion_tokens = 2350
+    assert_eq!(resp.usage.billed_tokens(), Some(2350));
 }
 
 // ----------------------------------------------------------------------------

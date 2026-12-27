@@ -28,6 +28,7 @@ pub mod guard;
 pub mod hook;
 pub mod impact;
 pub mod incremental;
+pub mod insights;
 pub mod instructions;
 pub mod java_parser;
 pub mod knowledge_graph;

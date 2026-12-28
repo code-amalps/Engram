@@ -450,6 +450,30 @@ pub enum StatsAction {
         /// Optional single metric name to explain
         metric: Option<String>,
     },
+    /// Inspect AI coding-agent telemetry reconciled with Engram MCP activity (read-only)
+    Agent {
+        /// Optional agent session ID filter
+        #[arg(long)]
+        session: Option<String>,
+        /// Filter events at or after this RFC-3339 timestamp
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// Inspect overall observed workflow efficiency and optional baseline-vs-treatment deltas (read-only)
+    Efficiency {
+        /// Optional treatment/target agent session ID filter
+        #[arg(long)]
+        session: Option<String>,
+        /// Filter events at or after this RFC-3339 timestamp
+        #[arg(long)]
+        since: Option<String>,
+        /// Optional baseline session ID to compare against `--session`
+        #[arg(long)]
+        baseline_session: Option<String>,
+        /// Optional CounterfactualPair JSON file for paired benchmark comparison
+        #[arg(long)]
+        pair_file: Option<PathBuf>,
+    },
     /// Export local Efficiency Insights data in stable JSON or CSV format (read-only on DB)
     Export {
         /// Output file path (refuses `.engram/`, `.git/`, symlinks, and existing files without --force; format via global `--format json|csv`, default `json`)
@@ -458,6 +482,9 @@ pub enum StatsAction {
         /// Allow overwriting an existing regular file atomically
         #[arg(long)]
         force: bool,
+        /// Export canonical agent telemetry events CSV schema instead of session summary CSV
+        #[arg(long)]
+        agent: bool,
         /// Filter exported sessions by status
         #[arg(long)]
         status: Option<String>,
@@ -474,6 +501,39 @@ pub enum StatsAction {
 }
 
 #[derive(Subcommand, Debug, Clone)]
+pub enum AdapterAction {
+    /// Show opt-in status, health, capability limits, and ingest counters for adapters
+    Status {
+        /// Optional single adapter identifier (e.g. claude-code, canonical)
+        adapter: Option<String>,
+    },
+    /// Enable an implemented local agent telemetry adapter in `.engram/config.yaml`
+    Enable {
+        /// Implemented adapter identifier (claude-code, canonical)
+        adapter: String,
+    },
+    /// Disable an agent telemetry adapter while preserving historical events
+    Disable {
+        /// Adapter identifier
+        adapter: String,
+    },
+    /// Ingest locally captured JSONL events for an enabled adapter (`-` reads stdin)
+    Ingest {
+        /// Adapter identifier (claude-code, canonical)
+        adapter: String,
+        /// Local JSONL file path or `-` for stdin
+        #[arg(long)]
+        input: String,
+    },
+    /// Delete only agent telemetry events and ingest audit rows (requires --confirm)
+    Purge {
+        /// Explicit confirmation required for destructive removal of agent telemetry
+        #[arg(long)]
+        confirm: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
 pub enum InsightsAction {
     /// Enable opt-in local Efficiency Insights tracking in `.engram/config.yaml`
     Enable {
@@ -485,6 +545,13 @@ pub enum InsightsAction {
     Disable,
     /// Show effective tracking configuration, source, and local database presence
     Status,
+    /// List known coding-agent telemetry adapters, support classifications, and opt-in state
+    Adapters,
+    /// Manage opt-in local coding-agent telemetry adapters
+    Adapter {
+        #[command(subcommand)]
+        action: AdapterAction,
+    },
     /// Delete only `.engram/insights.db` and its WAL/SHM sidecars (requires --confirm)
     Purge {
         /// Explicit confirmation required for destructive removal of insights history
@@ -2982,9 +3049,55 @@ fn run() -> Result<()> {
                     print!("{}", insights::format_explain_report(&report));
                 }
             }
+            Some(StatsAction::Agent {
+                session,
+                since: ag_since,
+            }) => {
+                let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
+                if since.is_some() && ag_since.is_some() && since != ag_since {
+                    return Err(anyhow!(
+                        "Conflicting arguments: global --since and subcommand --since differ"
+                    ));
+                }
+                let effective_since = ag_since.as_deref().or(since.as_deref());
+                let report =
+                    insights::build_agent_stats_report(root, session.as_deref(), effective_since)?;
+                if out_fmt == InsightsStdoutFormat::Json {
+                    print_json(&report)?;
+                } else {
+                    print!("{}", insights::format_agent_stats_report(&report));
+                }
+            }
+            Some(StatsAction::Efficiency {
+                session,
+                since: ef_since,
+                baseline_session,
+                pair_file,
+            }) => {
+                let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
+                if since.is_some() && ef_since.is_some() && since != ef_since {
+                    return Err(anyhow!(
+                        "Conflicting arguments: global --since and subcommand --since differ"
+                    ));
+                }
+                let effective_since = ef_since.as_deref().or(since.as_deref());
+                let report = insights::build_efficiency_report(
+                    root,
+                    session.as_deref(),
+                    effective_since,
+                    baseline_session.as_deref(),
+                    pair_file.as_deref(),
+                )?;
+                if out_fmt == InsightsStdoutFormat::Json {
+                    print_json(&report)?;
+                } else {
+                    print!("{}", insights::format_efficiency_report(&report));
+                }
+            }
             Some(StatsAction::Export {
                 output,
                 force,
+                agent,
                 status,
                 since: exp_since,
                 offset,
@@ -2999,18 +3112,48 @@ fn run() -> Result<()> {
                 // For `stats export`, `--format` strictly selects the FILE format (`json` or `csv`);
                 // `--json` strictly selects stdout format (consistent across both file formats).
                 let export_format = cli.format.as_deref().unwrap_or("json");
-                let res = insights::export_stats(
-                    root,
-                    export_format,
-                    &output,
-                    force,
-                    status.as_deref(),
-                    effective_since,
-                    offset,
-                    limit,
-                )?;
+                let res = if agent {
+                    if !export_format.eq_ignore_ascii_case("csv") {
+                        return Err(anyhow!(
+                            "Flag --agent on `stats export` currently applies to `--format csv` (JSON export already embeds `agent_events` automatically)"
+                        ));
+                    }
+                    if status.is_some() || offset != 0 {
+                        return Err(anyhow!(
+                            "Flags --status and --offset are not supported with `stats export --agent`"
+                        ));
+                    }
+                    insights::export_agent_events_csv(
+                        root,
+                        &output,
+                        force,
+                        None,
+                        effective_since,
+                        limit,
+                    )?
+                } else {
+                    insights::export_stats(
+                        root,
+                        export_format,
+                        &output,
+                        force,
+                        status.as_deref(),
+                        effective_since,
+                        offset,
+                        limit,
+                    )?
+                };
                 if cli.json {
                     print_json(&res)?;
+                } else if agent {
+                    println!(
+                        "Exported agent events across {} session(s) as {} to {} ({} bytes, schema v{}).",
+                        res.sessions_exported,
+                        res.format,
+                        res.output_path,
+                        res.bytes_written,
+                        res.schema_version
+                    );
                 } else {
                     println!(
                         "Exported {} session(s) as {} to {} ({} bytes, schema v{}).",
@@ -3094,6 +3237,89 @@ fn run() -> Result<()> {
                         }
                     }
                 }
+                InsightsAction::Adapters => {
+                    let report = insights::list_adapters(root, None)?;
+                    if out_fmt == InsightsStdoutFormat::Json {
+                        print_json(&report)?;
+                    } else {
+                        print!("{}", insights::format_adapters_list(&report));
+                    }
+                }
+                InsightsAction::Adapter {
+                    action: adapter_act,
+                } => match adapter_act {
+                    AdapterAction::Status { adapter } => {
+                        let report = insights::list_adapters(root, adapter.as_deref())?;
+                        if out_fmt == InsightsStdoutFormat::Json {
+                            print_json(&report)?;
+                        } else {
+                            print!("{}", insights::format_adapter_status(&report));
+                        }
+                    }
+                    AdapterAction::Enable { adapter } => {
+                        let entry = insights::set_adapter_enabled(root, &adapter, true)?;
+                        if out_fmt == InsightsStdoutFormat::Json {
+                            print_json(&entry)?;
+                        } else {
+                            println!(
+                                "Adapter '{}' opted in (effective_enabled={}, health={}).",
+                                entry.descriptor.adapter_id, entry.effective_enabled, entry.health
+                            );
+                            if !entry.global_tracking_enabled {
+                                println!(
+                                    "Note: global insights tracking is currently disabled; run `engram insights enable` before ingesting."
+                                );
+                            }
+                        }
+                    }
+                    AdapterAction::Disable { adapter } => {
+                        let entry = insights::set_adapter_enabled(root, &adapter, false)?;
+                        if out_fmt == InsightsStdoutFormat::Json {
+                            print_json(&entry)?;
+                        } else {
+                            println!(
+                                "Adapter '{}' disabled (historical events preserved).",
+                                entry.descriptor.adapter_id
+                            );
+                        }
+                    }
+                    AdapterAction::Ingest { adapter, input } => {
+                        let rep = insights::ingest_agent_events_file(root, &adapter, &input)?;
+                        if out_fmt == InsightsStdoutFormat::Json {
+                            print_json(&rep)?;
+                        } else {
+                            println!(
+                                "Ingested '{}' stream: lines={} accepted={} duplicates={} ignored={} rejected={}.",
+                                rep.adapter_id,
+                                rep.lines_read,
+                                rep.accepted_events,
+                                rep.duplicate_events,
+                                rep.ignored_lines,
+                                rep.rejected_lines
+                            );
+                            for e in &rep.errors {
+                                println!("  rejected: {e}");
+                            }
+                        }
+                        if rep.rejected_lines > 0 {
+                            return Err(anyhow!(
+                                "Adapter ingest rejected {} invalid/untrusted line(s)",
+                                rep.rejected_lines
+                            ));
+                        }
+                    }
+                    AdapterAction::Purge { confirm } => {
+                        let rep = insights::purge_agent_telemetry_confirmed(root, confirm)?;
+                        if out_fmt == InsightsStdoutFormat::Json {
+                            print_json(&rep)?;
+                        } else {
+                            println!(
+                                "Removed {} agent event(s) and {} ingest run record(s); core insights history preserved.",
+                                rep.deleted_events, rep.deleted_ingest_runs
+                            );
+                        }
+                    }
+                },
                 InsightsAction::Purge { confirm } => {
                     let rep = insights::purge_insights_confirmed(root, confirm)?;
                     if out_fmt == InsightsStdoutFormat::Json {

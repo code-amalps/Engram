@@ -9,6 +9,7 @@
 //! - Zero network transmission under any configuration.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -16,11 +17,20 @@ pub const DEFAULT_RETENTION_DAYS: u32 = 90;
 pub const MIN_RETENTION_DAYS: u32 = 1;
 pub const MAX_RETENTION_DAYS: u32 = 3650;
 
+/// Per-adapter opt-in configuration (`insights.adapters.<id>.enabled`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterConfig {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
 /// Validated runtime configuration for local Efficiency Insights persistence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InsightsConfig {
     pub enabled: bool,
     pub retention_days: u32,
+    #[serde(default)]
+    pub adapters: BTreeMap<String, AdapterConfig>,
 }
 
 impl Default for InsightsConfig {
@@ -28,7 +38,16 @@ impl Default for InsightsConfig {
         Self {
             enabled: false,
             retention_days: DEFAULT_RETENTION_DAYS,
+            adapters: BTreeMap::new(),
         }
+    }
+}
+
+impl InsightsConfig {
+    /// Return `true` only when BOTH global insights tracking AND the named adapter
+    /// are explicitly opted in (kill switch already forces `self.enabled == false`).
+    pub fn adapter_enabled(&self, adapter_id: &str) -> bool {
+        self.enabled && self.adapters.get(adapter_id).is_some_and(|cfg| cfg.enabled)
     }
 }
 
@@ -48,11 +67,20 @@ struct RootConfigFile {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawAdapterConfig {
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawInsightsSection {
     #[serde(default)]
     enabled: Option<bool>,
     #[serde(default)]
     retention_days: Option<u32>,
+    #[serde(default)]
+    adapters: Option<BTreeMap<String, RawAdapterConfig>>,
 }
 
 fn env_kill_switch_active() -> bool {
@@ -149,11 +177,48 @@ impl InsightsConfig {
                 )),
             };
         }
+        let mut adapters = BTreeMap::new();
+        if let Some(raw_adapters) = section.adapters {
+            for (k, v) in raw_adapters {
+                let key = k.trim();
+                if key.is_empty()
+                    || key.len() > 64
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return InsightsConfigResolution {
+                        config: Self::default(),
+                        source: "config_invalid_adapter_fallback_off",
+                        diagnostic: Some(crate::insights::privacy::redact_diagnostic(&format!(
+                            "Invalid insights.adapters key '{key}'; insights disabled"
+                        ))),
+                    };
+                }
+                let norm = key.to_ascii_lowercase();
+                if adapters.contains_key(&norm) {
+                    return InsightsConfigResolution {
+                        config: Self::default(),
+                        source: "config_duplicate_adapter_key_fallback_off",
+                        diagnostic: Some(format!(
+                            "Duplicate insights.adapters key '{norm}'; insights disabled"
+                        )),
+                    };
+                }
+                adapters.insert(
+                    norm,
+                    AdapterConfig {
+                        enabled: v.enabled.unwrap_or(false),
+                    },
+                );
+            }
+        }
 
         InsightsConfigResolution {
             config: Self {
                 enabled,
                 retention_days,
+                adapters,
             },
             source: if enabled {
                 "config_opted_in"

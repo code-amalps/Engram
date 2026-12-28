@@ -35,7 +35,7 @@ fn secret_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(
-            r"(?i)(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9]{12,}|akia[0-9a-z]{12,}|bearer\s+\S+|x-api-key\s*[:=]\s*\S+|authorization\s*[:=]\s*\S+)",
+            r"(?i)(sk-[a-z0-9_\-]{8,}|ghp_[a-z0-9]{12,}|github_pat_[a-z0-9_]{16,}|akia[0-9a-z]{12,}|aiza[0-9a-z_\-]{20,}|xox[baprs]-[0-9a-z\-]{10,}|eyj[a-z0-9_\-]{10,}\.[a-z0-9_\-]{10,}\.[a-z0-9_\-]{10,}|bearer\s+\S+|x-api-key\s*[:=]\s*\S+|authorization\s*[:=]\s*\S+|password\s*[:=]\s*\S+)",
         )
         .expect("valid secret redaction regex")
     })
@@ -44,8 +44,11 @@ fn secret_regex() -> &'static Regex {
 fn abs_path_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?:\\\\\?\\|[A-Za-z]:[\\/]|/(?:Users|home|var|etc|tmp|opt|usr)/)[^\s,;'\x22]*")
-            .expect("valid absolute path redaction regex")
+        // Handles POSIX roots, UNC paths (`\\server\share`), and Windows drive paths with spaces.
+        Regex::new(
+            r"(?:\\\\\?\\[A-Za-z]:[\\/][^,;\x22'\r\n]*|\\\\[A-Za-z0-9._\-]+[\\/][^,;\x22'\r\n]*|[A-Za-z]:[\\/][^,;\x22'\r\n]*|/(?:Users|home|var|etc|tmp|opt|usr|root|mnt|proc|Library|Applications|Volumes)/[^\s,;'\x22]*)",
+        )
+        .expect("valid absolute path redaction regex")
     })
 }
 

@@ -12,10 +12,13 @@
 //! - [`store`]: Isolated `.engram/insights.db` SQLite WAL persistence, migrations, retention, purge.
 //! - [`recorder`]: Non-fatal runtime instrumentation handle with nested-span tracking.
 //!
-//! Phase 2 intentionally contains NO `engram stats` CLI, MCP reporting resources/tools,
-//! agent adapters, exports, or dashboards.
+//! - [`agent`]: Canonical agent telemetry schema (`v1.0.0`), registry, and strict local JSONL adapters.
+//! - [`agent_report`]: Adapter management, reconciliation checks, efficiency deltas, and exports.
+//! - [`report`]: Read-only summary, session, comparison, explain, and export reporting (`engram stats`).
 
 pub mod accounting;
+pub mod agent;
+pub mod agent_report;
 pub mod comparison;
 pub mod config;
 pub mod evidence;
@@ -29,13 +32,29 @@ pub use accounting::{
     calculate_cost_breakdown, calculate_estimated_cost_savings, calculate_reduction_ratio,
     calculate_token_cost_ceil, calculate_token_savings,
 };
+pub use agent::{
+    AGENT_TELEMETRY_SCHEMA_VERSION, AdapterCapabilities, AdapterDescriptor, AdapterSupportStatus,
+    AgentAdapter, AgentEventEvidence, AgentEventType, AgentIngestReport, AgentPurgeReport,
+    AgentTelemetryEvent, CanonicalAdapter, ClaudeCodeAdapter, MAX_AGENT_EVENT_BYTES,
+    ParseLineOutcome, classify_claude_tool_origin, compute_agent_idempotency_key,
+    find_adapter_descriptor, known_adapters, parse_decimal_usd_to_micros, read_bounded_line,
+    resolve_implemented_adapter,
+};
+pub use agent_report::{
+    AdapterStatusEntry, AdaptersListReport, AgentCurrencyCost, AgentEfficiencyDelta,
+    AgentStatsReport, AgentTokenTotals, EfficiencyReport, EvidenceTokenDelta,
+    ReconciliationSummary, TelemetryCoverage, build_agent_stats_report, build_efficiency_report,
+    export_agent_events_csv, format_adapter_status, format_adapters_list,
+    format_agent_stats_report, format_efficiency_report, ingest_agent_events_file, list_adapters,
+    purge_agent_telemetry_confirmed, set_adapter_enabled,
+};
 pub use comparison::{
     ComparisonDescriptor, CounterfactualPair, IncompatibilityReason, PairEvaluationResult,
     SessionSnapshot, ValidPairEvaluation,
 };
 pub use config::{
-    DEFAULT_RETENTION_DAYS, InsightsConfig, InsightsConfigResolution, MAX_RETENTION_DAYS,
-    MIN_RETENTION_DAYS,
+    AdapterConfig, DEFAULT_RETENTION_DAYS, InsightsConfig, InsightsConfigResolution,
+    MAX_RETENTION_DAYS, MIN_RETENTION_DAYS,
 };
 pub use evidence::{
     EvidenceLevel, InsightsError, MeasurementSource, MetricRecord, MetricValue, RatioMetric,

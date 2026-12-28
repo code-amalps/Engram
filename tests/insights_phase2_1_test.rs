@@ -126,7 +126,10 @@ fn test_p2_1_concurrent_cold_start_migrations_and_idempotent_reopen() {
 
     // Reopen must be idempotent and preserve all rows and integrity.
     let reopened = InsightsStore::open_at_path(&db_path).unwrap();
-    assert_eq!(reopened.schema_version().unwrap(), 1);
+    assert_eq!(
+        reopened.schema_version().unwrap(),
+        CURRENT_INSIGHTS_SCHEMA_VERSION
+    );
     let (sessions, _, _, _) = reopened.table_counts().unwrap();
     assert_eq!(sessions, thread_count as u64);
 
@@ -140,7 +143,7 @@ fn test_p2_1_concurrent_cold_start_migrations_and_idempotent_reopen() {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(mig_count, 1);
+    assert_eq!(mig_count, CURRENT_INSIGHTS_SCHEMA_VERSION as i64);
 }
 
 #[test]
@@ -169,7 +172,7 @@ fn test_p2_1_concurrent_upgrade_from_empty_version_table_and_rollback() {
             thread::spawn(move || {
                 b.wait();
                 let store = InsightsStore::open_at_path(&p)?;
-                assert_eq!(store.schema_version()?, 1);
+                assert_eq!(store.schema_version()?, CURRENT_INSIGHTS_SCHEMA_VERSION);
                 Ok::<(), InsightsStoreError>(())
             })
         })

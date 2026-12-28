@@ -27,7 +27,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const CURRENT_INSIGHTS_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_INSIGHTS_SCHEMA_VERSION: u32 = 2;
 pub const INSIGHTS_DB_FILENAME: &str = "insights.db";
 pub const INSIGHTS_BUSY_TIMEOUT_MS: u64 = 5_000;
 
@@ -1354,6 +1354,193 @@ impl InsightsStore {
         Ok((sessions as u64, spans as u64, tokens as u64, costs as u64))
     }
 
+    /// Persist one validated canonical agent telemetry event idempotently.
+    /// Ensures the owning session row exists first without mutating unrelated sessions.
+    pub fn record_agent_event(
+        &mut self,
+        repo_root: &Path,
+        event: &crate::insights::agent::AgentTelemetryEvent,
+    ) -> Result<PersistOutcome, InsightsStoreError> {
+        event.validate().map_err(InsightsStoreError::Validation)?;
+        let revision = crate::storage::revision(repo_root);
+        let clean_root = repo_root
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_lowercase()
+            .replace('\\', "/");
+        let repo_id = hash_identifier(&clean_root);
+        let idem_key = event.effective_idempotency_key();
+        let in_t = event
+            .input_tokens
+            .map(|v| to_sql_u64(v, "input_tokens"))
+            .transpose()?;
+        let out_t = event
+            .output_tokens
+            .map(|v| to_sql_u64(v, "output_tokens"))
+            .transpose()?;
+        let cr_t = event
+            .cached_input_tokens
+            .map(|v| to_sql_u64(v, "cached_input_tokens"))
+            .transpose()?;
+        let cw_t = event
+            .cache_write_input_tokens
+            .map(|v| to_sql_u64(v, "cache_write_input_tokens"))
+            .transpose()?;
+        let co_t = event
+            .cached_output_tokens
+            .map(|v| to_sql_u64(v, "cached_output_tokens"))
+            .transpose()?;
+        let cost_m = event
+            .cost_micros
+            .map(|v| to_sql_u64(v, "cost_micros"))
+            .transpose()?;
+        let ses_status_str = event.session_status.map(|s| match s {
+            crate::insights::schema::SessionStatus::Active => "active",
+            crate::insights::schema::SessionStatus::Completed => "completed",
+            crate::insights::schema::SessionStatus::Partial => "partial",
+            crate::insights::schema::SessionStatus::Incomplete => "incomplete",
+            crate::insights::schema::SessionStatus::InfrastructureFailure => {
+                "infrastructure_failure"
+            }
+            crate::insights::schema::SessionStatus::Cancelled => "cancelled",
+        });
+
+        let norm_ts = event
+            .timestamp
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO insights_sessions (
+                session_id, repo_id, revision, runtime_id, arm, pair_id,
+                status, incomplete_reason, started_at, ended_at, e2e_duration_ms, dropped_events_count
+            ) VALUES (?1, ?2, ?3, ?4, 'standalone', NULL, 'active', NULL, ?5, NULL, NULL, 0)",
+            params![
+                event.session_id,
+                repo_id,
+                revision,
+                event.source_adapter,
+                norm_ts,
+            ],
+        )?;
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO insights_agent_events (
+                event_id, session_id, parent_event_id, request_id, provider, model,
+                event_type, timestamp, input_tokens, output_tokens, cached_input_tokens,
+                cache_write_input_tokens, cached_output_tokens, tool_name, tool_origin,
+                tool_success, retry_number, duration_ms, currency, cost_micros,
+                cost_is_estimate, cost_trust_boundary, error_code, evidence_level,
+                source_adapter, schema_version, idempotency_key, session_status
+            ) VALUES (
+                ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28
+            )",
+            params![
+                event.event_id,
+                event.session_id,
+                event.parent_event_id,
+                event.request_id,
+                event.provider.as_ref().map(|p| p.as_str()),
+                event.model,
+                event.event_type.as_str(),
+                norm_ts,
+                in_t,
+                out_t,
+                cr_t,
+                cw_t,
+                co_t,
+                event.tool_name,
+                event.tool_origin,
+                event.tool_success.map(i64::from),
+                event.retry_number.map(i64::from),
+                event.duration_ms,
+                event.currency,
+                cost_m,
+                event.cost_is_estimate.map(i64::from),
+                event.cost_trust_boundary,
+                event.error_code.as_deref().map(redact_diagnostic),
+                event.evidence_level.as_str(),
+                event.source_adapter,
+                event.schema_version,
+                idem_key,
+                ses_status_str,
+            ],
+        )?;
+        // Update session lifecycle only on newly inserted events while still 'active'
+        // (never clobber finalized sessions, and never stamp 'completed' when events were dropped).
+        if changed == 1 {
+            if event.event_type == crate::insights::agent::AgentEventType::SessionStart {
+                tx.execute(
+                    "UPDATE insights_sessions SET started_at = ?2
+                     WHERE session_id = ?1 AND status = 'active' AND started_at > ?2",
+                    params![event.session_id, norm_ts],
+                )?;
+            } else if event.event_type == crate::insights::agent::AgentEventType::SessionEnd {
+                let final_status = ses_status_str.unwrap_or("completed");
+                tx.execute(
+                    "UPDATE insights_sessions
+                     SET status = CASE WHEN ?2 = 'completed' AND dropped_events_count > 0 THEN 'partial' ELSE ?2 END,
+                         ended_at = ?3,
+                         e2e_duration_ms = COALESCE(?4, e2e_duration_ms)
+                     WHERE session_id = ?1 AND status = 'active'",
+                    params![
+                        event.session_id,
+                        final_status,
+                        norm_ts,
+                        event.duration_ms,
+                    ],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(if changed == 0 {
+            PersistOutcome::DuplicateIgnored
+        } else {
+            PersistOutcome::Inserted
+        })
+    }
+
+    /// Record summary counts for an agent ingestion run (zero raw payloads or paths).
+    pub fn record_agent_ingest_run(
+        &mut self,
+        report: &crate::insights::agent::AgentIngestReport,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<(), InsightsStoreError> {
+        let last_err = report.errors.first().map(|e| redact_diagnostic(e));
+        self.conn.execute(
+            "INSERT INTO insights_agent_ingest_runs (
+                adapter_id, recorded_at, accepted_count, duplicate_count,
+                ignored_count, rejected_count, last_error_code
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+            params![
+                report.adapter_id,
+                recorded_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+                to_sql_u64(report.accepted_events, "accepted_events")?,
+                to_sql_u64(report.duplicate_events, "duplicate_events")?,
+                to_sql_u64(report.ignored_lines, "ignored_lines")?,
+                to_sql_u64(report.rejected_lines, "rejected_lines")?,
+                last_err,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Delete only agent telemetry events and ingest run audit logs, preserving core tables.
+    pub fn purge_agent_telemetry(
+        &mut self,
+    ) -> Result<crate::insights::agent::AgentPurgeReport, InsightsStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted_events = tx.execute("DELETE FROM insights_agent_events", [])?;
+        let deleted_ingest_runs = tx.execute("DELETE FROM insights_agent_ingest_runs", [])?;
+        tx.commit()?;
+        Ok(crate::insights::agent::AgentPurgeReport {
+            deleted_events,
+            deleted_ingest_runs,
+        })
+    }
+
     /// Access raw SQLite connection only for crate-internal/unit inspection (never mutates core DBs).
     #[doc(hidden)]
     pub fn execute_raw_for_test(&self, sql: &str) -> Result<(), InsightsStoreError> {
@@ -1805,6 +1992,70 @@ fn run_migrations(conn: &mut Connection) -> Result<(), InsightsStoreError> {
         tx.execute(
             "INSERT INTO insights_schema_migrations (version, applied_at, description)
              VALUES (1, ?1, 'Phase 2 initial isolated Insights schema')",
+            params![now],
+        )?;
+    }
+
+    if max_version < 2 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS insights_agent_events (
+                event_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                parent_event_id TEXT,
+                request_id TEXT,
+                provider TEXT,
+                model TEXT,
+                event_type TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                input_tokens INTEGER,
+                output_tokens INTEGER,
+                cached_input_tokens INTEGER,
+                cache_write_input_tokens INTEGER,
+                cached_output_tokens INTEGER,
+                tool_name TEXT,
+                tool_origin TEXT,
+                tool_success INTEGER,
+                retry_number INTEGER,
+                duration_ms REAL,
+                currency TEXT,
+                cost_micros INTEGER,
+                cost_is_estimate INTEGER,
+                cost_trust_boundary TEXT,
+                error_code TEXT,
+                evidence_level TEXT NOT NULL,
+                source_adapter TEXT NOT NULL,
+                schema_version TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL UNIQUE,
+                session_status TEXT,
+                PRIMARY KEY(source_adapter, session_id, event_id),
+                FOREIGN KEY(session_id) REFERENCES insights_sessions(session_id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS insights_agent_ingest_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                adapter_id TEXT NOT NULL,
+                recorded_at TEXT NOT NULL,
+                accepted_count INTEGER NOT NULL,
+                duplicate_count INTEGER NOT NULL,
+                ignored_count INTEGER NOT NULL,
+                rejected_count INTEGER NOT NULL,
+                last_error_code TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_events_session ON insights_agent_events(session_id);
+            CREATE INDEX IF NOT EXISTS idx_agent_events_type ON insights_agent_events(event_type);
+            CREATE INDEX IF NOT EXISTS idx_agent_events_request ON insights_agent_events(request_id);
+            CREATE INDEX IF NOT EXISTS idx_agent_events_parent ON insights_agent_events(parent_event_id);
+            CREATE INDEX IF NOT EXISTS idx_agent_events_ts ON insights_agent_events(timestamp);
+            CREATE INDEX IF NOT EXISTS idx_agent_events_adapter ON insights_agent_events(source_adapter);",
+        )?;
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO insights_metadata (key, value) VALUES ('schema_version', '2')
+             ON CONFLICT(key) DO UPDATE SET value = '2'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO insights_schema_migrations (version, applied_at, description)
+             VALUES (2, ?1, 'Phase 4 agent telemetry events and ingest run audit tables')",
             params![now],
         )?;
     }

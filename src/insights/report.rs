@@ -260,6 +260,10 @@ pub struct StatsExportBundle {
     pub offset: usize,
     pub limit: usize,
     pub sessions: Vec<SessionDetailReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_events: Option<Vec<crate::insights::agent::AgentTelemetryEvent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_events_truncated: Option<bool>,
 }
 
 /// Output of `engram stats compare`.
@@ -317,7 +321,7 @@ pub struct ExportResult {
     pub bytes_written: u64,
 }
 
-fn open_readonly(root: &Path) -> Result<Option<Connection>, InsightsStoreError> {
+pub(crate) fn open_readonly(root: &Path) -> Result<Option<Connection>, InsightsStoreError> {
     let db_path = insights_db_path(root);
     if !db_path.is_file() {
         return Ok(None);
@@ -915,7 +919,9 @@ fn build_operation_summary(
     }))
 }
 
-fn validate_optional_rfc3339(since: Option<&str>) -> Result<Option<String>, InsightsStoreError> {
+pub(crate) fn validate_optional_rfc3339(
+    since: Option<&str>,
+) -> Result<Option<String>, InsightsStoreError> {
     match since {
         None => Ok(None),
         Some(s) => {
@@ -2293,7 +2299,11 @@ pub fn validate_export_path(
     Ok(canon_target)
 }
 
-fn atomic_write_bytes(target: &Path, bytes: &[u8], force: bool) -> Result<(), InsightsStoreError> {
+pub(crate) fn atomic_write_bytes(
+    target: &Path,
+    bytes: &[u8],
+    force: bool,
+) -> Result<(), InsightsStoreError> {
     let parent = target.parent().ok_or_else(|| {
         InsightsStoreError::Validation("Target path has no parent directory".into())
     })?;
@@ -2365,8 +2375,8 @@ fn atomic_write_bytes(target: &Path, bytes: &[u8], force: bool) -> Result<(), In
     Ok(())
 }
 
-fn csv_escape_text(val: &str) -> String {
-    let trimmed = val.trim_start();
+pub(crate) fn csv_escape_text(val: &str) -> String {
+    let trimmed = val.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}');
     let is_plain_negative_num = trimmed.starts_with('-') && {
         let rest = &trimmed[1..];
         let mut parts = rest.split('.');
@@ -2405,28 +2415,28 @@ fn csv_escape_text(val: &str) -> String {
     }
 }
 
-fn csv_opt_text(val: &Option<String>) -> String {
+pub(crate) fn csv_opt_text(val: &Option<String>) -> String {
     match val {
         Some(s) => csv_escape_text(s),
         None => String::new(),
     }
 }
 
-fn csv_opt_u64(val: Option<u64>) -> String {
+pub(crate) fn csv_opt_u64(val: Option<u64>) -> String {
     match val {
         Some(n) => n.to_string(),
         None => String::new(),
     }
 }
 
-fn csv_opt_f64(val: Option<f64>) -> String {
+pub(crate) fn csv_opt_f64(val: Option<f64>) -> String {
     match val {
         Some(n) if n.is_finite() => format!("{n:.3}"),
         _ => String::new(),
     }
 }
 
-fn csv_opt_bool(val: Option<bool>) -> String {
+pub(crate) fn csv_opt_bool(val: Option<bool>) -> String {
     match val {
         Some(true) => "true".to_string(),
         Some(false) => "false".to_string(),
@@ -2460,8 +2470,9 @@ pub fn export_stats(
     let since_norm = validate_optional_rfc3339(since)?;
     let cfg = InsightsConfig::load(root);
 
-    let (total_matching, details) = match open_readonly(root)? {
-        None => (0u64, Vec::new()),
+    let (total_matching, details, agent_events, agent_events_truncated) = match open_readonly(root)?
+    {
+        None => (0u64, Vec::new(), None, None),
         Some(conn) => {
             let (total, rows) =
                 query_sessions_bounded(&conn, status_filter, since_norm.as_deref(), offset, limit)?;
@@ -2475,7 +2486,23 @@ pub fn export_stats(
                     &mut seen_invoice_bindings,
                 )?);
             }
-            (total, dets)
+            const MAX_EXPORT_AGENT_EVENTS: usize = 100_000;
+            let mut a_events = crate::insights::agent_report::load_validated_agent_events(
+                &conn,
+                None,
+                since_norm.as_deref(),
+                Some(MAX_EXPORT_AGENT_EVENTS + 1),
+            )?;
+            let truncated = a_events.len() > MAX_EXPORT_AGENT_EVENTS;
+            if truncated {
+                a_events.truncate(MAX_EXPORT_AGENT_EVENTS);
+            }
+            let (opt_agent, opt_trunc) = if a_events.is_empty() {
+                (None, None)
+            } else {
+                (Some(a_events), Some(truncated))
+            };
+            (total, dets, opt_agent, opt_trunc)
         }
     };
 
@@ -2489,6 +2516,8 @@ pub fn export_stats(
             offset,
             limit: limit.clamp(1, 1000),
             sessions: details.clone(),
+            agent_events,
+            agent_events_truncated,
         };
         serde_json::to_vec_pretty(&bundle)
             .map_err(|e| InsightsStoreError::Validation(e.to_string()))?
@@ -2765,6 +2794,11 @@ pub fn set_insights_enabled(
             }
         },
     };
+    let existing_adapters = root_map
+        .get(YamlValue::String("insights".into()))
+        .and_then(|v| v.as_mapping())
+        .and_then(|m| m.get(YamlValue::String("adapters".into())))
+        .cloned();
     let mut insights_map = serde_yaml::Mapping::new();
     insights_map.insert(
         YamlValue::String("enabled".into()),
@@ -2774,6 +2808,9 @@ pub fn set_insights_enabled(
         YamlValue::String("retention_days".into()),
         YamlValue::Number(serde_yaml::Number::from(final_days)),
     );
+    if let Some(adapters_val) = existing_adapters {
+        insights_map.insert(YamlValue::String("adapters".into()), adapters_val);
+    }
     root_map.insert(
         YamlValue::String("insights".into()),
         YamlValue::Mapping(insights_map),

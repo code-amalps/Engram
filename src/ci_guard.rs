@@ -448,6 +448,8 @@ pub fn load_policy(root: &Path, custom_path: Option<&Path>) -> Result<(GuardPoli
 
 /// Main entry point: run Change Guard against repository working tree, staged index, or PR base
 pub fn run_guard(root: &Path, options: &GuardOptions) -> GuardResult {
+    let guard_start_mono = std::time::Instant::now();
+    let guard_started_at = chrono::Utc::now();
     let resolved_root = match root_path(root) {
         Ok(r) => r,
         Err(e) => {
@@ -1191,6 +1193,35 @@ pub fn run_guard(root: &Path, options: &GuardOptions) -> GuardResult {
             "policy_source": policy_source,
         }),
     );
+
+    let guard_status = if res.blocked { "error" } else { "ok" };
+    if let Some((rec, _sid, is_ephemeral)) = crate::insights::record_observable_span(
+        &resolved_root,
+        "engram-guard",
+        "guard_validate",
+        "engram_guard",
+        Some("guard"),
+        guard_status,
+        if res.blocked {
+            Some("guard_blocked")
+        } else {
+            None
+        },
+        guard_started_at,
+        guard_start_mono.elapsed().as_secs_f64() * 1000.0,
+        true,
+        None,
+        Some(serde_json::json!({
+            "guard_status": res.status.as_str(),
+            "exit_code": res.exit_code,
+            "blocked": res.blocked,
+            "findings_count": res.findings.len(),
+            "changed_files_count": res.changed_files.len(),
+        })),
+    ) && is_ephemeral
+    {
+        rec.finalize("completed", None);
+    }
 
     res
 }

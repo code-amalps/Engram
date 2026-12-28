@@ -638,6 +638,8 @@ pub fn context_scoped_optimized(
     detail_level: crate::budget::DetailLevel,
     target_symbols: Option<&[String]>,
 ) -> Result<ContextResult> {
+    let ctx_start_mono = std::time::Instant::now();
+    let ctx_started_at = chrono::Utc::now();
     let normalized_subpath = subpath
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -674,6 +676,30 @@ pub fn context_scoped_optimized(
         && &entry.fingerprint == fp
     {
         entry.last_accessed = std::time::Instant::now();
+        if let Some((rec, _sid, is_ephemeral)) = crate::insights::record_observable_span(
+            &root,
+            "engram-context",
+            "context_build",
+            "engram_compiler",
+            Some("context_scoped"),
+            "ok",
+            None,
+            ctx_started_at,
+            ctx_start_mono.elapsed().as_secs_f64() * 1000.0,
+            true,
+            entry
+                .result
+                .budget_diagnostics
+                .as_ref()
+                .map(|d| d.exact_serialized_bytes as u64),
+            Some(serde_json::json!({
+                "token_budget": budget,
+                "cache_hit": true,
+            })),
+        ) && is_ephemeral
+        {
+            rec.finalize("completed", None);
+        }
         return Ok(entry.result.clone());
     }
 
@@ -2386,6 +2412,78 @@ pub fn context_scoped_optimized(
                     last_accessed: std::time::Instant::now(),
                 },
             );
+        }
+    }
+
+    let mut ctx_meta = serde_json::Map::new();
+    ctx_meta.insert("token_budget".to_string(), serde_json::json!(limit));
+    ctx_meta.insert("cache_hit".to_string(), serde_json::json!(false));
+    if let Some(ref om) = final_res.omission_manifest {
+        ctx_meta.insert(
+            "budget_status".to_string(),
+            serde_json::json!(om.budget_status),
+        );
+        ctx_meta.insert(
+            "included_files_count".to_string(),
+            serde_json::json!(om.included_items_count),
+        );
+        ctx_meta.insert(
+            "omitted_files_count".to_string(),
+            serde_json::json!(om.omitted_items_count),
+        );
+    }
+    if let Some(ref lang_f) = final_res.language_filter {
+        ctx_meta.insert("language_filter".to_string(), serde_json::json!(lang_f));
+    }
+    if let Some(ref sub_f) = final_res.subpath_filter {
+        ctx_meta.insert(
+            "subpath_filter_hash".to_string(),
+            serde_json::json!(crate::insights::hash_identifier(sub_f)),
+        );
+    }
+    if let Some((rec, span_id, is_ephemeral)) = crate::insights::record_observable_span(
+        &root,
+        "engram-context",
+        "context_build",
+        "engram_compiler",
+        Some("context_scoped"),
+        "ok",
+        None,
+        ctx_started_at,
+        ctx_start_mono.elapsed().as_secs_f64() * 1000.0,
+        true,
+        final_res
+            .budget_diagnostics
+            .as_ref()
+            .map(|d| d.exact_serialized_bytes as u64),
+        Some(serde_json::Value::Object(ctx_meta)),
+    ) {
+        // Persist LOCALLY_TOKENIZED estimate matching `analyzer::estimate_tokens` (`chars.div_ceil(4)`);
+        // never populate provider_reported_total_input_tokens.
+        if let Ok(local_usage) = crate::insights::CanonicalTokenUsage::locally_tokenized(
+            "chars_div_ceil_4",
+            "1.0",
+            false,
+            Some(final_res.estimated_tokens as u64),
+            None,
+            Some(chrono::Utc::now()),
+        ) {
+            let diag = crate::insights::ContextTokenDiagnostics {
+                retrieved_tokens: final_res
+                    .omission_manifest
+                    .as_ref()
+                    .map(|m| m.packed_tokens as u64),
+                excluded_tokens: final_res
+                    .omission_manifest
+                    .as_ref()
+                    .map(|m| m.omitted_tokens as u64),
+                instruction_overhead_tokens: None,
+                wire_overhead_tokens: None,
+            };
+            rec.record_token_measurement(Some(&span_id), &local_usage, &diag, None);
+        }
+        if is_ephemeral {
+            rec.finalize("completed", None);
         }
     }
 

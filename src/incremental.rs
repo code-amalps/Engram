@@ -269,6 +269,7 @@ fn incremental_analyze_internal(
     options: &IncrementalOptions,
 ) -> Result<IncrementalAnalysisResult> {
     let start_time = Instant::now();
+    let started_at_utc = chrono::Utc::now();
     let root = root_path(root)?;
     let rev = revision(&root);
     let project_config_hash = config_hash(&root);
@@ -681,6 +682,30 @@ fn incremental_analyze_internal(
     }
 
     let duration_ms = start_time.elapsed().as_secs_f64() * 1000.0;
+    if let Some((rec, _sid, is_ephemeral)) = crate::insights::record_observable_span(
+        &root,
+        "engram-indexer",
+        "index",
+        "engram_indexer",
+        Some("analyze_incremental"),
+        "ok",
+        None,
+        started_at_utc,
+        duration_ms,
+        true,
+        None,
+        Some(serde_json::json!({
+            "reparsed_files_count": tier1_reparsed_files.len(),
+            "deleted_files_count": tier1_deleted_files.len(),
+            "renamed_files_count": tier1_renamed_files.len(),
+            "unchanged_files_count": unchanged_count,
+            "incremental_fallback": false,
+            "tier2_relinked_files": tier2_relinked_files.len(),
+        })),
+    ) && is_ephemeral
+    {
+        rec.finalize("completed", None);
+    }
 
     Ok(IncrementalAnalysisResult {
         protocol_version: PROTOCOL_VERSION.to_string(),

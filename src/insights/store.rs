@@ -1,0 +1,1377 @@
+//! Dedicated isolated SQLite persistence for Engram Efficiency Insights (Phase 2).
+//!
+//! # Guarantees
+//! - Isolated file at `.engram/insights.db` (never touches `derived_symbols.db`,
+//!   `knowledge_graph.db`, or `.engram/events/`).
+//! - WAL journal mode + `synchronous = FULL` (durable against crashes; trade-off documented)
+//!   + `foreign_keys = ON` + `busy_timeout = 5000ms`.
+//! - Versioned schema migrations with explicit `IncompatibleSchema` failure for newer DBs.
+//! - Corruption detection via `PRAGMA quick_check` on open (never silently resets data).
+//! - Transactional writes (`BEGIN IMMEDIATE`), idempotency keys, and `CASCADE` cleanup.
+//! - Non-double-counting overhead aggregation (top-level overhead spans only).
+//! - Strict accounting validation on both write and reload (`None` stays SQL `NULL`).
+
+use crate::empirical_live::budget::MicroDollars;
+use crate::insights::comparison::{CounterfactualPair, IncompatibilityReason};
+use crate::insights::evidence::{EvidenceLevel, InsightsError, MeasurementSource, MetricValue};
+use crate::insights::privacy::{hash_identifier, redact_diagnostic, sanitize_span_metadata};
+use crate::insights::schema::{
+    CanonicalTokenUsage, CostBreakdown, CostEvidenceKind, EstimatedCostRecord,
+    InvoiceVerificationEvidence, PricingSnapshot, ProviderKind, canonical_pricing_sha256,
+    canonical_usage_sha256,
+};
+use chrono::{DateTime, Duration, Utc};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const CURRENT_INSIGHTS_SCHEMA_VERSION: u32 = 1;
+pub const INSIGHTS_DB_FILENAME: &str = "insights.db";
+pub const INSIGHTS_BUSY_TIMEOUT_MS: u64 = 5_000;
+
+/// Explicit storage error hierarchy preserving failure diagnostics without masking corruption.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InsightsStoreError {
+    Io(String),
+    Sqlite(String),
+    CorruptedDatabase(String),
+    IncompatibleSchema { found: u32, supported: u32 },
+    Validation(String),
+    NotFound(String),
+}
+
+impl fmt::Display for InsightsStoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(m) => write!(f, "Insights storage I/O error: {m}"),
+            Self::Sqlite(m) => write!(f, "Insights SQLite error: {m}"),
+            Self::CorruptedDatabase(m) => write!(f, "Insights database corrupted: {m}"),
+            Self::IncompatibleSchema { found, supported } => write!(
+                f,
+                "Incompatible insights schema version {found} (supported: <= {supported})"
+            ),
+            Self::Validation(m) => write!(f, "Insights validation error: {m}"),
+            Self::NotFound(m) => write!(f, "Insights record not found: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for InsightsStoreError {}
+
+impl From<rusqlite::Error> for InsightsStoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        let msg = redact_diagnostic(&e.to_string());
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseCorrupt)
+            | Some(rusqlite::ErrorCode::NotADatabase) => Self::CorruptedDatabase(msg),
+            _ => Self::Sqlite(msg),
+        }
+    }
+}
+
+impl From<InsightsError> for InsightsStoreError {
+    fn from(e: InsightsError) -> Self {
+        Self::Validation(e.to_string())
+    }
+}
+
+/// Outcome of an idempotent persistence call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersistOutcome {
+    Inserted,
+    DuplicateIgnored,
+}
+
+/// Span write payload capturing observable Engram events and optional parent linkage.
+#[derive(Debug, Clone)]
+pub struct SpanRecord {
+    pub span_id: String,
+    pub session_id: String,
+    pub parent_span_id: Option<String>,
+    pub span_kind: String,
+    pub logical_request_id: Option<String>,
+    pub attempt_number: Option<u32>,
+    pub tool_name: Option<String>,
+    pub origin: String,
+    pub status: String,
+    pub error_code: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub duration_ms: Option<f64>,
+    pub is_engram_overhead: bool,
+    pub payload_bytes: Option<u64>,
+    pub evidence_level: EvidenceLevel,
+    pub source_kind: String,
+    pub idempotency_key: Option<String>,
+    pub metadata: Option<Value>,
+}
+
+/// Optional context-budget diagnostic token metrics attached to a token measurement row.
+#[derive(Debug, Clone, Default)]
+pub struct ContextTokenDiagnostics {
+    pub retrieved_tokens: Option<u64>,
+    pub excluded_tokens: Option<u64>,
+    pub instruction_overhead_tokens: Option<u64>,
+    pub wire_overhead_tokens: Option<u64>,
+}
+
+/// Persisted session summary returned by internal read/test helpers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredSessionSummary {
+    pub session_id: String,
+    pub repo_id: String,
+    pub revision: Option<String>,
+    pub runtime_id: String,
+    pub arm: String,
+    pub pair_id: Option<String>,
+    pub status: String,
+    pub incomplete_reason: Option<String>,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub e2e_duration_ms: Option<f64>,
+    pub dropped_events_count: u64,
+}
+
+/// Summary returned by retention purge operations.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurgeReport {
+    pub deleted_sessions: usize,
+    pub cutoff_utc: DateTime<Utc>,
+}
+
+/// Summary returned by [`purge_insights_files`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PurgeFilesReport {
+    pub removed_files: Vec<String>,
+}
+
+/// Canonical path to the isolated Insights SQLite database inside `root/.engram/`.
+pub fn insights_db_path(root: &Path) -> PathBuf {
+    root.join(".engram").join(INSIGHTS_DB_FILENAME)
+}
+
+/// Delete only the Insights SQLite database and its WAL/SHM sidecars.
+/// Never modifies `derived_symbols.db`, `knowledge_graph.db`, `events/`, or YAML files.
+pub fn purge_insights_files(root: &Path) -> Result<PurgeFilesReport, InsightsStoreError> {
+    let base = insights_db_path(root);
+    let mut removed_files = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{}", base.display(), suffix));
+        if candidate.exists() {
+            fs::remove_file(&candidate)
+                .map_err(|e| InsightsStoreError::Io(redact_diagnostic(&e.to_string())))?;
+            removed_files.push(format!(".engram/{INSIGHTS_DB_FILENAME}{suffix}"));
+        }
+    }
+    Ok(PurgeFilesReport { removed_files })
+}
+
+/// Handle to `.engram/insights.db`.
+pub struct InsightsStore {
+    conn: Connection,
+    path: PathBuf,
+}
+
+impl InsightsStore {
+    /// Open or create `.engram/insights.db`, validate integrity, configure WAL mode,
+    /// and apply pending schema migrations transactionally.
+    pub fn open(root: &Path) -> Result<Self, InsightsStoreError> {
+        let dir = root.join(".engram");
+        fs::create_dir_all(&dir)
+            .map_err(|e| InsightsStoreError::Io(redact_diagnostic(&e.to_string())))?;
+        Self::open_at_path(&dir.join(INSIGHTS_DB_FILENAME))
+    }
+
+    /// Open an isolated Insights database at an explicit path (used by tests).
+    pub fn open_at_path(path: &Path) -> Result<Self, InsightsStoreError> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| InsightsStoreError::Io(redact_diagnostic(&e.to_string())))?;
+        }
+        let mut conn = Connection::open(path)?;
+        conn.busy_timeout(std::time::Duration::from_millis(INSIGHTS_BUSY_TIMEOUT_MS))?;
+
+        // Detect corrupted or non-SQLite files before attempting DDL.
+        let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+        if check != "ok" {
+            return Err(InsightsStoreError::CorruptedDatabase(redact_diagnostic(
+                &check,
+            )));
+        }
+
+        // Check existing schema version BEFORE changing journal mode so we never mutate
+        // an incompatible future-version database.
+        let has_migrations_table: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_schema_migrations'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|c| c > 0)?;
+        if has_migrations_table {
+            let max_version: u32 = conn.query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
+                [],
+                |r| r.get(0),
+            )?;
+            if max_version > CURRENT_INSIGHTS_SCHEMA_VERSION {
+                return Err(InsightsStoreError::IncompatibleSchema {
+                    found: max_version,
+                    supported: CURRENT_INSIGHTS_SCHEMA_VERSION,
+                });
+            }
+        }
+
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA synchronous = FULL;
+             PRAGMA foreign_keys = ON;",
+        )?;
+
+        run_migrations(&mut conn)?;
+        Ok(Self {
+            conn,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Query the active SQLite journal mode (expected: `"wal"`).
+    pub fn journal_mode(&self) -> Result<String, InsightsStoreError> {
+        let mode: String = self
+            .conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+        Ok(mode.to_ascii_lowercase())
+    }
+
+    /// Return the current applied schema version.
+    pub fn schema_version(&self) -> Result<u32, InsightsStoreError> {
+        let ver: u32 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(ver)
+    }
+
+    /// Begin a new session record idempotently.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_session(
+        &mut self,
+        session_id: &str,
+        repo_root: &Path,
+        revision: Option<&str>,
+        runtime_id: &str,
+        arm: &str,
+        pair_id: Option<&str>,
+        started_at: DateTime<Utc>,
+    ) -> Result<PersistOutcome, InsightsStoreError> {
+        // Match `storage::project_id` canonicalization (never store raw absolute path).
+        let clean_root = repo_root
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_lowercase()
+            .replace('\\', "/");
+        let repo_id = hash_identifier(&clean_root);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO insights_sessions (
+                session_id, repo_id, revision, runtime_id, arm, pair_id,
+                status, incomplete_reason, started_at, ended_at, e2e_duration_ms, dropped_events_count
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', NULL, ?7, NULL, NULL, 0)",
+            params![
+                session_id,
+                repo_id,
+                revision,
+                runtime_id,
+                arm,
+                pair_id,
+                started_at.to_rfc3339(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(if changed == 1 {
+            PersistOutcome::Inserted
+        } else {
+            PersistOutcome::DuplicateIgnored
+        })
+    }
+
+    /// Transactionally finalize a session as `completed` or `incomplete` (with explicit reason).
+    pub fn finalize_session(
+        &mut self,
+        session_id: &str,
+        status: &str,
+        incomplete_reason: Option<&str>,
+        ended_at: DateTime<Utc>,
+        e2e_duration_ms: Option<f64>,
+        dropped_events_count: u64,
+    ) -> Result<(), InsightsStoreError> {
+        if !matches!(
+            status,
+            "completed" | "incomplete" | "infrastructure_failure" | "cancelled"
+        ) {
+            return Err(InsightsStoreError::Validation(format!(
+                "Invalid session final status: {status}"
+            )));
+        }
+        if let Some(d) = e2e_duration_ms
+            && (!d.is_finite() || d < 0.0)
+        {
+            return Err(InsightsStoreError::Validation(
+                "e2e_duration_ms must be finite and non-negative".into(),
+            ));
+        }
+        let reason_clean = incomplete_reason.map(redact_diagnostic);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE insights_sessions
+             SET status = ?2,
+                 incomplete_reason = ?3,
+                 ended_at = ?4,
+                 e2e_duration_ms = ?5,
+                 dropped_events_count = ?6
+             WHERE session_id = ?1 AND status = 'active'",
+            params![
+                session_id,
+                status,
+                reason_clean,
+                ended_at.to_rfc3339(),
+                e2e_duration_ms,
+                dropped_events_count as i64,
+            ],
+        )?;
+        if updated == 0 {
+            let exists: bool = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM insights_sessions WHERE session_id = ?1",
+                    params![session_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|c| c > 0)?;
+            if !exists {
+                return Err(InsightsStoreError::NotFound(format!(
+                    "Session '{session_id}'"
+                )));
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Explicitly transition stale `active` sessions and open spans (e.g., after a crash)
+    /// to `incomplete` with `PROCESS_INTERRUPTED`. Does not fabricate end durations.
+    pub fn mark_interrupted_sessions(
+        &mut self,
+        except_session_id: Option<&str>,
+    ) -> Result<usize, InsightsStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let count = match except_session_id {
+            Some(active_id) => {
+                tx.execute(
+                    "UPDATE insights_spans
+                     SET status = 'incomplete',
+                         error_code = 'PROCESS_INTERRUPTED'
+                     WHERE status = 'active' AND session_id != ?1",
+                    params![active_id],
+                )?;
+                tx.execute(
+                    "UPDATE insights_sessions
+                     SET status = 'incomplete',
+                         incomplete_reason = 'PROCESS_INTERRUPTED'
+                     WHERE status = 'active' AND session_id != ?1",
+                    params![active_id],
+                )?
+            }
+            None => {
+                tx.execute(
+                    "UPDATE insights_spans
+                     SET status = 'incomplete',
+                         error_code = 'PROCESS_INTERRUPTED'
+                     WHERE status = 'active'",
+                    [],
+                )?;
+                tx.execute(
+                    "UPDATE insights_sessions
+                     SET status = 'incomplete',
+                         incomplete_reason = 'PROCESS_INTERRUPTED'
+                     WHERE status = 'active'",
+                    [],
+                )?
+            }
+        };
+        tx.commit()?;
+        Ok(count)
+    }
+
+    /// Update an already-begun span with its final status, monotonic duration, bytes, and metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_span(
+        &mut self,
+        span_id: &str,
+        status: &str,
+        error_code: Option<&str>,
+        ended_at: DateTime<Utc>,
+        duration_ms: f64,
+        payload_bytes: Option<u64>,
+        metadata: Option<&Value>,
+    ) -> Result<(), InsightsStoreError> {
+        if !duration_ms.is_finite() || duration_ms < 0.0 {
+            return Err(InsightsStoreError::Validation(
+                "duration_ms must be finite and non-negative".into(),
+            ));
+        }
+        let error_clean = error_code.map(redact_diagnostic);
+        let metadata_json = metadata.and_then(sanitize_span_metadata);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE insights_spans
+             SET status = ?2,
+                 error_code = ?3,
+                 ended_at = ?4,
+                 duration_ms = ?5,
+                 payload_bytes = ?6,
+                 metadata_json = ?7
+             WHERE span_id = ?1",
+            params![
+                span_id,
+                status,
+                error_clean,
+                ended_at.to_rfc3339(),
+                duration_ms,
+                payload_bytes.map(|n| n as i64),
+                metadata_json,
+            ],
+        )?;
+        if updated == 0 {
+            return Err(InsightsStoreError::NotFound(format!("Span '{span_id}'")));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Record a single observable span idempotently (no prompt, completion, or source text).
+    pub fn record_span(&mut self, span: &SpanRecord) -> Result<PersistOutcome, InsightsStoreError> {
+        if let Some(d) = span.duration_ms
+            && (!d.is_finite() || d < 0.0)
+        {
+            return Err(InsightsStoreError::Validation(
+                "duration_ms must be finite and non-negative".into(),
+            ));
+        }
+        let error_clean = span.error_code.as_deref().map(redact_diagnostic);
+        let metadata_json = span.metadata.as_ref().and_then(sanitize_span_metadata);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO insights_spans (
+                span_id, session_id, parent_span_id, span_kind, logical_request_id,
+                attempt_number, tool_name, origin, status, error_code,
+                started_at, ended_at, duration_ms, is_engram_overhead, payload_bytes,
+                evidence_level, source_kind, idempotency_key, metadata_json
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19
+            )",
+            params![
+                span.span_id,
+                span.session_id,
+                span.parent_span_id,
+                span.span_kind,
+                span.logical_request_id,
+                span.attempt_number.map(|n| n as i64),
+                span.tool_name,
+                span.origin,
+                span.status,
+                error_clean,
+                span.started_at.to_rfc3339(),
+                span.ended_at.map(|t| t.to_rfc3339()),
+                span.duration_ms,
+                if span.is_engram_overhead { 1i64 } else { 0i64 },
+                span.payload_bytes.map(|n| n as i64),
+                span.evidence_level.as_str(),
+                span.source_kind,
+                span.idempotency_key,
+                metadata_json,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(if changed == 1 {
+            PersistOutcome::Inserted
+        } else {
+            PersistOutcome::DuplicateIgnored
+        })
+    }
+
+    /// Persist a validated [`CanonicalTokenUsage`] row without coercing `None` to `0`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_token_measurement(
+        &mut self,
+        measurement_id: &str,
+        session_id: &str,
+        span_id: Option<&str>,
+        usage: &CanonicalTokenUsage,
+        context_diag: &ContextTokenDiagnostics,
+        measured_at: DateTime<Utc>,
+        idempotency_key: Option<&str>,
+    ) -> Result<PersistOutcome, InsightsStoreError> {
+        usage.validate()?;
+        let usage_sha = canonical_usage_sha256(usage);
+        let provider_str = usage.provider.as_ref().map(|p| p.as_str());
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO insights_token_measurements (
+                measurement_id, session_id, span_id, evidence_level,
+                provider, model_id, response_id, tokenizer_id, tokenizer_version, tokenizer_is_exact,
+                uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+                output_tokens, provider_reported_total_input_tokens,
+                derived_total_input_tokens, provider_reported_total_tokens,
+                context_retrieved_tokens, context_excluded_tokens,
+                instruction_overhead_tokens, wire_overhead_tokens,
+                usage_sha256, measured_at, idempotency_key
+            ) VALUES (
+                ?1, ?2, ?3, ?4,
+                ?5, ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13,
+                ?14, ?15,
+                ?16, ?17,
+                ?18, ?19,
+                ?20, ?21,
+                ?22, ?23, ?24
+            )",
+            params![
+                measurement_id,
+                session_id,
+                span_id,
+                usage.evidence_level.as_str(),
+                provider_str,
+                usage.model_id,
+                usage.response_id,
+                usage.tokenizer_id,
+                usage.tokenizer_version,
+                usage
+                    .tokenizer_is_exact
+                    .map(|b| if b { 1i64 } else { 0i64 }),
+                usage.uncached_input_tokens.map(|n| n as i64),
+                usage.cache_read_input_tokens.map(|n| n as i64),
+                usage.cache_write_input_tokens.map(|n| n as i64),
+                usage.output_tokens.map(|n| n as i64),
+                usage.provider_reported_total_input_tokens.map(|n| n as i64),
+                usage.derived_total_input_tokens.map(|n| n as i64),
+                usage.provider_reported_total_tokens.map(|n| n as i64),
+                context_diag.retrieved_tokens.map(|n| n as i64),
+                context_diag.excluded_tokens.map(|n| n as i64),
+                context_diag.instruction_overhead_tokens.map(|n| n as i64),
+                context_diag.wire_overhead_tokens.map(|n| n as i64),
+                usage_sha,
+                measured_at.to_rfc3339(),
+                idempotency_key,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(if changed == 1 {
+            PersistOutcome::Inserted
+        } else {
+            PersistOutcome::DuplicateIgnored
+        })
+    }
+
+    /// Persist a validated [`CostBreakdown`] bound strictly to `usage`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_cost_breakdown(
+        &mut self,
+        cost_id: &str,
+        session_id: &str,
+        measurement_id: Option<&str>,
+        usage: &CanonicalTokenUsage,
+        breakdown: &CostBreakdown,
+        measured_at: DateTime<Utc>,
+        idempotency_key: Option<&str>,
+    ) -> Result<PersistOutcome, InsightsStoreError> {
+        breakdown.validate_against(usage)?;
+        if breakdown.provider_reported_cost.value.is_available() {
+            return Err(InsightsStoreError::Validation(
+                "Persisting available provider_reported_cost requires provenance columns not included in Phase 2 schema v1"
+                    .into(),
+            ));
+        }
+        let pricing = breakdown.pricing_snapshot.as_ref().ok_or_else(|| {
+            InsightsStoreError::Validation("Missing pricing_snapshot on CostBreakdown".into())
+        })?;
+        let pricing_json = serde_json::to_string(pricing)
+            .map_err(|e| InsightsStoreError::Validation(e.to_string()))?;
+        let invoice_json = breakdown
+            .invoice_evidence
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| InsightsStoreError::Validation(e.to_string()))?;
+        let cost_ev_str = match breakdown.estimated_total_cost.cost_evidence {
+            CostEvidenceKind::PricingTableEstimate => "PRICING_TABLE_ESTIMATE",
+            CostEvidenceKind::ProviderReportedAmount => "PROVIDER_REPORTED_AMOUNT",
+            CostEvidenceKind::InvoiceVerified => "INVOICE_VERIFIED",
+        };
+        let unavail_reason = breakdown
+            .estimated_total_cost
+            .value
+            .unavailable_reason()
+            .map(|r| r.to_string());
+        let usage_sha = canonical_usage_sha256(usage);
+        let pricing_sha = canonical_pricing_sha256(pricing);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(mid) = measurement_id {
+            let linked: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT session_id, usage_sha256 FROM insights_token_measurements WHERE measurement_id = ?1",
+                    params![mid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match linked {
+                Some((m_ses, m_sha)) if m_ses == session_id && m_sha == usage_sha => {}
+                Some(_) => {
+                    return Err(InsightsStoreError::Validation(format!(
+                        "Measurement '{mid}' does not match session_id or usage_sha256 for cost record '{cost_id}'"
+                    )));
+                }
+                None => {
+                    return Err(InsightsStoreError::NotFound(format!("Measurement '{mid}'")));
+                }
+            }
+        }
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO insights_cost_records (
+                cost_id, session_id, measurement_id, currency,
+                input_cost_micros, cache_read_cost_micros, cache_write_cost_micros,
+                output_cost_micros, estimated_total_cost_micros, estimated_unavailable_reason,
+                cost_evidence, is_estimate, invoice_verified, input_usage_evidence_level,
+                provider_reported_cost_micros, provider_billed_cost_micros,
+                pricing_snapshot_json, usage_sha256, pricing_sha256, invoice_evidence_json,
+                measured_at, idempotency_key
+            ) VALUES (
+                ?1, ?2, ?3, ?4,
+                ?5, ?6, ?7,
+                ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14,
+                ?15, ?16,
+                ?17, ?18, ?19, ?20,
+                ?21, ?22
+            )",
+            params![
+                cost_id,
+                session_id,
+                measurement_id,
+                breakdown.currency,
+                breakdown.input_cost_micros.as_option().map(|m| m.0 as i64),
+                breakdown
+                    .cache_read_cost_micros
+                    .as_option()
+                    .map(|m| m.0 as i64),
+                breakdown
+                    .cache_write_cost_micros
+                    .as_option()
+                    .map(|m| m.0 as i64),
+                breakdown.output_cost_micros.as_option().map(|m| m.0 as i64),
+                breakdown
+                    .estimated_total_cost
+                    .value
+                    .as_option()
+                    .map(|m| m.0 as i64),
+                unavail_reason,
+                cost_ev_str,
+                if breakdown.estimated_total_cost.is_estimate {
+                    1i64
+                } else {
+                    0i64
+                },
+                if breakdown.estimated_total_cost.invoice_verified {
+                    1i64
+                } else {
+                    0i64
+                },
+                breakdown
+                    .estimated_total_cost
+                    .input_usage_evidence_level
+                    .as_str(),
+                breakdown
+                    .provider_reported_cost
+                    .value
+                    .as_option()
+                    .map(|m| m.0 as i64),
+                breakdown
+                    .provider_billed_cost
+                    .value
+                    .as_option()
+                    .map(|m| m.0 as i64),
+                pricing_json,
+                usage_sha,
+                pricing_sha,
+                invoice_json,
+                measured_at.to_rfc3339(),
+                idempotency_key,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(if changed == 1 {
+            PersistOutcome::Inserted
+        } else {
+            PersistOutcome::DuplicateIgnored
+        })
+    }
+
+    /// Persist counterfactual pair metadata and compatibility status (never fabricates parity).
+    pub fn record_comparison_pair(
+        &mut self,
+        pair: &CounterfactualPair,
+        created_at: DateTime<Utc>,
+    ) -> Result<PersistOutcome, InsightsStoreError> {
+        let (compat_status, reasons_json): (&str, Option<String>) = match pair.check_compatibility()
+        {
+            Ok(()) => ("COMPATIBLE", None),
+            Err(reasons) => {
+                let codes: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+                let _ = &reasons as &Vec<IncompatibilityReason>;
+                (
+                    "INCOMPATIBLE",
+                    Some(
+                        serde_json::to_string(&codes)
+                            .map_err(|e| InsightsStoreError::Validation(e.to_string()))?,
+                    ),
+                )
+            }
+        };
+        let parity = pair
+            .acceptance_parity()
+            .map(|b| if b { 1i64 } else { 0i64 });
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO insights_comparison_pairs (
+                pair_id, task_id, repo_revision, model_id, config_digest,
+                control_session_id, treatment_session_id, compatibility_status,
+                incompatibility_reasons_json, acceptance_parity, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                pair.pair_id,
+                pair.control.descriptor.task_id,
+                pair.control.descriptor.repo_revision,
+                pair.control.descriptor.model_id,
+                pair.control.descriptor.config_digest,
+                pair.control.session_id,
+                pair.treatment.session_id,
+                compat_status,
+                reasons_json,
+                parity,
+                created_at.to_rfc3339(),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(if changed == 1 {
+            PersistOutcome::Inserted
+        } else {
+            PersistOutcome::DuplicateIgnored
+        })
+    }
+
+    /// Record a non-fatal persistence diagnostic into the local ring table (best effort).
+    pub fn record_diagnostic(
+        &mut self,
+        session_id: Option<&str>,
+        error_kind: &str,
+        detail: &str,
+        recorded_at: DateTime<Utc>,
+    ) -> Result<(), InsightsStoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO insights_recorder_diagnostics (recorded_at, session_id, error_kind, detail)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                recorded_at.to_rfc3339(),
+                session_id,
+                error_kind,
+                redact_diagnostic(detail),
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Sum Engram overhead duration strictly on top-level `is_engram_overhead = 1` spans
+    /// (excluding child spans whose parent also has `is_engram_overhead = 1`) to prevent
+    /// nested-span double counting.
+    pub fn session_effective_overhead_ms(
+        &self,
+        session_id: &str,
+    ) -> Result<f64, InsightsStoreError> {
+        let total: f64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(s.duration_ms), 0.0)
+             FROM insights_spans s
+             LEFT JOIN insights_spans p
+               ON s.parent_span_id = p.span_id AND p.session_id = s.session_id
+             WHERE s.session_id = ?1
+               AND s.is_engram_overhead = 1
+               AND s.duration_ms IS NOT NULL
+               AND (s.parent_span_id IS NULL OR COALESCE(p.is_engram_overhead, 0) = 0)",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        Ok(total)
+    }
+
+    /// Count distinct logical model requests and total network attempts (retries = attempts - logical).
+    pub fn session_request_counts(
+        &self,
+        session_id: &str,
+    ) -> Result<(Option<u64>, Option<u64>), InsightsStoreError> {
+        let logical: i64 = self.conn.query_row(
+            "SELECT COUNT(DISTINCT logical_request_id)
+             FROM insights_spans
+             WHERE session_id = ?1
+               AND span_kind IN ('model_request', 'network_attempt')
+               AND logical_request_id IS NOT NULL",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        let attempts: i64 = self.conn.query_row(
+            "SELECT COUNT(*)
+             FROM insights_spans
+             WHERE session_id = ?1 AND span_kind = 'network_attempt'",
+            params![session_id],
+            |r| r.get(0),
+        )?;
+        Ok((
+            if logical > 0 {
+                Some(logical as u64)
+            } else {
+                None
+            },
+            if attempts > 0 {
+                Some(attempts as u64)
+            } else {
+                None
+            },
+        ))
+    }
+
+    /// Count observed Engram MCP calls and errors for a session.
+    pub fn session_mcp_call_counts(
+        &self,
+        session_id: &str,
+    ) -> Result<(u64, u64), InsightsStoreError> {
+        let (total, errors): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0)
+             FROM insights_spans
+             WHERE session_id = ?1 AND span_kind = 'mcp_call' AND origin = 'engram_mcp'",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok((total as u64, errors as u64))
+    }
+
+    /// Reload a persisted session summary.
+    pub fn load_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<StoredSessionSummary>, InsightsStoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
+                        status, incomplete_reason, started_at, ended_at,
+                        e2e_duration_ms, dropped_events_count
+                 FROM insights_sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| {
+                    Ok(StoredSessionSummary {
+                        session_id: r.get(0)?,
+                        repo_id: r.get(1)?,
+                        revision: r.get(2)?,
+                        runtime_id: r.get(3)?,
+                        arm: r.get(4)?,
+                        pair_id: r.get(5)?,
+                        status: r.get(6)?,
+                        incomplete_reason: r.get(7)?,
+                        started_at: r.get(8)?,
+                        ended_at: r.get(9)?,
+                        e2e_duration_ms: r.get(10)?,
+                        dropped_events_count: r.get::<_, i64>(11)? as u64,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Reload a persisted [`CanonicalTokenUsage`], preserving `NULL` as `None` and
+    /// verifying `usage_sha256` integrity on read.
+    pub fn load_token_usage(
+        &self,
+        measurement_id: &str,
+    ) -> Result<CanonicalTokenUsage, InsightsStoreError> {
+        let (usage, stored_sha): (CanonicalTokenUsage, String) = self
+            .conn
+            .query_row(
+                "SELECT evidence_level, provider, model_id, response_id, tokenizer_id, tokenizer_version,
+                        tokenizer_is_exact, uncached_input_tokens, cache_read_input_tokens,
+                        cache_write_input_tokens, output_tokens,
+                        provider_reported_total_input_tokens, derived_total_input_tokens,
+                        provider_reported_total_tokens, measured_at, usage_sha256
+                 FROM insights_token_measurements WHERE measurement_id = ?1",
+                params![measurement_id],
+                |r| {
+                    let ev_str: String = r.get(0)?;
+                    let evidence_level = parse_evidence_level(&ev_str).map_err(|e| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(e),
+                        )
+                    })?;
+                    let provider = r.get::<_, Option<String>>(1)?.map(|p| match p.as_str() {
+                        "anthropic" => ProviderKind::Anthropic,
+                        "openai" => ProviderKind::OpenAi,
+                        other => ProviderKind::Other(other.to_string()),
+                    });
+                    let measured_str: String = r.get(14)?;
+                    let measured_at = DateTime::parse_from_rfc3339(&measured_str)
+                        .ok()
+                        .map(|dt| dt.with_timezone(&Utc));
+                    Ok((
+                        CanonicalTokenUsage {
+                            provider,
+                            model_id: r.get(2)?,
+                            response_id: r.get(3)?,
+                            evidence_level,
+                            tokenizer_id: r.get(4)?,
+                            tokenizer_version: r.get(5)?,
+                            tokenizer_is_exact: r.get::<_, Option<i64>>(6)?.map(|b| b != 0),
+                            uncached_input_tokens: r.get::<_, Option<i64>>(7)?.map(|n| n as u64),
+                            cache_read_input_tokens: r.get::<_, Option<i64>>(8)?.map(|n| n as u64),
+                            cache_write_input_tokens: r.get::<_, Option<i64>>(9)?.map(|n| n as u64),
+                            output_tokens: r.get::<_, Option<i64>>(10)?.map(|n| n as u64),
+                            provider_reported_total_input_tokens: r
+                                .get::<_, Option<i64>>(11)?
+                                .map(|n| n as u64),
+                            derived_total_input_tokens: r
+                                .get::<_, Option<i64>>(12)?
+                                .map(|n| n as u64),
+                            provider_reported_total_tokens: r
+                                .get::<_, Option<i64>>(13)?
+                                .map(|n| n as u64),
+                            raw_usage_metadata: None,
+                            measured_at,
+                        },
+                        r.get::<_, String>(15)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| {
+                InsightsStoreError::NotFound(format!("Measurement '{measurement_id}'"))
+            })?;
+
+        usage.validate()?;
+        let computed = canonical_usage_sha256(&usage);
+        if computed != stored_sha {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "usage_sha256 mismatch reloading measurement '{measurement_id}'"
+            )));
+        }
+        Ok(usage)
+    }
+
+    /// Reload a persisted [`CostBreakdown`] and validate it strictly against `usage`.
+    pub fn load_cost_breakdown(
+        &self,
+        cost_id: &str,
+        usage: &CanonicalTokenUsage,
+    ) -> Result<CostBreakdown, InsightsStoreError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT currency, pricing_snapshot_json, usage_sha256, pricing_sha256,
+                        invoice_evidence_json, provider_reported_cost_micros,
+                        provider_billed_cost_micros,
+                        input_cost_micros, cache_read_cost_micros,
+                        cache_write_cost_micros, output_cost_micros,
+                        estimated_total_cost_micros, cost_evidence, is_estimate,
+                        invoice_verified, input_usage_evidence_level, measured_at
+                 FROM insights_cost_records WHERE cost_id = ?1",
+                params![cost_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
+                        r.get::<_, Option<i64>>(9)?,
+                        r.get::<_, Option<i64>>(10)?,
+                        r.get::<_, Option<i64>>(11)?,
+                        r.get::<_, String>(12)?,
+                        r.get::<_, i64>(13)?,
+                        r.get::<_, i64>(14)?,
+                        r.get::<_, String>(15)?,
+                        r.get::<_, String>(16)?,
+                    ))
+                },
+            )
+            .optional()?
+            .ok_or_else(|| InsightsStoreError::NotFound(format!("Cost record '{cost_id}'")))?;
+
+        let (
+            currency,
+            pricing_json,
+            usage_sha,
+            pricing_sha,
+            invoice_json,
+            reported_micros,
+            billed_micros,
+            input_micros,
+            read_micros,
+            write_micros,
+            out_micros,
+            est_micros,
+            cost_ev_str,
+            is_est_int,
+            inv_ver_int,
+            input_ev_str,
+            measured_str,
+        ) = row;
+        if reported_micros.is_some() {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Stored cost record '{cost_id}' contains provider_reported_cost_micros without provenance columns"
+            )));
+        }
+        let pricing: PricingSnapshot = serde_json::from_str(&pricing_json)
+            .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+        let measured_at = DateTime::parse_from_rfc3339(&measured_str)
+            .ok()
+            .map(|dt| dt.with_timezone(&Utc));
+        let mut rebuilt =
+            crate::insights::accounting::calculate_cost_breakdown(usage, &pricing, measured_at);
+
+        // Enforce stored buckets, flags, currency, and hashes match recomputed values.
+        if rebuilt.currency != currency
+            || rebuilt.usage_sha256.as_deref() != Some(usage_sha.as_str())
+            || rebuilt.pricing_sha256.as_deref() != Some(pricing_sha.as_str())
+            || rebuilt.input_cost_micros.as_option().map(|m| m.0 as i64) != input_micros
+            || rebuilt
+                .cache_read_cost_micros
+                .as_option()
+                .map(|m| m.0 as i64)
+                != read_micros
+            || rebuilt
+                .cache_write_cost_micros
+                .as_option()
+                .map(|m| m.0 as i64)
+                != write_micros
+            || rebuilt.output_cost_micros.as_option().map(|m| m.0 as i64) != out_micros
+            || rebuilt
+                .estimated_total_cost
+                .value
+                .as_option()
+                .map(|m| m.0 as i64)
+                != est_micros
+            || cost_ev_str != "PRICING_TABLE_ESTIMATE"
+            || is_est_int != 1
+            || inv_ver_int != 0
+            || input_ev_str != usage.evidence_level.as_str()
+        {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Stored cost record '{cost_id}' does not match deterministic recalculation/provenance"
+            )));
+        }
+
+        match (invoice_json, billed_micros) {
+            (Some(inv_j), Some(b_m)) => {
+                let evidence: InvoiceVerificationEvidence = serde_json::from_str(&inv_j)
+                    .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+                let src = MeasurementSource::invoice_verified_billing(
+                    evidence.provider.as_str(),
+                    Some(pricing.model_id.clone()),
+                    &evidence.invoice_id,
+                )?;
+                rebuilt.provider_billed_cost = crate::insights::evidence::MetricRecord::available(
+                    MicroDollars::from_micros(b_m as u64),
+                    EvidenceLevel::ProviderVerified,
+                    src,
+                    Some(evidence.verified_at),
+                )?;
+                rebuilt.invoice_evidence = Some(evidence);
+            }
+            (None, None) => {}
+            _ => {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Stored cost record '{cost_id}' has mismatched invoice_evidence_json / provider_billed_cost_micros"
+                )));
+            }
+        }
+
+        rebuilt.validate_against(usage)?;
+        let _: &EstimatedCostRecord = &rebuilt.estimated_total_cost;
+        let _: &MetricValue<MicroDollars> = &rebuilt.estimated_total_cost.value;
+        Ok(rebuilt)
+    }
+
+    /// Delete sessions (and cascading spans/measurements/costs/pairs) older than `retention_days`.
+    pub fn purge_expired(
+        &mut self,
+        retention_days: u32,
+        now: DateTime<Utc>,
+    ) -> Result<PurgeReport, InsightsStoreError> {
+        let cutoff = now - Duration::days(retention_days as i64);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let deleted = tx.execute(
+            "DELETE FROM insights_sessions WHERE started_at < ?1",
+            params![cutoff.to_rfc3339()],
+        )?;
+        tx.commit()?;
+        Ok(PurgeReport {
+            deleted_sessions: deleted,
+            cutoff_utc: cutoff,
+        })
+    }
+
+    /// Count rows in core Insights tables (used by retention/isolation/concurrency tests).
+    pub fn table_counts(&self) -> Result<(u64, u64, u64, u64), InsightsStoreError> {
+        let sessions: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM insights_sessions", [], |r| r.get(0))?;
+        let spans: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM insights_spans", [], |r| r.get(0))?;
+        let tokens: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM insights_token_measurements",
+            [],
+            |r| r.get(0),
+        )?;
+        let costs: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM insights_cost_records", [], |r| {
+                    r.get(0)
+                })?;
+        Ok((sessions as u64, spans as u64, tokens as u64, costs as u64))
+    }
+
+    /// Access raw SQLite connection only for crate-internal/unit inspection (never mutates core DBs).
+    #[doc(hidden)]
+    pub fn execute_raw_for_test(&self, sql: &str) -> Result<(), InsightsStoreError> {
+        self.conn.execute_batch(sql)?;
+        Ok(())
+    }
+}
+
+fn parse_evidence_level(s: &str) -> Result<EvidenceLevel, InsightsError> {
+    match s {
+        "PROVIDER_VERIFIED" => Ok(EvidenceLevel::ProviderVerified),
+        "RUNTIME_MEASURED" => Ok(EvidenceLevel::RuntimeMeasured),
+        "LOCALLY_TOKENIZED" => Ok(EvidenceLevel::LocallyTokenized),
+        "COUNTERFACTUAL_BENCHMARK" => Ok(EvidenceLevel::CounterfactualBenchmark),
+        other => Err(InsightsError::InvalidTokenTelemetry(format!(
+            "Unknown evidence_level '{other}'"
+        ))),
+    }
+}
+
+fn run_migrations(conn: &mut Connection) -> Result<(), InsightsStoreError> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS insights_schema_migrations (
+            version INTEGER PRIMARY KEY,
+            applied_at TEXT NOT NULL,
+            description TEXT NOT NULL
+        );",
+    )?;
+
+    let max_version: u32 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
+        [],
+        |r| r.get(0),
+    )?;
+    if max_version > CURRENT_INSIGHTS_SCHEMA_VERSION {
+        return Err(InsightsStoreError::IncompatibleSchema {
+            found: max_version,
+            supported: CURRENT_INSIGHTS_SCHEMA_VERSION,
+        });
+    }
+
+    if max_version < 1 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS insights_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS insights_sessions (
+                session_id TEXT PRIMARY KEY,
+                repo_id TEXT NOT NULL,
+                revision TEXT,
+                runtime_id TEXT NOT NULL,
+                arm TEXT NOT NULL,
+                pair_id TEXT,
+                status TEXT NOT NULL,
+                incomplete_reason TEXT,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                e2e_duration_ms REAL,
+                dropped_events_count INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS insights_spans (
+                span_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                parent_span_id TEXT,
+                span_kind TEXT NOT NULL,
+                logical_request_id TEXT,
+                attempt_number INTEGER,
+                tool_name TEXT,
+                origin TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error_code TEXT,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                duration_ms REAL,
+                is_engram_overhead INTEGER NOT NULL DEFAULT 0,
+                payload_bytes INTEGER,
+                evidence_level TEXT NOT NULL,
+                source_kind TEXT NOT NULL,
+                idempotency_key TEXT UNIQUE,
+                metadata_json TEXT,
+                FOREIGN KEY(session_id) REFERENCES insights_sessions(session_id) ON DELETE CASCADE,
+                FOREIGN KEY(parent_span_id) REFERENCES insights_spans(span_id) ON DELETE SET NULL
+            );
+            CREATE TABLE IF NOT EXISTS insights_token_measurements (
+                measurement_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                span_id TEXT,
+                evidence_level TEXT NOT NULL,
+                provider TEXT,
+                model_id TEXT,
+                response_id TEXT,
+                tokenizer_id TEXT,
+                tokenizer_version TEXT,
+                tokenizer_is_exact INTEGER,
+                uncached_input_tokens INTEGER,
+                cache_read_input_tokens INTEGER,
+                cache_write_input_tokens INTEGER,
+                output_tokens INTEGER,
+                provider_reported_total_input_tokens INTEGER,
+                derived_total_input_tokens INTEGER,
+                provider_reported_total_tokens INTEGER,
+                context_retrieved_tokens INTEGER,
+                context_excluded_tokens INTEGER,
+                instruction_overhead_tokens INTEGER,
+                wire_overhead_tokens INTEGER,
+                usage_sha256 TEXT NOT NULL,
+                measured_at TEXT NOT NULL,
+                idempotency_key TEXT UNIQUE,
+                FOREIGN KEY(session_id) REFERENCES insights_sessions(session_id) ON DELETE CASCADE,
+                FOREIGN KEY(span_id) REFERENCES insights_spans(span_id) ON DELETE SET NULL
+            );
+            CREATE TABLE IF NOT EXISTS insights_cost_records (
+                cost_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL,
+                measurement_id TEXT,
+                currency TEXT NOT NULL,
+                input_cost_micros INTEGER,
+                cache_read_cost_micros INTEGER,
+                cache_write_cost_micros INTEGER,
+                output_cost_micros INTEGER,
+                estimated_total_cost_micros INTEGER,
+                estimated_unavailable_reason TEXT,
+                cost_evidence TEXT NOT NULL,
+                is_estimate INTEGER NOT NULL,
+                invoice_verified INTEGER NOT NULL,
+                input_usage_evidence_level TEXT NOT NULL,
+                provider_reported_cost_micros INTEGER,
+                provider_billed_cost_micros INTEGER,
+                pricing_snapshot_json TEXT NOT NULL,
+                usage_sha256 TEXT NOT NULL,
+                pricing_sha256 TEXT NOT NULL,
+                invoice_evidence_json TEXT,
+                measured_at TEXT NOT NULL,
+                idempotency_key TEXT UNIQUE,
+                FOREIGN KEY(session_id) REFERENCES insights_sessions(session_id) ON DELETE CASCADE,
+                FOREIGN KEY(measurement_id) REFERENCES insights_token_measurements(measurement_id) ON DELETE SET NULL
+            );
+            CREATE TABLE IF NOT EXISTS insights_comparison_pairs (
+                pair_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                repo_revision TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                config_digest TEXT NOT NULL,
+                control_session_id TEXT NOT NULL,
+                treatment_session_id TEXT NOT NULL,
+                compatibility_status TEXT NOT NULL,
+                incompatibility_reasons_json TEXT,
+                acceptance_parity INTEGER,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY(control_session_id) REFERENCES insights_sessions(session_id) ON DELETE CASCADE,
+                FOREIGN KEY(treatment_session_id) REFERENCES insights_sessions(session_id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS insights_recorder_diagnostics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                recorded_at TEXT NOT NULL,
+                session_id TEXT,
+                error_kind TEXT NOT NULL,
+                detail TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_insights_spans_session ON insights_spans(session_id);
+            CREATE INDEX IF NOT EXISTS idx_insights_spans_parent ON insights_spans(parent_span_id);
+            CREATE INDEX IF NOT EXISTS idx_insights_spans_kind ON insights_spans(span_kind);
+            CREATE INDEX IF NOT EXISTS idx_insights_tokens_session ON insights_token_measurements(session_id);
+            CREATE INDEX IF NOT EXISTS idx_insights_tokens_sha ON insights_token_measurements(usage_sha256);
+            CREATE INDEX IF NOT EXISTS idx_insights_costs_session ON insights_cost_records(session_id);
+            CREATE INDEX IF NOT EXISTS idx_insights_sessions_started ON insights_sessions(started_at);",
+        )?;
+        let now = Utc::now().to_rfc3339();
+        tx.execute(
+            "INSERT INTO insights_metadata (key, value) VALUES ('schema_version', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [],
+        )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO insights_metadata (key, value) VALUES ('created_at', ?1)",
+            params![now],
+        )?;
+        tx.execute(
+            "INSERT INTO insights_schema_migrations (version, applied_at, description)
+             VALUES (1, ?1, 'Phase 2 initial isolated Insights schema')",
+            params![now],
+        )?;
+        tx.commit()?;
+    }
+
+    Ok(())
+}

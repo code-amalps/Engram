@@ -2551,131 +2551,206 @@ fn mcp_get_prompt(name: &str, args: &Value) -> std::result::Result<Value, Value>
 
 pub fn mcp(root: &Path) -> Result<()> {
     let root = root_path(root)?;
+    let insights = crate::insights::InsightsRecorder::open_if_enabled(&root, "engram-mcp-stdio");
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
-    for line in stdin.lock().lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-
-        let req: Value = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(e) => {
-                write_message(
-                    &mut stdout,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": null,
-                        "error": { "code": -32700, "message": e.to_string() }
-                    }),
-                )?;
+    let loop_result: Result<()> = (|| {
+        for line in stdin.lock().lines() {
+            let line = line?;
+            if line.trim().is_empty() {
                 continue;
             }
-        };
 
-        let id = req.get("id").cloned().unwrap_or(Value::Null);
-        let has_id = !id.is_null();
-
-        if !req.is_object() {
-            if has_id {
-                write_message(
-                    &mut stdout,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32600, "message": "Invalid Request: expected JSON object" }
-                    }),
-                )?;
-            }
-            continue;
-        }
-
-        let method = match req.get("method").and_then(|m| m.as_str()) {
-            Some(m) => m,
-            None => {
-                if has_id {
+            let req: Value = match serde_json::from_str(&line) {
+                Ok(v) => v,
+                Err(e) => {
                     write_message(
                         &mut stdout,
                         &json!({
                             "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32600, "message": "Invalid Request: missing or invalid 'method'" }
+                            "id": null,
+                            "error": { "code": -32700, "message": e.to_string() }
                         }),
                     )?;
+                    continue;
                 }
-                continue;
-            }
-        };
-
-        if method == "notifications/initialized" {
-            continue;
-        }
-
-        let resp_result: std::result::Result<Value, Value> = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
-                "capabilities": {
-                    "tools": {},
-                    "resources": {},
-                    "prompts": {}
-                },
-                "serverInfo": { "name": "engram", "version": VERSION }
-            })),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(json!({
-                "tools": tools_definitions()
-            })),
-            "tools/call" => {
-                let name = req["params"]["name"].as_str().unwrap_or("");
-                let args = &req["params"]["arguments"];
-                let byte_limit = resolve_byte_limit(args);
-                let tool_res = match mcp_call_raw(&root, name, args) {
-                    Ok(payload) => enforce_mcp_envelope_boundary(name, payload, byte_limit, &id),
-                    Err(e) => tool_error(e.to_string()),
-                };
-                Ok(tool_res)
-            }
-            "resources/list" => Ok(json!({
-                "resources": resources_definitions()
-            })),
-            "resources/read" => {
-                let uri = req["params"]["uri"].as_str().unwrap_or("");
-                mcp_read_resource(&root, uri)
-            }
-            "prompts/list" => Ok(json!({
-                "prompts": prompts_definitions()
-            })),
-            "prompts/get" => {
-                let name = req["params"]["name"].as_str().unwrap_or("");
-                let args = &req["params"]["arguments"];
-                mcp_get_prompt(name, args)
-            }
-            _ => {
-                if has_id {
-                    write_message(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "error": { "code": -32601, "message": format!("Method not found: {}", method) }
-                        }),
-                    )?;
-                }
-                continue;
-            }
-        };
-
-        if has_id {
-            let response = match resp_result {
-                Ok(v) => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
-                Err(err_obj) => json!({ "jsonrpc": "2.0", "id": id, "error": err_obj }),
             };
-            write_message(&mut stdout, &response)?;
+
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            let has_id = !id.is_null();
+
+            if !req.is_object() {
+                if has_id {
+                    write_message(
+                        &mut stdout,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "error": { "code": -32600, "message": "Invalid Request: expected JSON object" }
+                        }),
+                    )?;
+                }
+                continue;
+            }
+
+            let method = match req.get("method").and_then(|m| m.as_str()) {
+                Some(m) => m,
+                None => {
+                    if has_id {
+                        write_message(
+                            &mut stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32600, "message": "Invalid Request: missing or invalid 'method'" }
+                            }),
+                        )?;
+                    }
+                    continue;
+                }
+            };
+
+            if method == "notifications/initialized" {
+                continue;
+            }
+
+            let resp_result: std::result::Result<Value, Value> = match method {
+                "initialize" => Ok(json!({
+                    "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {}
+                    },
+                    "serverInfo": { "name": "engram", "version": VERSION }
+                })),
+                "ping" => Ok(json!({})),
+                "tools/list" => Ok(json!({
+                    "tools": tools_definitions()
+                })),
+                "tools/call" => {
+                    let name = req["params"]["name"].as_str().unwrap_or("");
+                    let args = &req["params"]["arguments"];
+                    let byte_limit = resolve_byte_limit(args);
+                    let call_start = std::time::Instant::now();
+                    let safe_tool_name = if name.starts_with("engram_")
+                        && name.len() <= 64
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    {
+                        name
+                    } else {
+                        "<unknown>"
+                    };
+                    let span_id = insights.as_ref().and_then(|rec| {
+                        rec.begin_span(None, "mcp_call", "engram_mcp", Some(safe_tool_name), true)
+                    });
+                    let (tool_res, span_status, err_code) =
+                        match (insights.as_ref(), span_id.as_deref()) {
+                            (Some(rec), Some(sid)) => rec.with_active(|| {
+                                rec.with_parent_span(sid, || {
+                                    match mcp_call_raw(&root, name, args) {
+                                        Ok(payload) => (
+                                            enforce_mcp_envelope_boundary(
+                                                name, payload, byte_limit, &id,
+                                            ),
+                                            "ok",
+                                            None,
+                                        ),
+                                        Err(e) => {
+                                            let msg = e.to_string();
+                                            (tool_error(msg), "error", Some("tool_call_error"))
+                                        }
+                                    }
+                                })
+                            }),
+                            _ => match mcp_call_raw(&root, name, args) {
+                                Ok(payload) => (
+                                    enforce_mcp_envelope_boundary(name, payload, byte_limit, &id),
+                                    "ok",
+                                    None,
+                                ),
+                                Err(e) => {
+                                    (tool_error(e.to_string()), "error", Some("tool_call_error"))
+                                }
+                            },
+                        };
+                    if let (Some(rec), Some(sid)) = (insights.as_ref(), span_id.as_deref()) {
+                        let payload_bytes =
+                            serde_json::to_vec(&tool_res).ok().map(|b| b.len() as u64);
+                        let final_status =
+                            if tool_res.get("isError").and_then(|v| v.as_bool()) == Some(true) {
+                                "error"
+                            } else {
+                                span_status
+                            };
+                        let final_err = if final_status == "error" {
+                            err_code.or(Some("mcp_is_error"))
+                        } else {
+                            None
+                        };
+                        rec.finish_span(
+                            sid,
+                            final_status,
+                            final_err,
+                            call_start.elapsed().as_secs_f64() * 1000.0,
+                            payload_bytes,
+                            None,
+                        );
+                    }
+                    Ok(tool_res)
+                }
+                "resources/list" => Ok(json!({
+                    "resources": resources_definitions()
+                })),
+                "resources/read" => {
+                    let uri = req["params"]["uri"].as_str().unwrap_or("");
+                    mcp_read_resource(&root, uri)
+                }
+                "prompts/list" => Ok(json!({
+                    "prompts": prompts_definitions()
+                })),
+                "prompts/get" => {
+                    let name = req["params"]["name"].as_str().unwrap_or("");
+                    let args = &req["params"]["arguments"];
+                    mcp_get_prompt(name, args)
+                }
+                _ => {
+                    if has_id {
+                        write_message(
+                            &mut stdout,
+                            &json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": { "code": -32601, "message": format!("Method not found: {}", method) }
+                            }),
+                        )?;
+                    }
+                    continue;
+                }
+            };
+
+            if has_id {
+                let response = match resp_result {
+                    Ok(v) => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
+                    Err(err_obj) => json!({ "jsonrpc": "2.0", "id": id, "error": err_obj }),
+                };
+                write_message(&mut stdout, &response)?;
+            }
+        }
+        Ok(())
+    })();
+
+    if let Some(rec) = insights {
+        if loop_result.is_ok() {
+            rec.finalize("completed", None);
+        } else {
+            rec.finalize("incomplete", Some("MCP_LOOP_IO_ERROR"));
         }
     }
-    Ok(())
+    loop_result
 }
 
 pub fn write_message(out: &mut impl Write, v: &Value) -> Result<()> {

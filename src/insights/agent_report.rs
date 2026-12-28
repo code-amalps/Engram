@@ -169,7 +169,17 @@ pub struct AgentStatsReport {
     pub estimated_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
     pub provider_reported_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
     pub externally_asserted_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
-    // Session-summary costs (`SESSION_END`) kept strictly separate from per-response costs.
+    // Session-summary costs (`SESSION_END`) kept strictly separate from per-response costs
+    // AND isolated by trust tier (matching the 3 per-response maps above).
+    #[serde(default)]
+    pub session_summary_estimated_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
+    #[serde(default)]
+    pub session_summary_provider_reported_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
+    #[serde(default)]
+    pub session_summary_externally_asserted_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
+    // Backwards-compatible currency-keyed legacy summary view. When multiple trust tiers
+    // coexist for one currency, sets `is_estimate = true` and
+    // `trust_boundary = "MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED"`.
     pub session_summary_costs_by_currency: BTreeMap<String, AgentCurrencyCost>,
     // Count of MODEL_RESPONSE / SESSION_END events carrying tokens not aggregated into provider/local totals.
     pub unaggregated_runtime_token_events: u64,
@@ -936,6 +946,9 @@ fn empty_agent_stats(
         estimated_costs_by_currency: BTreeMap::new(),
         provider_reported_costs_by_currency: BTreeMap::new(),
         externally_asserted_costs_by_currency: BTreeMap::new(),
+        session_summary_estimated_costs_by_currency: BTreeMap::new(),
+        session_summary_provider_reported_costs_by_currency: BTreeMap::new(),
+        session_summary_externally_asserted_costs_by_currency: BTreeMap::new(),
         session_summary_costs_by_currency: BTreeMap::new(),
         unaggregated_runtime_token_events: 0,
         reconciliation: ReconciliationSummary::default(),
@@ -1119,6 +1132,9 @@ pub fn build_agent_stats_report(
     let mut est_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
     let mut prov_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
     let mut ext_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
+    let mut summary_est_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
+    let mut summary_prov_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
+    let mut summary_ext_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
     let mut summary_costs: BTreeMap<String, AgentCurrencyCost> = BTreeMap::new();
     let mut unaggregated_runtime_token_events = 0u64;
 
@@ -1253,6 +1269,7 @@ pub fn build_agent_stats_report(
         }
         if entry.trust_boundary != tb {
             entry.trust_boundary = mixed_tb.to_string();
+            entry.is_estimate = true;
         }
         entry.total_micros = entry.total_micros.checked_add(micros).ok_or_else(|| {
             InsightsStoreError::CorruptedDatabase("Integer overflow summing cost_micros".into())
@@ -1508,18 +1525,34 @@ pub fn build_agent_stats_report(
                     if anchor_has_tokens {
                         unaggregated_runtime_token_events += 1;
                     }
-                    // Keep SESSION_END summary costs strictly separate from per-response costs!
+                    // Keep SESSION_END summary costs strictly separate from per-response costs
+                    // AND isolated into per-trust-tier maps; legacy `summary_costs` retains
+                    // conservative mixed-tier disclosure for backwards compatibility.
                     if let (Some(micros), Some(cur)) = (anchor.cost_micros, &anchor.currency) {
-                        let (is_est, tb) = match anchor.evidence_level {
+                        let (is_est, tb, tier_bucket, tier_mixed_tb) = match anchor.evidence_level {
                             AgentEventEvidence::ExternallyAssertedStructurallyValidatedOffline => {
                                 has_externally_asserted_cost = true;
-                                (false, OFFLINE_INVOICE_TRUST_BOUNDARY)
+                                (
+                                    false,
+                                    OFFLINE_INVOICE_TRUST_BOUNDARY,
+                                    &mut summary_ext_costs,
+                                    "MIXED_EXTERNAL_COSTS_NOT_INVOICE_VERIFIED",
+                                )
                             }
-                            AgentEventEvidence::ProviderVerified => {
-                                (false, "PROVIDER_REPORTED_NOT_INVOICE_VERIFIED")
-                            }
-                            _ => (true, "HOST_OR_PRICING_ESTIMATE"),
+                            AgentEventEvidence::ProviderVerified => (
+                                false,
+                                "PROVIDER_REPORTED_NOT_INVOICE_VERIFIED",
+                                &mut summary_prov_costs,
+                                "MIXED_PROVIDER_COSTS_NOT_INVOICE_VERIFIED",
+                            ),
+                            _ => (
+                                true,
+                                "HOST_OR_PRICING_ESTIMATE",
+                                &mut summary_est_costs,
+                                "MIXED_ESTIMATED_COSTS_NOT_INVOICE_VERIFIED",
+                            ),
                         };
+                        add_cost(tier_bucket, cur, micros, is_est, tb, tier_mixed_tb)?;
                         add_cost(
                             &mut summary_costs,
                             cur,
@@ -1909,6 +1942,9 @@ pub fn build_agent_stats_report(
         estimated_costs_by_currency: est_costs,
         provider_reported_costs_by_currency: prov_costs,
         externally_asserted_costs_by_currency: ext_costs,
+        session_summary_estimated_costs_by_currency: summary_est_costs,
+        session_summary_provider_reported_costs_by_currency: summary_prov_costs,
+        session_summary_externally_asserted_costs_by_currency: summary_ext_costs,
         session_summary_costs_by_currency: summary_costs,
         unaggregated_runtime_token_events,
         reconciliation: recon,
@@ -2086,7 +2122,7 @@ pub fn build_efficiency_report(
                 locally_tokenized_delta: lt_delta,
                 model_request_delta: req_delta,
                 tool_call_delta: tool_delta,
-                disclaimer: "Observational workflow deltas are not causal proof and never imply provider-billed invoice savings. Negative values indicate overhead.".into(),
+                disclaimer: "Observational workflow deltas are not causal proof and never imply provider-billed invoice savings. Token savings fields (net_*_tokens_saved, input_token_savings_percent) are baseline - treatment (positive = savings, negative = overhead). Count deltas (model_request_delta, tool_call_delta) are treatment - baseline (negative = reduction, positive = overhead).".into(),
             })
         }
         _ => None,
@@ -2380,6 +2416,49 @@ pub fn format_agent_stats_report(r: &AgentStatsReport) -> String {
         r.telemetry_coverage.is_complete_telemetry,
         r.telemetry_coverage.note
     ));
+    let fmt_cost_map = |out: &mut String, label: &str, m: &BTreeMap<String, AgentCurrencyCost>| {
+        for c in m.values() {
+            out.push_str(&format!(
+                "  {label:<22} {}={} (n={}, is_estimate={}, boundary={})\n",
+                c.currency, c.total_micros, c.record_count, c.is_estimate, c.trust_boundary
+            ));
+        }
+    };
+    fmt_cost_map(&mut out, "Resp est cost:", &r.estimated_costs_by_currency);
+    fmt_cost_map(
+        &mut out,
+        "Resp prov cost:",
+        &r.provider_reported_costs_by_currency,
+    );
+    fmt_cost_map(
+        &mut out,
+        "Resp ext asserted:",
+        &r.externally_asserted_costs_by_currency,
+    );
+    fmt_cost_map(
+        &mut out,
+        "Summary est cost:",
+        &r.session_summary_estimated_costs_by_currency,
+    );
+    fmt_cost_map(
+        &mut out,
+        "Summary prov cost:",
+        &r.session_summary_provider_reported_costs_by_currency,
+    );
+    fmt_cost_map(
+        &mut out,
+        "Summary ext asserted:",
+        &r.session_summary_externally_asserted_costs_by_currency,
+    );
+    if !r.estimated_costs_by_currency.is_empty()
+        || !r.provider_reported_costs_by_currency.is_empty()
+        || !r.externally_asserted_costs_by_currency.is_empty()
+        || !r.session_summary_costs_by_currency.is_empty()
+    {
+        out.push_str(
+            "  Provider billed cost:  UNAVAILABLE (no authoritative invoice verification)\n",
+        );
+    }
     if let Some(ref note) = r.note {
         out.push_str(&format!("  Note:          {note}\n"));
     }

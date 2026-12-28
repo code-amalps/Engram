@@ -1685,136 +1685,64 @@ pub(crate) fn query_sessions_bounded(
         format!(" WHERE {}", clauses.join(" AND "))
     };
     let lim = limit.min(1000);
+    let since_dt = match since {
+        Some(s_ts) => Some(
+            DateTime::parse_from_rfc3339(s_ts)
+                .map_err(|e| {
+                    InsightsStoreError::Validation(format!(
+                        "Invalid RFC-3339 --since timestamp: {e}"
+                    ))
+                })?
+                .with_timezone(&Utc),
+        ),
+        None => None,
+    };
 
-    // When `since` is supplied, filter and sort by parsed UTC instants (nanosecond-exact)
-    // so mixed stored RFC-3339 forms (`+00:00`, `.000000Z`, `AutoSi`, `Nanos`) never leak
-    // or misorder across SQLite lexicographical comparisons.
-    if let Some(s_ts) = since {
-        let since_dt = DateTime::parse_from_rfc3339(s_ts)
-            .map_err(|e| {
-                InsightsStoreError::Validation(format!("Invalid RFC-3339 --since timestamp: {e}"))
-            })?
-            .with_timezone(&Utc);
-        let list_sql = format!(
-            "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
-                    status, incomplete_reason, started_at, ended_at,
-                    e2e_duration_ms, dropped_events_count
-             FROM insights_sessions{where_sql}"
-        );
-        let mut stmt = conn.prepare(&list_sql)?;
-        let param_vals: Vec<rusqlite::types::Value> = binds
-            .into_iter()
-            .map(rusqlite::types::Value::Text)
-            .collect();
-        let mut parsed: Vec<(DateTime<Utc>, StoredSessionSummary)> = stmt
-            .query_map(rusqlite::params_from_iter(param_vals), |r| {
-                Ok((
-                    StoredSessionSummary {
-                        session_id: r.get(0)?,
-                        repo_id: r.get(1)?,
-                        revision: r.get(2)?,
-                        runtime_id: r.get(3)?,
-                        arm: r.get(4)?,
-                        pair_id: r.get(5)?,
-                        status: r.get(6)?,
-                        incomplete_reason: r.get(7)?,
-                        started_at: r.get(8)?,
-                        ended_at: r.get(9)?,
-                        e2e_duration_ms: r.get(10)?,
-                        dropped_events_count: 0,
-                    },
-                    r.get::<_, i64>(11)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(|(mut s, dropped)| {
-                if dropped < 0 {
-                    return Err(InsightsStoreError::CorruptedDatabase(format!(
-                        "Negative dropped_events_count ({dropped}) on session '{}'",
-                        s.session_id
-                    )));
-                }
-                s.dropped_events_count = dropped as u64;
-                let dt = DateTime::parse_from_rfc3339(&s.started_at)
-                    .map_err(|e| {
-                        InsightsStoreError::CorruptedDatabase(format!(
-                            "Invalid RFC-3339 started_at on session '{}': {e}",
-                            s.session_id
-                        ))
-                    })?
-                    .with_timezone(&Utc);
-                Ok((dt, s))
-            })
-            .collect::<Result<Vec<_>, InsightsStoreError>>()?;
-        parsed.retain(|(dt, _)| *dt >= since_dt);
-        parsed.sort_by(|(da, sa), (db, sb)| {
-            da.cmp(db).then_with(|| sa.session_id.cmp(&sb.session_id))
-        });
-        let total = parsed.len() as u64;
-        let page = parsed
-            .into_iter()
-            .skip(offset)
-            .take(lim)
-            .map(|(_, s)| s)
-            .collect();
-        return Ok((total, page));
-    }
-
-    let count_sql = format!("SELECT COUNT(*) FROM insights_sessions{where_sql}");
-    let total: u64 = conn
-        .query_row(&count_sql, rusqlite::params_from_iter(binds.iter()), |r| {
-            r.get::<_, i64>(0)
-        })
-        .map(|c| c.max(0) as u64)?;
-
-    let lim_sql = lim as i64;
-    let off = i64::try_from(offset).unwrap_or(i64::MAX);
-    let list_sql = format!(
-        "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
-                status, incomplete_reason, started_at, ended_at,
-                e2e_duration_ms, dropped_events_count
-         FROM insights_sessions{where_sql}
-         ORDER BY started_at ASC, session_id ASC
-         LIMIT ?{} OFFSET ?{}",
-        binds.len() + 1,
-        binds.len() + 2
-    );
-    let mut stmt = conn.prepare(&list_sql)?;
-    let mut all_params: Vec<rusqlite::types::Value> = binds
+    // Always filter and sort by parsed UTC instants (nanosecond-exact) inside one
+    // deferred read snapshot whether `since` is supplied or omitted, so mixed stored
+    // RFC-3339 forms (`+00:00`, `Micros Z`, `Nanos Z`, non-UTC offsets) never misorder,
+    // skew pagination pages, or race with concurrent writers.
+    let tx = conn.unchecked_transaction()?;
+    let key_sql = format!("SELECT session_id, started_at FROM insights_sessions{where_sql}");
+    let mut key_stmt = tx.prepare(&key_sql)?;
+    let key_params: Vec<rusqlite::types::Value> = binds
         .into_iter()
         .map(rusqlite::types::Value::Text)
         .collect();
-    all_params.push(rusqlite::types::Value::Integer(lim_sql));
-    all_params.push(rusqlite::types::Value::Integer(off));
-    let rows = stmt
-        .query_map(rusqlite::params_from_iter(all_params), |r| {
-            Ok((
-                StoredSessionSummary {
-                    session_id: r.get(0)?,
-                    repo_id: r.get(1)?,
-                    revision: r.get(2)?,
-                    runtime_id: r.get(3)?,
-                    arm: r.get(4)?,
-                    pair_id: r.get(5)?,
-                    status: r.get(6)?,
-                    incomplete_reason: r.get(7)?,
-                    started_at: r.get(8)?,
-                    ended_at: r.get(9)?,
-                    e2e_duration_ms: r.get(10)?,
-                    dropped_events_count: 0,
-                },
-                r.get::<_, i64>(11)?,
-            ))
+    let mut parsed_keys: Vec<(DateTime<Utc>, String)> = key_stmt
+        .query_map(rusqlite::params_from_iter(key_params), |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })?
-        .collect::<Result<Vec<_>, _>>()?;
-    let sessions = rows
+        .collect::<Result<Vec<_>, _>>()?
         .into_iter()
-        .map(|(mut s, d)| {
-            s.dropped_events_count = u64_from_i64(d, "dropped_events_count")?;
-            Ok(s)
+        .map(|(sid, started_at)| {
+            let dt = DateTime::parse_from_rfc3339(&started_at)
+                .map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            Ok((dt, sid))
         })
         .collect::<Result<Vec<_>, InsightsStoreError>>()?;
+    drop(key_stmt);
+    if let Some(sdt) = since_dt {
+        parsed_keys.retain(|(dt, _)| *dt >= sdt);
+    }
+    parsed_keys.sort_by(|(da, sa), (db, sb)| da.cmp(db).then_with(|| sa.cmp(sb)));
+    let total = parsed_keys.len() as u64;
+    let page_keys: Vec<(DateTime<Utc>, String)> =
+        parsed_keys.into_iter().skip(offset).take(lim).collect();
+    if page_keys.is_empty() {
+        return Ok((total, Vec::new()));
+    }
+    let mut sessions = Vec::with_capacity(page_keys.len());
+    for (_, sid) in page_keys {
+        if let Some(row) = load_session_row_from_conn(&tx, &sid)? {
+            sessions.push(row);
+        }
+    }
     Ok((total, sessions))
 }
 
@@ -1873,17 +1801,32 @@ pub fn session_detail(
         Some(id) => load_session_row_from_conn(&conn, id)?
             .ok_or_else(|| InsightsStoreError::NotFound(format!("Session '{id}'")))?,
         None => {
-            let latest_id: Option<String> = conn
-                .query_row(
-                    "SELECT session_id FROM insights_sessions ORDER BY started_at DESC, session_id DESC LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let id = latest_id.ok_or_else(|| {
+            let tx = conn.unchecked_transaction()?;
+            let mut stmt = tx.prepare("SELECT session_id, started_at FROM insights_sessions")?;
+            let mut latest: Option<(DateTime<Utc>, String)> = None;
+            for item in
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
+                let (sid, started_at) = item?;
+                let dt = DateTime::parse_from_rfc3339(&started_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                if latest
+                    .as_ref()
+                    .is_none_or(|(best_dt, best_sid)| (dt, &sid) > (*best_dt, best_sid))
+                {
+                    latest = Some((dt, sid));
+                }
+            }
+            drop(stmt);
+            let (_, id) = latest.ok_or_else(|| {
                 InsightsStoreError::NotFound("No recorded sessions in .engram/insights.db".into())
             })?;
-            load_session_row_from_conn(&conn, &id)?
+            load_session_row_from_conn(&tx, &id)?
                 .ok_or_else(|| InsightsStoreError::NotFound(format!("Session '{id}'")))?
         }
     };

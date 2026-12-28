@@ -31,6 +31,13 @@ pub const CURRENT_INSIGHTS_SCHEMA_VERSION: u32 = 2;
 pub const INSIGHTS_DB_FILENAME: &str = "insights.db";
 pub const INSIGHTS_BUSY_TIMEOUT_MS: u64 = 5_000;
 
+/// Canonical fixed-width UTC RFC-3339 representation (`YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`)
+/// used for all newly written `insights_sessions.started_at` values so precision is never
+/// truncated and equivalent UTC instants share one representation.
+pub(crate) fn canonical_session_timestamp(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
+}
+
 /// Canonical SQL predicate defining an Engram MCP tool call (single source of truth
 /// shared across `store.rs`, `report.rs`, summary, session detail, compare, and export).
 pub const ENGRAM_MCP_CALL_SQL_PREDICATE: &str = "span_kind = 'mcp_call' AND origin = 'engram_mcp'";
@@ -576,7 +583,7 @@ impl InsightsStore {
                 runtime_id,
                 arm,
                 pair_id,
-                started_at.to_rfc3339(),
+                canonical_session_timestamp(started_at),
             ],
         )?;
         tx.commit()?;
@@ -1339,15 +1346,59 @@ impl InsightsStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let cutoff_str = cutoff.to_rfc3339();
-        let deleted = tx.execute(
-            "DELETE FROM insights_sessions WHERE started_at < ?1",
-            params![cutoff_str],
-        )?;
-        tx.execute(
-            "DELETE FROM insights_recorder_diagnostics WHERE recorded_at < ?1",
-            params![cutoff_str],
-        )?;
+        // Compare parsed UTC instants rather than SQL text so mixed pre-existing
+        // RFC-3339 representations (`+00:00`, `Micros Z`, `Nanos Z`) never mis-purge.
+        let mut expired_sessions: Vec<String> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT session_id, started_at FROM insights_sessions")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for item in rows {
+                let (sid, ts_s) = item?;
+                let dt = DateTime::parse_from_rfc3339(&ts_s)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                if dt < cutoff {
+                    expired_sessions.push(sid);
+                }
+            }
+        }
+        let deleted = expired_sessions.len();
+        for sid in &expired_sessions {
+            tx.execute(
+                "DELETE FROM insights_sessions WHERE session_id = ?1",
+                params![sid],
+            )?;
+        }
+        let mut expired_diags: Vec<i64> = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, recorded_at FROM insights_recorder_diagnostics")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for item in rows {
+                let (id, ts_s) = item?;
+                let dt = DateTime::parse_from_rfc3339(&ts_s)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 recorded_at on diagnostic id={id}: {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                if dt < cutoff {
+                    expired_diags.push(id);
+                }
+            }
+        }
+        for id in expired_diags {
+            tx.execute(
+                "DELETE FROM insights_recorder_diagnostics WHERE id = ?1",
+                params![id],
+            )?;
+        }
         tx.commit()?;
         Ok(PurgeReport {
             deleted_sessions: deleted,
@@ -1430,6 +1481,7 @@ impl InsightsStore {
         let norm_ts = event
             .timestamp
             .to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        let session_ts = canonical_session_timestamp(event.timestamp);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1443,7 +1495,7 @@ impl InsightsStore {
                 repo_id,
                 revision,
                 event.source_adapter,
-                norm_ts,
+                session_ts,
             ],
         )?;
         let changed = tx.execute(
@@ -1564,11 +1616,31 @@ impl InsightsStore {
                 )));
             }
         } else if event.event_type == crate::insights::agent::AgentEventType::SessionStart {
-            tx.execute(
-                "UPDATE insights_sessions SET started_at = ?2
-                 WHERE session_id = ?1 AND status = 'active' AND started_at > ?2",
-                params![event.session_id, norm_ts],
-            )?;
+            let cur_started: Option<String> = tx
+                .query_row(
+                    "SELECT started_at FROM insights_sessions
+                     WHERE session_id = ?1 AND status = 'active'",
+                    params![event.session_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(existing_s) = cur_started {
+                let existing_dt = DateTime::parse_from_rfc3339(&existing_s)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{}': {e}",
+                            event.session_id
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                if event.timestamp < existing_dt {
+                    tx.execute(
+                        "UPDATE insights_sessions SET started_at = ?2
+                         WHERE session_id = ?1 AND status = 'active'",
+                        params![event.session_id, session_ts],
+                    )?;
+                }
+            }
         } else if event.event_type == crate::insights::agent::AgentEventType::SessionEnd {
             let final_status = match ses_status_str {
                 Some("active") | None => "completed",

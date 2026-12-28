@@ -836,6 +836,41 @@ pub fn enforce_mcp_envelope_boundary(
     })
 }
 
+/// Exact registry of Engram MCP tool names accepted by `tools/call`.
+/// Names sharing a prefix (e.g. `engram_secret_leak`) are rejected as `"<unknown>"`.
+pub const REGISTERED_MCP_TOOLS: &[&str] = &[
+    "engram_engage",
+    "engram_trace_feature",
+    "engram_prepare_task",
+    "engram_prepare",
+    "engram_get_context",
+    "engram_inspect_symbol",
+    "engram_why",
+    "engram_get_impact",
+    "engram_get_cochanges",
+    "engram_get_memory",
+    "engram_record_decision",
+    "engram_check_constitution",
+    "engram_get_ecosystem",
+    "engram_doctor",
+    "engram_preflight",
+    "engram_postflight",
+    "engram_recover",
+    "engram_drift",
+    "engram_ratify_decision",
+    "engram_graph_explain",
+];
+
+/// Return the canonical registered tool name if `name` is in [`REGISTERED_MCP_TOOLS`],
+/// otherwise `"<unknown>"`. Prevents untrusted client tool names from entering telemetry.
+pub fn sanitize_mcp_tool_name(name: &str) -> &'static str {
+    REGISTERED_MCP_TOOLS
+        .iter()
+        .copied()
+        .find(|t| *t == name)
+        .unwrap_or("<unknown>")
+}
+
 pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
     let root = root_path(root)?;
     match name {
@@ -2634,16 +2669,7 @@ pub fn mcp(root: &Path) -> Result<()> {
                     let args = &req["params"]["arguments"];
                     let byte_limit = resolve_byte_limit(args);
                     let call_start = std::time::Instant::now();
-                    let safe_tool_name = if name.starts_with("engram_")
-                        && name.len() <= 64
-                        && name
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-                    {
-                        name
-                    } else {
-                        "<unknown>"
-                    };
+                    let safe_tool_name = sanitize_mcp_tool_name(name);
                     let span_id = insights.as_ref().and_then(|rec| {
                         rec.begin_span(None, "mcp_call", "engram_mcp", Some(safe_tool_name), true)
                     });

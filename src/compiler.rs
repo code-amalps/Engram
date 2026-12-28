@@ -2480,10 +2480,17 @@ pub fn context_scoped_optimized(
                 instruction_overhead_tokens: None,
                 wire_overhead_tokens: None,
             };
-            rec.record_token_measurement(Some(&span_id), &local_usage, &diag, None);
-        }
-        if is_ephemeral {
-            rec.finalize("completed", None);
+            let token_outcome =
+                rec.record_token_measurement(Some(&span_id), &local_usage, &diag, None);
+            if is_ephemeral {
+                if token_outcome.is_none() {
+                    rec.finalize("partial", Some("TOKEN_WRITE_FAILED"));
+                } else {
+                    rec.finalize("completed", None);
+                }
+            }
+        } else if is_ephemeral {
+            rec.finalize("partial", Some("TOKEN_USAGE_INVALID"));
         }
     }
 

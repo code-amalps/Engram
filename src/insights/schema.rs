@@ -46,6 +46,7 @@ impl ProviderKind {
 pub enum SessionStatus {
     Active,
     Completed,
+    Partial,
     Incomplete,
     InfrastructureFailure,
     Cancelled,

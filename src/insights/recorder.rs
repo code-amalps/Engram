@@ -13,7 +13,9 @@ use crate::insights::config::InsightsConfig;
 use crate::insights::evidence::EvidenceLevel;
 use crate::insights::privacy::redact_diagnostic;
 use crate::insights::schema::CanonicalTokenUsage;
-use crate::insights::store::{ContextTokenDiagnostics, InsightsStore, PersistOutcome, SpanRecord};
+use crate::insights::store::{
+    ContextTokenDiagnostics, InsightsStore, PersistOutcome, SpanFinalizeOutcome, SpanRecord,
+};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::cell::RefCell;
@@ -25,6 +27,35 @@ use uuid::Uuid;
 
 thread_local! {
     static ACTIVE_CONTEXT: RefCell<Option<(InsightsRecorder, Vec<String>)>> = const { RefCell::new(None) };
+}
+
+struct ActiveContextGuard {
+    prev: Option<(InsightsRecorder, Vec<String>)>,
+}
+
+impl Drop for ActiveContextGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        let _ = ACTIVE_CONTEXT.try_with(|slot| {
+            *slot.borrow_mut() = prev;
+        });
+    }
+}
+
+struct ParentSpanGuard {
+    pushed: bool,
+}
+
+impl Drop for ParentSpanGuard {
+    fn drop(&mut self) {
+        if self.pushed {
+            let _ = ACTIVE_CONTEXT.try_with(|slot| {
+                if let Some((_, stack)) = slot.borrow_mut().as_mut() {
+                    stack.pop();
+                }
+            });
+        }
+    }
 }
 
 /// Shared non-fatal recorder bound to one session inside `.engram/insights.db`.
@@ -155,7 +186,7 @@ impl InsightsRecorder {
         outcome.map(|_| span_id)
     }
 
-    /// Finalize a previously begun span non-fatally.
+    /// Finalize a previously begun active span non-fatally.
     pub fn finish_span(
         &self,
         span_id: &str,
@@ -164,15 +195,15 @@ impl InsightsRecorder {
         duration_ms: f64,
         payload_bytes: Option<u64>,
         metadata: Option<&Value>,
-    ) {
+    ) -> Option<SpanFinalizeOutcome> {
         let mut guard = match self.store.lock() {
             Ok(g) => g,
             Err(_) => {
                 self.record_failure("LOCK_POISONED", "Insights store mutex poisoned");
-                return;
+                return None;
             }
         };
-        if let Err(e) = guard.finish_span(
+        match guard.finish_span(
             span_id,
             status,
             error_code,
@@ -181,7 +212,11 @@ impl InsightsRecorder {
             payload_bytes,
             metadata,
         ) {
-            self.record_failure("SPAN_FINISH_FAILED", &e.to_string());
+            Ok(outcome) => Some(outcome),
+            Err(e) => {
+                self.record_failure("SPAN_FINISH_FAILED", &e.to_string());
+                None
+            }
         }
     }
 
@@ -236,15 +271,23 @@ impl InsightsRecorder {
         }
     }
 
-    /// Finalize this session cleanly on normal exit (or mark incomplete on failure).
+    /// Finalize this session cleanly on normal exit (or mark `partial`/`incomplete` when
+    /// events were dropped or callers pass an explicit failure reason).
     pub fn finalize(&self, status: &str, incomplete_reason: Option<&str>) {
         let duration_ms = self.started_mono.elapsed().as_secs_f64() * 1000.0;
-        let dropped = self.dropped_events();
         if let Ok(mut guard) = self.store.lock() {
+            // Read dropped count AFTER acquiring the store lock so concurrent write failures
+            // on cloned recorders cannot race past finalization as `completed`.
+            let dropped = self.dropped_events();
+            let (effective_status, effective_reason) = if status == "completed" && dropped > 0 {
+                ("partial", incomplete_reason.or(Some("DROPPED_EVENTS")))
+            } else {
+                (status, incomplete_reason)
+            };
             if let Err(e) = guard.finalize_session(
                 &self.session_id,
-                status,
-                incomplete_reason,
+                effective_status,
+                effective_reason,
                 Utc::now(),
                 Some(duration_ms),
                 dropped,
@@ -257,30 +300,26 @@ impl InsightsRecorder {
     }
 
     /// Execute `f` with this recorder installed as the active thread-local session.
+    /// Restores the prior context even if `f` panics/unwinds.
     pub fn with_active<R>(&self, f: impl FnOnce() -> R) -> R {
         let prev =
             ACTIVE_CONTEXT.with(|slot| slot.borrow_mut().replace((self.clone(), Vec::new())));
-        let out = f();
-        ACTIVE_CONTEXT.with(|slot| {
-            *slot.borrow_mut() = prev;
-        });
-        out
+        let _guard = ActiveContextGuard { prev };
+        f()
     }
 
-    /// Push a parent span ID while executing `f`, automatically popping afterward.
+    /// Push a parent span ID while executing `f`, restoring the stack even on unwind.
     pub fn with_parent_span<R>(&self, span_id: &str, f: impl FnOnce() -> R) -> R {
-        ACTIVE_CONTEXT.with(|slot| {
+        let pushed = ACTIVE_CONTEXT.with(|slot| {
             if let Some((_, stack)) = slot.borrow_mut().as_mut() {
                 stack.push(span_id.to_string());
+                true
+            } else {
+                false
             }
         });
-        let out = f();
-        ACTIVE_CONTEXT.with(|slot| {
-            if let Some((_, stack)) = slot.borrow_mut().as_mut() {
-                stack.pop();
-            }
-        });
-        out
+        let _guard = ParentSpanGuard { pushed };
+        f()
     }
 }
 

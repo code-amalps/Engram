@@ -51,6 +51,6 @@ pub use schema::{
 };
 pub use store::{
     CURRENT_INSIGHTS_SCHEMA_VERSION, ContextTokenDiagnostics, INSIGHTS_DB_FILENAME, InsightsStore,
-    InsightsStoreError, PersistOutcome, PurgeFilesReport, PurgeReport, SpanRecord,
-    StoredSessionSummary, insights_db_path, purge_insights_files,
+    InsightsStoreError, PersistOutcome, PurgeFilesReport, PurgeReport, SpanFinalizeOutcome,
+    SpanRecord, StoredSessionSummary, insights_db_path, purge_insights_files,
 };

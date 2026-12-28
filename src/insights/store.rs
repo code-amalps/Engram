@@ -85,6 +85,83 @@ pub enum PersistOutcome {
     DuplicateIgnored,
 }
 
+/// Outcome of finalizing an active span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanFinalizeOutcome {
+    Finalized,
+    AlreadyFinalized,
+}
+
+fn is_busy_error(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy) | Some(rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+enum OpenStepError {
+    Busy(rusqlite::Error),
+    Fatal(InsightsStoreError),
+}
+
+impl From<rusqlite::Error> for OpenStepError {
+    fn from(e: rusqlite::Error) -> Self {
+        if is_busy_error(&e) {
+            Self::Busy(e)
+        } else {
+            Self::Fatal(InsightsStoreError::from(e))
+        }
+    }
+}
+
+impl From<InsightsStoreError> for OpenStepError {
+    fn from(e: InsightsStoreError) -> Self {
+        Self::Fatal(e)
+    }
+}
+
+fn retry_busy_step<T>(
+    mut op: impl FnMut() -> Result<T, OpenStepError>,
+) -> Result<T, InsightsStoreError> {
+    const MAX_ATTEMPTS: usize = 12;
+    let mut last_err = None;
+    for attempt in 0..MAX_ATTEMPTS {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(OpenStepError::Busy(e)) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(5 * (attempt as u64 + 1)));
+            }
+            Err(OpenStepError::Fatal(e)) => return Err(e),
+        }
+    }
+    Err(last_err
+        .map(InsightsStoreError::from)
+        .unwrap_or_else(|| InsightsStoreError::Sqlite("database busy".into())))
+}
+
+fn to_sql_u64(v: u64, field: &str) -> Result<i64, InsightsStoreError> {
+    i64::try_from(v).map_err(|_| {
+        InsightsStoreError::Validation(format!("{field} ({v}) exceeds SQLite signed i64 range"))
+    })
+}
+
+fn from_sql_u64(v: i64, field: &str) -> Result<u64, InsightsStoreError> {
+    u64::try_from(v).map_err(|_| {
+        InsightsStoreError::CorruptedDatabase(format!("Negative value ({v}) stored in {field}"))
+    })
+}
+
+fn parse_rfc3339_strict(s: &str, field: &str) -> Result<DateTime<Utc>, InsightsStoreError> {
+    DateTime::parse_from_rfc3339(s)
+        .map(|dt| dt.with_timezone(&Utc))
+        .map_err(|e| {
+            InsightsStoreError::CorruptedDatabase(format!(
+                "Invalid RFC-3339 timestamp in {field}: {e}"
+            ))
+        })
+}
+
 /// Span write payload capturing observable Engram events and optional parent linkage.
 #[derive(Debug, Clone)]
 pub struct SpanRecord {
@@ -196,44 +273,57 @@ impl InsightsStore {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_millis(INSIGHTS_BUSY_TIMEOUT_MS))?;
 
-        // Detect corrupted or non-SQLite files before attempting DDL.
-        let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-        if check != "ok" {
-            return Err(InsightsStoreError::CorruptedDatabase(redact_diagnostic(
-                &check,
-            )));
-        }
-
-        // Check existing schema version BEFORE changing journal mode so we never mutate
-        // an incompatible future-version database.
-        let has_migrations_table: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_schema_migrations'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|c| c > 0)?;
-        if has_migrations_table {
-            let max_version: u32 = conn.query_row(
-                "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
-                [],
-                |r| r.get(0),
-            )?;
-            if max_version > CURRENT_INSIGHTS_SCHEMA_VERSION {
-                return Err(InsightsStoreError::IncompatibleSchema {
-                    found: max_version,
-                    supported: CURRENT_INSIGHTS_SCHEMA_VERSION,
-                });
+        // Step 1: Detect corrupted or non-SQLite files before attempting DDL.
+        retry_busy_step(|| {
+            let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            if check != "ok" {
+                return Err(OpenStepError::Fatal(InsightsStoreError::CorruptedDatabase(
+                    redact_diagnostic(&check),
+                )));
             }
-        }
+            Ok(())
+        })?;
 
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = FULL;
-             PRAGMA foreign_keys = ON;",
-        )?;
+        // Step 2: Check existing schema version BEFORE changing journal mode so we never
+        // mutate an incompatible future-version database.
+        retry_busy_step(|| {
+            let has_migrations_table: bool = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_schema_migrations'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|c| c > 0)?;
+            if has_migrations_table {
+                let max_version: u32 = conn.query_row(
+                    "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
+                    [],
+                    |r| r.get(0),
+                )?;
+                if max_version > CURRENT_INSIGHTS_SCHEMA_VERSION {
+                    return Err(OpenStepError::Fatal(
+                        InsightsStoreError::IncompatibleSchema {
+                            found: max_version,
+                            supported: CURRENT_INSIGHTS_SCHEMA_VERSION,
+                        },
+                    ));
+                }
+            }
+            Ok(())
+        })?;
 
-        run_migrations(&mut conn)?;
+        // Step 3: Enable WAL + FULL durability + foreign keys (single bounded retry on SQLITE_BUSY).
+        retry_busy_step(|| {
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = FULL;
+                 PRAGMA foreign_keys = ON;",
+            )?;
+            Ok(())
+        })?;
+
+        // Step 4: Transactional migration (acquires BEGIN IMMEDIATE before reading version).
+        retry_busy_step(|| run_migrations(&mut conn).map_err(OpenStepError::Fatal))?;
         Ok(Self {
             conn,
             path: path.to_path_buf(),
@@ -307,7 +397,9 @@ impl InsightsStore {
         })
     }
 
-    /// Transactionally finalize a session as `completed` or `incomplete` (with explicit reason).
+    /// Transactionally finalize a session as `completed`, `partial`, `incomplete`,
+    /// `infrastructure_failure`, or `cancelled`.
+    /// Rejects claiming `completed` when `dropped_events_count > 0`.
     pub fn finalize_session(
         &mut self,
         session_id: &str,
@@ -319,10 +411,15 @@ impl InsightsStore {
     ) -> Result<(), InsightsStoreError> {
         if !matches!(
             status,
-            "completed" | "incomplete" | "infrastructure_failure" | "cancelled"
+            "completed" | "partial" | "incomplete" | "infrastructure_failure" | "cancelled"
         ) {
             return Err(InsightsStoreError::Validation(format!(
                 "Invalid session final status: {status}"
+            )));
+        }
+        if status == "completed" && dropped_events_count > 0 {
+            return Err(InsightsStoreError::Validation(format!(
+                "Cannot finalize session '{session_id}' as 'completed' with {dropped_events_count} dropped event(s); use 'partial' or 'incomplete'"
             )));
         }
         if let Some(d) = e2e_duration_ms
@@ -332,6 +429,7 @@ impl InsightsStore {
                 "e2e_duration_ms must be finite and non-negative".into(),
             ));
         }
+        let dropped_sql = to_sql_u64(dropped_events_count, "dropped_events_count")?;
         let reason_clean = incomplete_reason.map(redact_diagnostic);
         let tx = self
             .conn
@@ -350,7 +448,7 @@ impl InsightsStore {
                 reason_clean,
                 ended_at.to_rfc3339(),
                 e2e_duration_ms,
-                dropped_events_count as i64,
+                dropped_sql,
             ],
         )?;
         if updated == 0 {
@@ -418,7 +516,8 @@ impl InsightsStore {
         Ok(count)
     }
 
-    /// Update an already-begun span with its final status, monotonic duration, bytes, and metadata.
+    /// Finalize an active span exactly once with its terminal status, monotonic duration,
+    /// bytes, and metadata. Already-finalized spans are never overwritten or reopened.
     #[allow(clippy::too_many_arguments)]
     pub fn finish_span(
         &mut self,
@@ -429,12 +528,20 @@ impl InsightsStore {
         duration_ms: f64,
         payload_bytes: Option<u64>,
         metadata: Option<&Value>,
-    ) -> Result<(), InsightsStoreError> {
+    ) -> Result<SpanFinalizeOutcome, InsightsStoreError> {
+        if !matches!(status, "ok" | "error" | "incomplete" | "cancelled") {
+            return Err(InsightsStoreError::Validation(format!(
+                "Invalid terminal span status: {status}"
+            )));
+        }
         if !duration_ms.is_finite() || duration_ms < 0.0 {
             return Err(InsightsStoreError::Validation(
                 "duration_ms must be finite and non-negative".into(),
             ));
         }
+        let payload_sql = payload_bytes
+            .map(|n| to_sql_u64(n, "payload_bytes"))
+            .transpose()?;
         let error_clean = error_code.map(redact_diagnostic);
         let metadata_json = metadata.and_then(sanitize_span_metadata);
         let tx = self
@@ -448,26 +555,46 @@ impl InsightsStore {
                  duration_ms = ?5,
                  payload_bytes = ?6,
                  metadata_json = ?7
-             WHERE span_id = ?1",
+             WHERE span_id = ?1 AND status = 'active'",
             params![
                 span_id,
                 status,
                 error_clean,
                 ended_at.to_rfc3339(),
                 duration_ms,
-                payload_bytes.map(|n| n as i64),
+                payload_sql,
                 metadata_json,
             ],
         )?;
         if updated == 0 {
-            return Err(InsightsStoreError::NotFound(format!("Span '{span_id}'")));
+            let exists: Option<String> = tx
+                .query_row(
+                    "SELECT status FROM insights_spans WHERE span_id = ?1",
+                    params![span_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_none() {
+                return Err(InsightsStoreError::NotFound(format!("Span '{span_id}'")));
+            }
+            tx.commit()?;
+            return Ok(SpanFinalizeOutcome::AlreadyFinalized);
         }
         tx.commit()?;
-        Ok(())
+        Ok(SpanFinalizeOutcome::Finalized)
     }
 
     /// Record a single observable span idempotently (no prompt, completion, or source text).
     pub fn record_span(&mut self, span: &SpanRecord) -> Result<PersistOutcome, InsightsStoreError> {
+        if !matches!(
+            span.status.as_str(),
+            "active" | "ok" | "error" | "incomplete" | "cancelled"
+        ) {
+            return Err(InsightsStoreError::Validation(format!(
+                "Invalid span status: {}",
+                span.status
+            )));
+        }
         if let Some(d) = span.duration_ms
             && (!d.is_finite() || d < 0.0)
         {
@@ -475,6 +602,10 @@ impl InsightsStore {
                 "duration_ms must be finite and non-negative".into(),
             ));
         }
+        let payload_sql = span
+            .payload_bytes
+            .map(|n| to_sql_u64(n, "payload_bytes"))
+            .transpose()?;
         let error_clean = span.error_code.as_deref().map(redact_diagnostic);
         let metadata_json = span.metadata.as_ref().and_then(sanitize_span_metadata);
         let tx = self
@@ -498,7 +629,7 @@ impl InsightsStore {
                 span.parent_span_id,
                 span.span_kind,
                 span.logical_request_id,
-                span.attempt_number.map(|n| n as i64),
+                span.attempt_number.map(i64::from),
                 span.tool_name,
                 span.origin,
                 span.status,
@@ -507,7 +638,7 @@ impl InsightsStore {
                 span.ended_at.map(|t| t.to_rfc3339()),
                 span.duration_ms,
                 if span.is_engram_overhead { 1i64 } else { 0i64 },
-                span.payload_bytes.map(|n| n as i64),
+                payload_sql,
                 span.evidence_level.as_str(),
                 span.source_kind,
                 span.idempotency_key,
@@ -537,6 +668,50 @@ impl InsightsStore {
         usage.validate()?;
         let usage_sha = canonical_usage_sha256(usage);
         let provider_str = usage.provider.as_ref().map(|p| p.as_str());
+        let uncached_sql = usage
+            .uncached_input_tokens
+            .map(|n| to_sql_u64(n, "uncached_input_tokens"))
+            .transpose()?;
+        let read_sql = usage
+            .cache_read_input_tokens
+            .map(|n| to_sql_u64(n, "cache_read_input_tokens"))
+            .transpose()?;
+        let write_sql = usage
+            .cache_write_input_tokens
+            .map(|n| to_sql_u64(n, "cache_write_input_tokens"))
+            .transpose()?;
+        let out_sql = usage
+            .output_tokens
+            .map(|n| to_sql_u64(n, "output_tokens"))
+            .transpose()?;
+        let rep_in_sql = usage
+            .provider_reported_total_input_tokens
+            .map(|n| to_sql_u64(n, "provider_reported_total_input_tokens"))
+            .transpose()?;
+        let der_in_sql = usage
+            .derived_total_input_tokens
+            .map(|n| to_sql_u64(n, "derived_total_input_tokens"))
+            .transpose()?;
+        let rep_tot_sql = usage
+            .provider_reported_total_tokens
+            .map(|n| to_sql_u64(n, "provider_reported_total_tokens"))
+            .transpose()?;
+        let ctx_ret_sql = context_diag
+            .retrieved_tokens
+            .map(|n| to_sql_u64(n, "context_retrieved_tokens"))
+            .transpose()?;
+        let ctx_exc_sql = context_diag
+            .excluded_tokens
+            .map(|n| to_sql_u64(n, "context_excluded_tokens"))
+            .transpose()?;
+        let ctx_ins_sql = context_diag
+            .instruction_overhead_tokens
+            .map(|n| to_sql_u64(n, "instruction_overhead_tokens"))
+            .transpose()?;
+        let ctx_wire_sql = context_diag
+            .wire_overhead_tokens
+            .map(|n| to_sql_u64(n, "wire_overhead_tokens"))
+            .transpose()?;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -573,17 +748,17 @@ impl InsightsStore {
                 usage
                     .tokenizer_is_exact
                     .map(|b| if b { 1i64 } else { 0i64 }),
-                usage.uncached_input_tokens.map(|n| n as i64),
-                usage.cache_read_input_tokens.map(|n| n as i64),
-                usage.cache_write_input_tokens.map(|n| n as i64),
-                usage.output_tokens.map(|n| n as i64),
-                usage.provider_reported_total_input_tokens.map(|n| n as i64),
-                usage.derived_total_input_tokens.map(|n| n as i64),
-                usage.provider_reported_total_tokens.map(|n| n as i64),
-                context_diag.retrieved_tokens.map(|n| n as i64),
-                context_diag.excluded_tokens.map(|n| n as i64),
-                context_diag.instruction_overhead_tokens.map(|n| n as i64),
-                context_diag.wire_overhead_tokens.map(|n| n as i64),
+                uncached_sql,
+                read_sql,
+                write_sql,
+                out_sql,
+                rep_in_sql,
+                der_in_sql,
+                rep_tot_sql,
+                ctx_ret_sql,
+                ctx_exc_sql,
+                ctx_ins_sql,
+                ctx_wire_sql,
                 usage_sha,
                 measured_at.to_rfc3339(),
                 idempotency_key,
@@ -662,6 +837,44 @@ impl InsightsStore {
                 }
             }
         }
+        let in_cost_sql = breakdown
+            .input_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "input_cost_micros"))
+            .transpose()?;
+        let read_cost_sql = breakdown
+            .cache_read_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "cache_read_cost_micros"))
+            .transpose()?;
+        let write_cost_sql = breakdown
+            .cache_write_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "cache_write_cost_micros"))
+            .transpose()?;
+        let out_cost_sql = breakdown
+            .output_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "output_cost_micros"))
+            .transpose()?;
+        let est_cost_sql = breakdown
+            .estimated_total_cost
+            .value
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "estimated_total_cost_micros"))
+            .transpose()?;
+        let rep_cost_sql = breakdown
+            .provider_reported_cost
+            .value
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "provider_reported_cost_micros"))
+            .transpose()?;
+        let bill_cost_sql = breakdown
+            .provider_billed_cost
+            .value
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "provider_billed_cost_micros"))
+            .transpose()?;
         let changed = tx.execute(
             "INSERT OR IGNORE INTO insights_cost_records (
                 cost_id, session_id, measurement_id, currency,
@@ -685,21 +898,11 @@ impl InsightsStore {
                 session_id,
                 measurement_id,
                 breakdown.currency,
-                breakdown.input_cost_micros.as_option().map(|m| m.0 as i64),
-                breakdown
-                    .cache_read_cost_micros
-                    .as_option()
-                    .map(|m| m.0 as i64),
-                breakdown
-                    .cache_write_cost_micros
-                    .as_option()
-                    .map(|m| m.0 as i64),
-                breakdown.output_cost_micros.as_option().map(|m| m.0 as i64),
-                breakdown
-                    .estimated_total_cost
-                    .value
-                    .as_option()
-                    .map(|m| m.0 as i64),
+                in_cost_sql,
+                read_cost_sql,
+                write_cost_sql,
+                out_cost_sql,
+                est_cost_sql,
                 unavail_reason,
                 cost_ev_str,
                 if breakdown.estimated_total_cost.is_estimate {
@@ -716,16 +919,8 @@ impl InsightsStore {
                     .estimated_total_cost
                     .input_usage_evidence_level
                     .as_str(),
-                breakdown
-                    .provider_reported_cost
-                    .value
-                    .as_option()
-                    .map(|m| m.0 as i64),
-                breakdown
-                    .provider_billed_cost
-                    .value
-                    .as_option()
-                    .map(|m| m.0 as i64),
+                rep_cost_sql,
+                bill_cost_sql,
                 pricing_json,
                 usage_sha,
                 pricing_sha,
@@ -908,24 +1103,34 @@ impl InsightsStore {
                  FROM insights_sessions WHERE session_id = ?1",
                 params![session_id],
                 |r| {
-                    Ok(StoredSessionSummary {
-                        session_id: r.get(0)?,
-                        repo_id: r.get(1)?,
-                        revision: r.get(2)?,
-                        runtime_id: r.get(3)?,
-                        arm: r.get(4)?,
-                        pair_id: r.get(5)?,
-                        status: r.get(6)?,
-                        incomplete_reason: r.get(7)?,
-                        started_at: r.get(8)?,
-                        ended_at: r.get(9)?,
-                        e2e_duration_ms: r.get(10)?,
-                        dropped_events_count: r.get::<_, i64>(11)? as u64,
-                    })
+                    Ok((
+                        StoredSessionSummary {
+                            session_id: r.get(0)?,
+                            repo_id: r.get(1)?,
+                            revision: r.get(2)?,
+                            runtime_id: r.get(3)?,
+                            arm: r.get(4)?,
+                            pair_id: r.get(5)?,
+                            status: r.get(6)?,
+                            incomplete_reason: r.get(7)?,
+                            started_at: r.get(8)?,
+                            ended_at: r.get(9)?,
+                            e2e_duration_ms: r.get(10)?,
+                            dropped_events_count: 0,
+                        },
+                        r.get::<_, i64>(11)?,
+                    ))
                 },
             )
             .optional()?;
-        Ok(row)
+        match row {
+            Some((mut summary, dropped_raw)) => {
+                summary.dropped_events_count =
+                    from_sql_u64(dropped_raw, "insights_sessions.dropped_events_count")?;
+                Ok(Some(summary))
+            }
+            None => Ok(None),
+        }
     }
 
     /// Reload a persisted [`CanonicalTokenUsage`], preserving `NULL` as `None` and
@@ -934,7 +1139,7 @@ impl InsightsStore {
         &self,
         measurement_id: &str,
     ) -> Result<CanonicalTokenUsage, InsightsStoreError> {
-        let (usage, stored_sha): (CanonicalTokenUsage, String) = self
+        let row_tuple = self
             .conn
             .query_row(
                 "SELECT evidence_level, provider, model_id, response_id, tokenizer_id, tokenizer_version,
@@ -946,48 +1151,39 @@ impl InsightsStore {
                 params![measurement_id],
                 |r| {
                     let ev_str: String = r.get(0)?;
-                    let evidence_level = parse_evidence_level(&ev_str).map_err(|e| {
-                        rusqlite::Error::FromSqlConversionFailure(
-                            0,
-                            rusqlite::types::Type::Text,
-                            Box::new(e),
-                        )
-                    })?;
                     let provider = r.get::<_, Option<String>>(1)?.map(|p| match p.as_str() {
                         "anthropic" => ProviderKind::Anthropic,
                         "openai" => ProviderKind::OpenAi,
                         other => ProviderKind::Other(other.to_string()),
                     });
                     let measured_str: String = r.get(14)?;
-                    let measured_at = DateTime::parse_from_rfc3339(&measured_str)
-                        .ok()
-                        .map(|dt| dt.with_timezone(&Utc));
+                    let tok_exact_raw: Option<i64> = r.get(6)?;
+                    let uncached_raw: Option<i64> = r.get(7)?;
+                    let read_raw: Option<i64> = r.get(8)?;
+                    let write_raw: Option<i64> = r.get(9)?;
+                    let output_raw: Option<i64> = r.get(10)?;
+                    let rep_in_raw: Option<i64> = r.get(11)?;
+                    let der_in_raw: Option<i64> = r.get(12)?;
+                    let rep_tot_raw: Option<i64> = r.get(13)?;
                     Ok((
-                        CanonicalTokenUsage {
-                            provider,
-                            model_id: r.get(2)?,
-                            response_id: r.get(3)?,
-                            evidence_level,
-                            tokenizer_id: r.get(4)?,
-                            tokenizer_version: r.get(5)?,
-                            tokenizer_is_exact: r.get::<_, Option<i64>>(6)?.map(|b| b != 0),
-                            uncached_input_tokens: r.get::<_, Option<i64>>(7)?.map(|n| n as u64),
-                            cache_read_input_tokens: r.get::<_, Option<i64>>(8)?.map(|n| n as u64),
-                            cache_write_input_tokens: r.get::<_, Option<i64>>(9)?.map(|n| n as u64),
-                            output_tokens: r.get::<_, Option<i64>>(10)?.map(|n| n as u64),
-                            provider_reported_total_input_tokens: r
-                                .get::<_, Option<i64>>(11)?
-                                .map(|n| n as u64),
-                            derived_total_input_tokens: r
-                                .get::<_, Option<i64>>(12)?
-                                .map(|n| n as u64),
-                            provider_reported_total_tokens: r
-                                .get::<_, Option<i64>>(13)?
-                                .map(|n| n as u64),
-                            raw_usage_metadata: None,
-                            measured_at,
-                        },
+                        ev_str,
+                        provider,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        tok_exact_raw,
                         r.get::<_, String>(15)?,
+                        measured_str,
+                        (
+                            uncached_raw,
+                            read_raw,
+                            write_raw,
+                            output_raw,
+                            rep_in_raw,
+                            der_in_raw,
+                            rep_tot_raw,
+                        ),
                     ))
                 },
             )
@@ -995,6 +1191,81 @@ impl InsightsStore {
             .ok_or_else(|| {
                 InsightsStoreError::NotFound(format!("Measurement '{measurement_id}'"))
             })?;
+
+        let (
+            ev_str,
+            provider,
+            model_id,
+            response_id,
+            tokenizer_id,
+            tokenizer_version,
+            tok_exact_raw,
+            stored_sha,
+            measured_str,
+            raw_nums,
+        ) = row_tuple;
+        let evidence_level = parse_evidence_level(&ev_str)
+            .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+        let tokenizer_is_exact = match tok_exact_raw {
+            None => None,
+            Some(0) => Some(false),
+            Some(1) => Some(true),
+            Some(other) => {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Invalid boolean ({other}) in tokenizer_is_exact"
+                )));
+            }
+        };
+        let mut usage = CanonicalTokenUsage {
+            provider,
+            model_id,
+            response_id,
+            evidence_level,
+            tokenizer_id,
+            tokenizer_version,
+            tokenizer_is_exact,
+            uncached_input_tokens: None,
+            cache_read_input_tokens: None,
+            cache_write_input_tokens: None,
+            output_tokens: None,
+            provider_reported_total_input_tokens: None,
+            derived_total_input_tokens: None,
+            provider_reported_total_tokens: None,
+            raw_usage_metadata: None,
+            measured_at: None,
+        };
+        usage.measured_at = Some(parse_rfc3339_strict(
+            &measured_str,
+            "insights_token_measurements.measured_at",
+        )?);
+        usage.uncached_input_tokens = raw_nums
+            .0
+            .map(|n| from_sql_u64(n, "uncached_input_tokens"))
+            .transpose()?;
+        usage.cache_read_input_tokens = raw_nums
+            .1
+            .map(|n| from_sql_u64(n, "cache_read_input_tokens"))
+            .transpose()?;
+        usage.cache_write_input_tokens = raw_nums
+            .2
+            .map(|n| from_sql_u64(n, "cache_write_input_tokens"))
+            .transpose()?;
+        usage.output_tokens = raw_nums
+            .3
+            .map(|n| from_sql_u64(n, "output_tokens"))
+            .transpose()?;
+        usage.provider_reported_total_input_tokens = raw_nums
+            .4
+            .map(|n| from_sql_u64(n, "provider_reported_total_input_tokens"))
+            .transpose()?;
+        usage.derived_total_input_tokens = raw_nums
+            .5
+            .map(|n| from_sql_u64(n, "derived_total_input_tokens"))
+            .transpose()?;
+        usage.provider_reported_total_tokens = raw_nums
+            .6
+            .map(|n| from_sql_u64(n, "provider_reported_total_tokens"))
+            .transpose()?;
 
         usage.validate()?;
         let computed = canonical_usage_sha256(&usage);
@@ -1020,7 +1291,8 @@ impl InsightsStore {
                         provider_billed_cost_micros,
                         input_cost_micros, cache_read_cost_micros,
                         cache_write_cost_micros, output_cost_micros,
-                        estimated_total_cost_micros, cost_evidence, is_estimate,
+                        estimated_total_cost_micros, estimated_unavailable_reason,
+                        cost_evidence, is_estimate,
                         invoice_verified, input_usage_evidence_level, measured_at
                  FROM insights_cost_records WHERE cost_id = ?1",
                 params![cost_id],
@@ -1038,11 +1310,12 @@ impl InsightsStore {
                         r.get::<_, Option<i64>>(9)?,
                         r.get::<_, Option<i64>>(10)?,
                         r.get::<_, Option<i64>>(11)?,
-                        r.get::<_, String>(12)?,
-                        r.get::<_, i64>(13)?,
+                        r.get::<_, Option<String>>(12)?,
+                        r.get::<_, String>(13)?,
                         r.get::<_, i64>(14)?,
-                        r.get::<_, String>(15)?,
+                        r.get::<_, i64>(15)?,
                         r.get::<_, String>(16)?,
+                        r.get::<_, String>(17)?,
                     ))
                 },
             )
@@ -1062,6 +1335,7 @@ impl InsightsStore {
             write_micros,
             out_micros,
             est_micros,
+            est_unavail_reason,
             cost_ev_str,
             is_est_int,
             inv_ver_int,
@@ -1075,34 +1349,54 @@ impl InsightsStore {
         }
         let pricing: PricingSnapshot = serde_json::from_str(&pricing_json)
             .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
-        let measured_at = DateTime::parse_from_rfc3339(&measured_str)
-            .ok()
-            .map(|dt| dt.with_timezone(&Utc));
+        let measured_at = Some(parse_rfc3339_strict(
+            &measured_str,
+            "insights_cost_records.measured_at",
+        )?);
         let mut rebuilt =
             crate::insights::accounting::calculate_cost_breakdown(usage, &pricing, measured_at);
 
-        // Enforce stored buckets, flags, currency, and hashes match recomputed values.
+        let expected_unavail = rebuilt
+            .estimated_total_cost
+            .value
+            .unavailable_reason()
+            .map(|r| r.to_string());
+        let expected_in_sql = rebuilt
+            .input_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "input_cost_micros"))
+            .transpose()?;
+        let expected_read_sql = rebuilt
+            .cache_read_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "cache_read_cost_micros"))
+            .transpose()?;
+        let expected_write_sql = rebuilt
+            .cache_write_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "cache_write_cost_micros"))
+            .transpose()?;
+        let expected_out_sql = rebuilt
+            .output_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "output_cost_micros"))
+            .transpose()?;
+        let expected_est_sql = rebuilt
+            .estimated_total_cost
+            .value
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "estimated_total_cost_micros"))
+            .transpose()?;
+        // Enforce stored buckets, flags, currency, unavailable reason, and hashes match recomputed values.
         if rebuilt.currency != currency
             || rebuilt.usage_sha256.as_deref() != Some(usage_sha.as_str())
             || rebuilt.pricing_sha256.as_deref() != Some(pricing_sha.as_str())
-            || rebuilt.input_cost_micros.as_option().map(|m| m.0 as i64) != input_micros
-            || rebuilt
-                .cache_read_cost_micros
-                .as_option()
-                .map(|m| m.0 as i64)
-                != read_micros
-            || rebuilt
-                .cache_write_cost_micros
-                .as_option()
-                .map(|m| m.0 as i64)
-                != write_micros
-            || rebuilt.output_cost_micros.as_option().map(|m| m.0 as i64) != out_micros
-            || rebuilt
-                .estimated_total_cost
-                .value
-                .as_option()
-                .map(|m| m.0 as i64)
-                != est_micros
+            || expected_in_sql != input_micros
+            || expected_read_sql != read_micros
+            || expected_write_sql != write_micros
+            || expected_out_sql != out_micros
+            || expected_est_sql != est_micros
+            || expected_unavail != est_unavail_reason
             || cost_ev_str != "PRICING_TABLE_ESTIMATE"
             || is_est_int != 1
             || inv_ver_int != 0
@@ -1115,6 +1409,7 @@ impl InsightsStore {
 
         match (invoice_json, billed_micros) {
             (Some(inv_j), Some(b_m)) => {
+                let billed_u64 = from_sql_u64(b_m, "provider_billed_cost_micros")?;
                 let evidence: InvoiceVerificationEvidence = serde_json::from_str(&inv_j)
                     .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
                 let src = MeasurementSource::invoice_verified_billing(
@@ -1123,7 +1418,7 @@ impl InsightsStore {
                     &evidence.invoice_id,
                 )?;
                 rebuilt.provider_billed_cost = crate::insights::evidence::MetricRecord::available(
-                    MicroDollars::from_micros(b_m as u64),
+                    MicroDollars::from_micros(billed_u64),
                     EvidenceLevel::ProviderVerified,
                     src,
                     Some(evidence.verified_at),
@@ -1154,9 +1449,14 @@ impl InsightsStore {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let cutoff_str = cutoff.to_rfc3339();
         let deleted = tx.execute(
             "DELETE FROM insights_sessions WHERE started_at < ?1",
-            params![cutoff.to_rfc3339()],
+            params![cutoff_str],
+        )?;
+        tx.execute(
+            "DELETE FROM insights_recorder_diagnostics WHERE recorded_at < ?1",
+            params![cutoff_str],
         )?;
         tx.commit()?;
         Ok(PurgeReport {
@@ -1207,7 +1507,10 @@ fn parse_evidence_level(s: &str) -> Result<EvidenceLevel, InsightsError> {
 }
 
 fn run_migrations(conn: &mut Connection) -> Result<(), InsightsStoreError> {
-    conn.execute_batch(
+    // Acquire the SQLite write lock FIRST so concurrent cold-start opens serialize
+    // before reading or mutating `insights_schema_migrations`.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS insights_schema_migrations (
             version INTEGER PRIMARY KEY,
             applied_at TEXT NOT NULL,
@@ -1215,7 +1518,7 @@ fn run_migrations(conn: &mut Connection) -> Result<(), InsightsStoreError> {
         );",
     )?;
 
-    let max_version: u32 = conn.query_row(
+    let max_version: u32 = tx.query_row(
         "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
         [],
         |r| r.get(0),
@@ -1228,7 +1531,6 @@ fn run_migrations(conn: &mut Connection) -> Result<(), InsightsStoreError> {
     }
 
     if max_version < 1 {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS insights_metadata (
                 key TEXT PRIMARY KEY,
@@ -1370,8 +1672,8 @@ fn run_migrations(conn: &mut Connection) -> Result<(), InsightsStoreError> {
              VALUES (1, ?1, 'Phase 2 initial isolated Insights schema')",
             params![now],
         )?;
-        tx.commit()?;
     }
 
+    tx.commit()?;
     Ok(())
 }

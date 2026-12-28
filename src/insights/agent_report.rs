@@ -104,6 +104,8 @@ pub struct AgentCurrencyCost {
 pub struct ReconciliationSummary {
     pub missing_responses: u64,
     pub duplicate_events_logged: u64,
+    #[serde(default)]
+    pub rejected_lines_logged: u64,
     pub duplicate_events_scope: String,
     pub orphaned_events: u64,
     pub unmatched_retries: u64,
@@ -643,35 +645,34 @@ pub(crate) fn load_validated_agent_events(
     if !has_agent_events_table(conn)? {
         return Ok(Vec::new());
     }
+    let since_dt = match since_norm {
+        Some(s_ts) => Some(
+            DateTime::parse_from_rfc3339(s_ts)
+                .map_err(|e| {
+                    InsightsStoreError::Validation(format!(
+                        "Invalid RFC-3339 --since timestamp: {e}"
+                    ))
+                })?
+                .with_timezone(&Utc),
+        ),
+        None => None,
+    };
     let mut clauses = Vec::new();
     let mut binds: Vec<String> = Vec::new();
     if let Some(sid) = session_filter {
         binds.push(sid.to_string());
         clauses.push(format!("session_id = ?{}", binds.len()));
     }
-    if let Some(s_ts) = since_norm {
-        // Select FULL sessions having at least one event >= since_norm so mid-session
-        // `--since` filters never slice off SESSION_START, MODEL_REQUEST, or parent events.
-        let s_norm_z = DateTime::parse_from_rfc3339(s_ts)
-            .map(|dt| {
-                dt.with_timezone(&Utc)
-                    .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-            })
-            .unwrap_or_else(|_| s_ts.to_string());
-        binds.push(s_norm_z);
-        clauses.push(format!(
-            "session_id IN (SELECT DISTINCT session_id FROM insights_agent_events WHERE timestamp >= ?{})",
-            binds.len()
-        ));
-    }
     let where_sql = if clauses.is_empty() {
         String::new()
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
-    let limit_sql = match limit {
-        Some(l) => format!(" LIMIT {}", l.clamp(1, 100_000)),
-        None => String::new(),
+    // Defer SQL LIMIT when filtering by parsed UTC instant so mid-session `--since`
+    // always evaluates nanosecond-exact instants without slicing session boundaries.
+    let limit_sql = match (limit, since_dt) {
+        (Some(l), None) => format!(" LIMIT {}", l.clamp(1, 100_000)),
+        _ => String::new(),
     };
     let sql = format!(
         "SELECT event_id, session_id, parent_event_id, request_id, provider, model,
@@ -681,9 +682,86 @@ pub(crate) fn load_validated_agent_events(
                 cost_is_estimate, cost_trust_boundary, error_code, evidence_level,
                 source_adapter, schema_version, idempotency_key, session_status
          FROM insights_agent_events{where_sql}
-         ORDER BY timestamp ASC, session_id ASC, event_id ASC{limit_sql}"
+         ORDER BY timestamp ASC, session_id ASC, event_id ASC, source_adapter ASC{limit_sql}"
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut events = load_validated_agent_events_sql(conn, &sql, binds)?;
+    events.sort_by(|a, b| {
+        a.timestamp
+            .cmp(&b.timestamp)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+            .then_with(|| a.event_id.cmp(&b.event_id))
+            .then_with(|| a.source_adapter.cmp(&b.source_adapter))
+    });
+    if let Some(sdt) = since_dt {
+        let matching_sessions: BTreeSet<String> = events
+            .iter()
+            .filter(|ev| ev.timestamp >= sdt)
+            .map(|ev| ev.session_id.clone())
+            .collect();
+        events.retain(|ev| matching_sessions.contains(&ev.session_id));
+        if let Some(l) = limit {
+            events.truncate(l.clamp(1, 100_000));
+        }
+    }
+    Ok(events)
+}
+
+/// Load and strictly re-validate persisted agent events belonging ONLY to `session_ids`.
+/// Returns an empty vector immediately when `session_ids` is empty (zero leakage).
+pub(crate) fn load_validated_agent_events_for_sessions(
+    conn: &Connection,
+    session_ids: &BTreeSet<&str>,
+    limit: Option<usize>,
+) -> Result<Vec<AgentTelemetryEvent>, InsightsStoreError> {
+    if session_ids.is_empty() || !has_agent_events_table(conn)? {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<&str> = session_ids.iter().copied().collect();
+    let max_rows = limit.map(|l| l.clamp(1, 100_001));
+    let chunk_limit_sql = match max_rows {
+        Some(m) => format!(" LIMIT {m}"),
+        None => String::new(),
+    };
+    let mut out = Vec::new();
+    for chunk in ids.chunks(500) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let binds: Vec<String> = chunk.iter().map(|s| (*s).to_string()).collect();
+        let sql = format!(
+            "SELECT event_id, session_id, parent_event_id, request_id, provider, model,
+                    event_type, timestamp, input_tokens, output_tokens, cached_input_tokens,
+                    cache_write_input_tokens, cached_output_tokens, tool_name, tool_origin,
+                    tool_success, retry_number, duration_ms, currency, cost_micros,
+                    cost_is_estimate, cost_trust_boundary, error_code, evidence_level,
+                    source_adapter, schema_version, idempotency_key, session_status
+             FROM insights_agent_events
+             WHERE session_id IN ({placeholders})
+             ORDER BY timestamp ASC, session_id ASC, event_id ASC, source_adapter ASC{chunk_limit_sql}"
+        );
+        let mut part = load_validated_agent_events_sql(conn, &sql, binds)?;
+        out.append(&mut part);
+    }
+    out.sort_by(|a, b| {
+        a.timestamp
+            .cmp(&b.timestamp)
+            .then_with(|| a.session_id.cmp(&b.session_id))
+            .then_with(|| a.event_id.cmp(&b.event_id))
+            .then_with(|| a.source_adapter.cmp(&b.source_adapter))
+    });
+    if let Some(m) = max_rows {
+        out.truncate(m);
+    }
+    Ok(out)
+}
+
+fn load_validated_agent_events_sql(
+    conn: &Connection,
+    sql: &str,
+    binds: Vec<String>,
+) -> Result<Vec<AgentTelemetryEvent>, InsightsStoreError> {
+    let mut stmt = conn.prepare(sql)?;
     let param_vals: Vec<rusqlite::types::Value> = binds
         .into_iter()
         .map(rusqlite::types::Value::Text)
@@ -1057,7 +1135,99 @@ pub fn build_agent_stats_report(
         Option<u64>,
         Option<String>,
     );
+    #[derive(Clone, PartialEq, Eq)]
+    struct SessionEndAccountingFp {
+        cost_micros: Option<u64>,
+        currency: Option<String>,
+        evidence_level: AgentEventEvidence,
+        cost_is_estimate: Option<bool>,
+        cost_trust_boundary: Option<String>,
+        input_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        cached_input_tokens: Option<u64>,
+        cache_write_input_tokens: Option<u64>,
+        cached_output_tokens: Option<u64>,
+        provider: Option<String>,
+        model: Option<String>,
+    }
+    #[derive(Clone, PartialEq, Eq)]
+    struct SessionEndLifecycleFp {
+        status: SessionStatus,
+        error_code: Option<String>,
+    }
+    #[derive(Clone, PartialEq, Eq)]
+    struct SessionEndTimingFp {
+        timestamp: DateTime<Utc>,
+        duration_bits: Option<u64>,
+    }
+    let norm_dur_bits = |d: Option<f64>| {
+        d.map(|x| {
+            if x == 0.0 {
+                0.0f64.to_bits()
+            } else {
+                x.to_bits()
+            }
+        })
+    };
+    let make_end_fp = |ev: &AgentTelemetryEvent| {
+        (
+            SessionEndAccountingFp {
+                cost_micros: ev.cost_micros,
+                currency: ev.currency.clone(),
+                evidence_level: ev.evidence_level,
+                cost_is_estimate: ev.cost_is_estimate,
+                cost_trust_boundary: ev.cost_trust_boundary.clone(),
+                input_tokens: ev.input_tokens,
+                output_tokens: ev.output_tokens,
+                cached_input_tokens: ev.cached_input_tokens,
+                cache_write_input_tokens: ev.cache_write_input_tokens,
+                cached_output_tokens: ev.cached_output_tokens,
+                provider: ev.provider.as_ref().map(|p| p.as_str().to_string()),
+                model: ev.model.clone(),
+            },
+            SessionEndLifecycleFp {
+                status: ev.session_status.unwrap_or(SessionStatus::Completed),
+                error_code: ev.error_code.clone(),
+            },
+            SessionEndTimingFp {
+                timestamp: ev.timestamp,
+                duration_bits: norm_dur_bits(ev.duration_ms),
+            },
+        )
+    };
+    // Pre-select the deterministic anchor SESSION_END per session symmetrically:
+    // if a session contains both a non-`completed` and a `completed` SESSION_END in ANY
+    // timestamp or ingestion order, anchor on the earliest non-`completed` row so a
+    // conflicting `completed` cost is never absorbed.
+    let mut session_end_anchors: HashMap<&str, &AgentTelemetryEvent> = HashMap::new();
+    for ev in &events {
+        if ev.event_type != AgentEventType::SessionEnd {
+            continue;
+        }
+        let sid = ev.session_id.as_str();
+        let ev_non_completed =
+            ev.session_status.unwrap_or(SessionStatus::Completed) != SessionStatus::Completed;
+        session_end_anchors
+            .entry(sid)
+            .and_modify(|cur| {
+                let cur_non_completed = cur.session_status.unwrap_or(SessionStatus::Completed)
+                    != SessionStatus::Completed;
+                if ev_non_completed && !cur_non_completed {
+                    *cur = ev;
+                }
+            })
+            .or_insert(ev);
+    }
     let mut resp_fp: HashMap<(String, String), ResponseFp> = HashMap::new();
+    let mut seen_session_end_fp: HashMap<
+        String,
+        (
+            SessionEndAccountingFp,
+            SessionEndLifecycleFp,
+            SessionEndTimingFp,
+        ),
+    > = HashMap::new();
+    let mut seen_session_end_cost: HashSet<String> = HashSet::new();
     let mut has_any_cached = false;
     let mut has_externally_asserted_cost = false;
 
@@ -1067,7 +1237,8 @@ pub fn build_agent_stats_report(
                     cur: &str,
                     micros: u64,
                     is_est: bool,
-                    tb: &str|
+                    tb: &str,
+                    mixed_tb: &str|
      -> Result<(), InsightsStoreError> {
         let entry = bucket.entry(cur.to_string()).or_insert(AgentCurrencyCost {
             currency: cur.to_string(),
@@ -1076,6 +1247,13 @@ pub fn build_agent_stats_report(
             is_estimate: is_est,
             trust_boundary: tb.to_string(),
         });
+        // Never allow an estimate to inherit `is_estimate = false` or another trust boundary.
+        if entry.is_estimate != is_est {
+            entry.is_estimate = true;
+        }
+        if entry.trust_boundary != tb {
+            entry.trust_boundary = mixed_tb.to_string();
+        }
         entry.total_micros = entry.total_micros.checked_add(micros).ok_or_else(|| {
             InsightsStoreError::CorruptedDatabase("Integer overflow summing cost_micros".into())
         })?;
@@ -1258,6 +1436,7 @@ pub fn build_agent_stats_report(
                                     micros,
                                     false,
                                     OFFLINE_INVOICE_TRUST_BOUNDARY,
+                                    "MIXED_EXTERNAL_COSTS_NOT_INVOICE_VERIFIED",
                                 )?;
                             }
                             AgentEventEvidence::ProviderVerified => {
@@ -1267,6 +1446,7 @@ pub fn build_agent_stats_report(
                                     micros,
                                     false,
                                     "PROVIDER_REPORTED_NOT_INVOICE_VERIFIED",
+                                    "MIXED_PROVIDER_COSTS_NOT_INVOICE_VERIFIED",
                                 )?;
                             }
                             AgentEventEvidence::RuntimeMeasured
@@ -1277,6 +1457,7 @@ pub fn build_agent_stats_report(
                                     micros,
                                     true,
                                     "HOST_OR_PRICING_ESTIMATE",
+                                    "MIXED_ESTIMATED_COSTS_NOT_INVOICE_VERIFIED",
                                 )?;
                             }
                             AgentEventEvidence::CounterfactualBenchmark => {}
@@ -1309,22 +1490,57 @@ pub fn build_agent_stats_report(
             }
             AgentEventType::SessionStart => {}
             AgentEventType::SessionEnd => {
-                if has_ev_tokens {
-                    unaggregated_runtime_token_events += 1;
+                // Stable per-session deduplication anchor (pre-selected so non-completed
+                // status beats completed symmetrically across timestamp and ingest orders).
+                // Exact duplicates (different event_id, identical content) are idempotent;
+                // conflicting duplicates are NEVER summed or silently overwritten, and emit
+                // reconciliation issues.
+                let anchor = session_end_anchors[ev.session_id.as_str()];
+                let anchor_fp = seen_session_end_fp
+                    .entry(ev.session_id.clone())
+                    .or_insert_with(|| make_end_fp(anchor));
+                if seen_session_end_cost.insert(ev.session_id.clone()) {
+                    let anchor_has_tokens = anchor.input_tokens.is_some()
+                        || anchor.output_tokens.is_some()
+                        || anchor.cached_input_tokens.is_some()
+                        || anchor.cache_write_input_tokens.is_some()
+                        || anchor.cached_output_tokens.is_some();
+                    if anchor_has_tokens {
+                        unaggregated_runtime_token_events += 1;
+                    }
+                    // Keep SESSION_END summary costs strictly separate from per-response costs!
+                    if let (Some(micros), Some(cur)) = (anchor.cost_micros, &anchor.currency) {
+                        let (is_est, tb) = match anchor.evidence_level {
+                            AgentEventEvidence::ExternallyAssertedStructurallyValidatedOffline => {
+                                has_externally_asserted_cost = true;
+                                (false, OFFLINE_INVOICE_TRUST_BOUNDARY)
+                            }
+                            AgentEventEvidence::ProviderVerified => {
+                                (false, "PROVIDER_REPORTED_NOT_INVOICE_VERIFIED")
+                            }
+                            _ => (true, "HOST_OR_PRICING_ESTIMATE"),
+                        };
+                        add_cost(
+                            &mut summary_costs,
+                            cur,
+                            micros,
+                            is_est,
+                            tb,
+                            "MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED",
+                        )?;
+                    }
                 }
-                // Keep SESSION_END summary costs strictly separate from per-response costs!
-                if let (Some(micros), Some(cur)) = (ev.cost_micros, &ev.currency) {
-                    let (is_est, tb) = match ev.evidence_level {
-                        AgentEventEvidence::ExternallyAssertedStructurallyValidatedOffline => {
-                            has_externally_asserted_cost = true;
-                            (false, OFFLINE_INVOICE_TRUST_BOUNDARY)
-                        }
-                        AgentEventEvidence::ProviderVerified => {
-                            (false, "PROVIDER_REPORTED_NOT_INVOICE_VERIFIED")
-                        }
-                        _ => (true, "HOST_OR_PRICING_ESTIMATE"),
-                    };
-                    add_cost(&mut summary_costs, cur, micros, is_est, tb)?;
+                if !(ev.source_adapter == anchor.source_adapter && ev.event_id == anchor.event_id) {
+                    let fp = make_end_fp(ev);
+                    if anchor_fp.0 != fp.0 {
+                        recon.invalid_token_accounting += 1;
+                    }
+                    if anchor_fp.1 != fp.1 {
+                        recon.inconsistent_parent_child += 1;
+                    }
+                    if anchor_fp.2 != fp.2 {
+                        recon.inconsistent_timestamps += 1;
+                    }
                 }
             }
         }
@@ -1351,8 +1567,9 @@ pub fn build_agent_stats_report(
         let mut req_times: HashMap<&str, DateTime<Utc>> = HashMap::new();
         let mut answered_reqs: HashSet<&str> = HashSet::new();
         let mut start_ts: Option<DateTime<Utc>> = None;
-        let mut end_ev: Option<&AgentTelemetryEvent> = None;
-        let mut end_events_count = 0u64;
+        let end_ev: Option<&AgentTelemetryEvent> = session_end_anchors.get(sid.as_str()).copied();
+        let end_fp_anchor = end_ev.map(make_end_fp);
+        let mut has_conflicting_end = false;
 
         let mut s_req_cnt = 0u64;
         let mut s_resp_cnt = 0u64;
@@ -1365,14 +1582,11 @@ pub fn build_agent_stats_report(
                     start_ts = Some(start_ts.map_or(ev.timestamp, |prev| prev.min(ev.timestamp)));
                 }
                 AgentEventType::SessionEnd => {
-                    end_events_count += 1;
-                    if let Some(prev) = end_ev
-                        && (prev.session_status != ev.session_status
-                            || prev.timestamp != ev.timestamp)
+                    if let Some(ref anchor_fp) = end_fp_anchor
+                        && make_end_fp(ev) != *anchor_fp
                     {
-                        recon.inconsistent_parent_child += 1;
+                        has_conflicting_end = true;
                     }
-                    end_ev = Some(ev);
                 }
                 AgentEventType::ModelRequest => {
                     has_explicit_requests = true;
@@ -1420,7 +1634,7 @@ pub fn build_agent_stats_report(
                 if let Some(d) = dur {
                     total_session_dur_ms = Some(total_session_dur_ms.unwrap_or(0.0) + d);
                 }
-                end_events_count == 1
+                !has_conflicting_end
                     && en.session_status.unwrap_or(SessionStatus::Completed)
                         == SessionStatus::Completed
             }
@@ -1527,26 +1741,60 @@ pub fn build_agent_stats_report(
 
     if has_ingest_runs_table(&conn)? {
         if let Some(ref s_ts) = since_norm {
-            let s_norm_z = DateTime::parse_from_rfc3339(s_ts)
-                .map(|dt| {
-                    dt.with_timezone(&Utc)
-                        .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-                })
-                .unwrap_or_else(|_| s_ts.clone());
-            let dup_sum: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(duplicate_count), 0) FROM insights_agent_ingest_runs WHERE recorded_at >= ?1",
-                params![s_norm_z],
-                |r| r.get(0),
+            let since_dt = DateTime::parse_from_rfc3339(s_ts)
+                .map_err(|e| {
+                    InsightsStoreError::Validation(format!(
+                        "Invalid RFC-3339 --since timestamp: {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            let mut stmt = conn.prepare(
+                "SELECT recorded_at, duplicate_count, rejected_count FROM insights_agent_ingest_runs",
             )?;
-            recon.duplicate_events_logged = dup_sum.max(0) as u64;
+            let mut dup_sum = 0u64;
+            let mut rej_sum = 0u64;
+            for row in stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })? {
+                let (rec_at, dup_c, rej_c) = row?;
+                if dup_c < 0 || rej_c < 0 {
+                    return Err(InsightsStoreError::CorruptedDatabase(
+                        "Negative count in insights_agent_ingest_runs".into(),
+                    ));
+                }
+                let dt = DateTime::parse_from_rfc3339(&rec_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 recorded_at in insights_agent_ingest_runs: {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                if dt >= since_dt {
+                    dup_sum = dup_sum.saturating_add(dup_c as u64);
+                    rej_sum = rej_sum.saturating_add(rej_c as u64);
+                }
+            }
+            recon.duplicate_events_logged = dup_sum;
+            recon.rejected_lines_logged = rej_sum;
             recon.duplicate_events_scope = "SINCE_FILTERED_INGEST_RUNS".to_string();
         } else {
-            let dup_sum: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(duplicate_count), 0) FROM insights_agent_ingest_runs",
+            let (dup_sum, rej_sum): (i64, i64) = conn.query_row(
+                "SELECT COALESCE(SUM(duplicate_count), 0), COALESCE(SUM(rejected_count), 0)
+                 FROM insights_agent_ingest_runs",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            recon.duplicate_events_logged = dup_sum.max(0) as u64;
+            if dup_sum < 0 || rej_sum < 0 {
+                return Err(InsightsStoreError::CorruptedDatabase(
+                    "Negative count in insights_agent_ingest_runs".into(),
+                ));
+            }
+            recon.duplicate_events_logged = dup_sum as u64;
+            recon.rejected_lines_logged = rej_sum as u64;
             recon.duplicate_events_scope = "GLOBAL_INGEST_RUNS".to_string();
         }
     } else {
@@ -1853,7 +2101,8 @@ pub fn build_efficiency_report(
     })
 }
 
-/// Export sanitized agent telemetry events as a formula-safe RFC-4180 CSV file.
+/// Legacy CSV export wrapper preserving event-count `limit` (1..=100_000) and
+/// event-timestamp `since` (full sessions with any event `>= since`).
 pub fn export_agent_events_csv(
     root: &Path,
     output: &Path,
@@ -1873,7 +2122,63 @@ pub fn export_agent_events_csv(
             load_validated_agent_events(&conn, session_filter, since_norm.as_deref(), Some(limit))?
         }
     };
+    write_agent_events_csv(&target, force, events)
+}
 
+/// Export sanitized agent telemetry events filtered consistently with JSON `export_stats_filtered`
+/// (`session`, `status`, session `started_at >= since`, `offset`, and `limit` sessions).
+/// Fails closed (never silently truncates) if matching events exceed 100,000 rows.
+#[allow(clippy::too_many_arguments)]
+pub fn export_agent_events_csv_filtered(
+    root: &Path,
+    output: &Path,
+    force: bool,
+    session_filter: Option<&str>,
+    status_filter: Option<&str>,
+    since: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<ExportResult, InsightsStoreError> {
+    if limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
+    crate::insights::report::validate_status_filter(status_filter)?;
+    let target = validate_export_path(root, output, force)?;
+    let since_norm = validate_optional_rfc3339(since)?;
+    let events = match open_readonly(root)? {
+        None => Vec::new(),
+        Some(conn) => {
+            let (_total, rows) = crate::insights::report::query_sessions_bounded(
+                &conn,
+                session_filter,
+                status_filter,
+                since_norm.as_deref(),
+                offset,
+                limit,
+            )?;
+            let selected_ids: BTreeSet<&str> = rows.iter().map(|r| r.session_id.as_str()).collect();
+            const MAX_EXPORT_AGENT_EVENTS: usize = 100_000;
+            let loaded = load_validated_agent_events_for_sessions(
+                &conn,
+                &selected_ids,
+                Some(MAX_EXPORT_AGENT_EVENTS + 1),
+            )?;
+            if loaded.len() > MAX_EXPORT_AGENT_EVENTS {
+                return Err(InsightsStoreError::Validation(format!(
+                    "Agent CSV export exceeds {MAX_EXPORT_AGENT_EVENTS} events; narrow --session, --status, --since, or --limit to avoid silent truncation"
+                )));
+            }
+            loaded
+        }
+    };
+    write_agent_events_csv(&target, force, events)
+}
+
+fn write_agent_events_csv(
+    target: &Path,
+    force: bool,
+    events: Vec<AgentTelemetryEvent>,
+) -> Result<ExportResult, InsightsStoreError> {
     let mut csv = String::from(
         "schema_version,record_type,event_id,session_id,parent_event_id,request_id,event_type,timestamp,source_adapter,evidence_level,provider,model,input_tokens,output_tokens,cached_input_tokens,cache_write_input_tokens,cached_output_tokens,tool_name,tool_origin,tool_success,retry_number,duration_ms,currency,cost_micros,cost_is_estimate,cost_trust_boundary,error_code,session_status\n",
     );
@@ -1927,7 +2232,7 @@ pub fn export_agent_events_csv(
 
     let bytes = csv.into_bytes();
     let bytes_written = bytes.len() as u64;
-    atomic_write_bytes(&target, &bytes, force)?;
+    atomic_write_bytes(target, &bytes, force)?;
     Ok(ExportResult {
         schema_version: STATS_EXPORT_SCHEMA_VERSION.to_string(),
         format: "csv".to_string(),
@@ -2056,10 +2361,12 @@ pub fn format_agent_stats_report(r: &AgentStatsReport) -> String {
     ));
     let rec = &r.reconciliation;
     out.push_str(&format!(
-        "  Reconcile:     issues={} (missing_resp={} dup_logged={} orphan={} unmatched_retry={} partial={} bad_ts={} bad_tok={} bad_parent={})\n",
+        "  Reconcile:     issues={} (missing_resp={} dup_logged={} rej_logged={} scope={} orphan={} unmatched_retry={} partial={} bad_ts={} bad_tok={} bad_parent={})\n",
         rec.total_issues,
         rec.missing_responses,
         rec.duplicate_events_logged,
+        rec.rejected_lines_logged,
+        rec.duplicate_events_scope,
         rec.orphaned_events,
         rec.unmatched_retries,
         rec.partial_sessions,

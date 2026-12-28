@@ -603,6 +603,11 @@ impl AgentTelemetryEvent {
         if self.session_status.is_some() && self.event_type != AgentEventType::SessionEnd {
             return Err("session_status is only permitted on SESSION_END".into());
         }
+        if self.event_type == AgentEventType::SessionEnd
+            && self.session_status == Some(SessionStatus::Active)
+        {
+            return Err("SESSION_END cannot use session_status 'active'".into());
+        }
         if self.event_type == AgentEventType::SessionStart && self.parent_event_id.is_some() {
             return Err("SESSION_START cannot have parent_event_id".into());
         }
@@ -678,6 +683,12 @@ impl AgentTelemetryEvent {
                     if self.cost_is_estimate != Some(false) {
                         return Err(
                             "PROVIDER_VERIFIED cost requires explicit cost_is_estimate = false"
+                                .into(),
+                        );
+                    }
+                    if self.cost_trust_boundary.is_some() {
+                        return Err(
+                            "PROVIDER_VERIFIED cost cannot claim invoice cost_trust_boundary"
                                 .into(),
                         );
                     }

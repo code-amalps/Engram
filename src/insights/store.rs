@@ -135,29 +135,51 @@ pub(crate) fn query_completed_effective_overhead_ms(
     since: Option<&str>,
 ) -> Result<Option<f64>, InsightsStoreError> {
     use std::collections::BTreeMap;
+    let since_dt = match since {
+        Some(s_ts) => Some(
+            DateTime::parse_from_rfc3339(s_ts)
+                .map_err(|e| {
+                    InsightsStoreError::Validation(format!(
+                        "Invalid RFC-3339 --since timestamp: {e}"
+                    ))
+                })?
+                .with_timezone(&Utc),
+        ),
+        None => None,
+    };
     let mut by_session: BTreeMap<String, Vec<RawOverheadSpanRow>> = BTreeMap::new();
-    match since {
-        Some(s_ts) => {
+    match since_dt {
+        Some(sdt) => {
             let mut stmt = conn.prepare(
-                "SELECT sp.session_id, sp.span_id, sp.parent_span_id, sp.is_engram_overhead, sp.duration_ms
+                "SELECT sp.session_id, ses.started_at, sp.span_id, sp.parent_span_id, sp.is_engram_overhead, sp.duration_ms
                  FROM insights_spans sp
                  JOIN insights_sessions ses ON ses.session_id = sp.session_id
-                 WHERE ses.status = 'completed' AND ses.started_at >= ?1",
+                 WHERE ses.status = 'completed'",
             )?;
-            let rows = stmt.query_map(params![s_ts], |r| {
+            let rows = stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
                     RawOverheadSpanRow {
-                        span_id: r.get(1)?,
-                        parent_span_id: r.get(2)?,
-                        is_engram_overhead: r.get::<_, i64>(3)? != 0,
-                        duration_ms: r.get(4)?,
+                        span_id: r.get(2)?,
+                        parent_span_id: r.get(3)?,
+                        is_engram_overhead: r.get::<_, i64>(4)? != 0,
+                        duration_ms: r.get(5)?,
                     },
                 ))
             })?;
             for item in rows {
-                let (sid, row) = item?;
-                by_session.entry(sid).or_default().push(row);
+                let (sid, started_at, row) = item?;
+                let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                if st_dt >= sdt {
+                    by_session.entry(sid).or_default().push(row);
+                }
             }
         }
         None => {
@@ -1468,28 +1490,161 @@ impl InsightsStore {
         )?;
         // Update session lifecycle only on newly inserted events while still 'active'
         // (never clobber finalized sessions, and never stamp 'completed' when events were dropped).
-        if changed == 1 {
-            if event.event_type == crate::insights::agent::AgentEventType::SessionStart {
-                tx.execute(
-                    "UPDATE insights_sessions SET started_at = ?2
-                     WHERE session_id = ?1 AND status = 'active' AND started_at > ?2",
-                    params![event.session_id, norm_ts],
-                )?;
-            } else if event.event_type == crate::insights::agent::AgentEventType::SessionEnd {
-                let final_status = ses_status_str.unwrap_or("completed");
-                tx.execute(
-                    "UPDATE insights_sessions
-                     SET status = CASE WHEN ?2 = 'completed' AND dropped_events_count > 0 THEN 'partial' ELSE ?2 END,
-                         ended_at = ?3,
-                         e2e_duration_ms = COALESCE(?4, e2e_duration_ms)
-                     WHERE session_id = ?1 AND status = 'active'",
+        if changed == 0 {
+            let redacted_err = event.error_code.as_deref().map(redact_diagnostic);
+            let mut stmt = tx.prepare(
+                "SELECT event_id, session_id, parent_event_id, request_id, provider, model,
+                        event_type, timestamp, input_tokens, output_tokens, cached_input_tokens,
+                        cache_write_input_tokens, cached_output_tokens, tool_name, tool_origin,
+                        tool_success, retry_number, duration_ms, currency, cost_micros,
+                        cost_is_estimate, cost_trust_boundary, error_code, evidence_level,
+                        source_adapter, schema_version, idempotency_key, session_status
+                 FROM insights_agent_events
+                 WHERE idempotency_key = ?1
+                    OR (source_adapter = ?2 AND session_id = ?3 AND event_id = ?4)",
+            )?;
+            let matches: Vec<bool> = stmt
+                .query_map(
                     params![
+                        idem_key,
+                        event.source_adapter,
                         event.session_id,
-                        final_status,
-                        norm_ts,
-                        event.duration_ms,
+                        event.event_id
                     ],
+                    |r| {
+                        let norm_bits = |v: Option<f64>| {
+                            v.map(|d| {
+                                if d == 0.0 {
+                                    0.0f64.to_bits()
+                                } else {
+                                    d.to_bits()
+                                }
+                            })
+                        };
+                        let same = r.get::<_, String>(0)? == event.event_id
+                            && r.get::<_, String>(1)? == event.session_id
+                            && r.get::<_, Option<String>>(2)? == event.parent_event_id
+                            && r.get::<_, Option<String>>(3)? == event.request_id
+                            && r.get::<_, Option<String>>(4)?
+                                == event.provider.as_ref().map(|p| p.as_str().to_string())
+                            && r.get::<_, Option<String>>(5)? == event.model
+                            && r.get::<_, String>(6)? == event.event_type.as_str()
+                            && r.get::<_, String>(7)? == norm_ts
+                            && r.get::<_, Option<i64>>(8)? == in_t
+                            && r.get::<_, Option<i64>>(9)? == out_t
+                            && r.get::<_, Option<i64>>(10)? == cr_t
+                            && r.get::<_, Option<i64>>(11)? == cw_t
+                            && r.get::<_, Option<i64>>(12)? == co_t
+                            && r.get::<_, Option<String>>(13)? == event.tool_name
+                            && r.get::<_, Option<String>>(14)? == event.tool_origin
+                            && r.get::<_, Option<i64>>(15)? == event.tool_success.map(i64::from)
+                            && r.get::<_, Option<i64>>(16)? == event.retry_number.map(i64::from)
+                            && norm_bits(r.get::<_, Option<f64>>(17)?)
+                                == norm_bits(event.duration_ms)
+                            && r.get::<_, Option<String>>(18)? == event.currency
+                            && r.get::<_, Option<i64>>(19)? == cost_m
+                            && r.get::<_, Option<i64>>(20)?
+                                == event.cost_is_estimate.map(i64::from)
+                            && r.get::<_, Option<String>>(21)? == event.cost_trust_boundary
+                            && r.get::<_, Option<String>>(22)? == redacted_err
+                            && r.get::<_, String>(23)? == event.evidence_level.as_str()
+                            && r.get::<_, String>(24)? == event.source_adapter
+                            && r.get::<_, String>(25)? == event.schema_version
+                            && r.get::<_, String>(26)? == idem_key
+                            && r.get::<_, Option<String>>(27)? == ses_status_str.map(String::from);
+                        Ok(same)
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            if matches.len() != 1 || !matches[0] {
+                return Err(InsightsStoreError::Validation(format!(
+                    "Conflicting duplicate agent event for session '{}' event '{}' (original event preserved)",
+                    event.session_id, event.event_id
+                )));
+            }
+        } else if event.event_type == crate::insights::agent::AgentEventType::SessionStart {
+            tx.execute(
+                "UPDATE insights_sessions SET started_at = ?2
+                 WHERE session_id = ?1 AND status = 'active' AND started_at > ?2",
+                params![event.session_id, norm_ts],
+            )?;
+        } else if event.event_type == crate::insights::agent::AgentEventType::SessionEnd {
+            let final_status = match ses_status_str {
+                Some("active") | None => "completed",
+                Some(s) => s,
+            };
+            let updated = tx.execute(
+                "UPDATE insights_sessions
+                 SET status = CASE WHEN ?2 = 'completed' AND dropped_events_count > 0 THEN 'partial' ELSE ?2 END,
+                     ended_at = ?3,
+                     e2e_duration_ms = COALESCE(?4, e2e_duration_ms)
+                 WHERE session_id = ?1 AND status = 'active'",
+                params![event.session_id, final_status, norm_ts, event.duration_ms,],
+            )?;
+            if updated == 0 {
+                // Check whether the newly inserted SESSION_END conflicts with any prior
+                // SESSION_END in the same session; if so, downgrade a 'completed' session
+                // to 'partial' without overwriting ended_at/e2e_duration_ms or deleting rows.
+                let norm_bits = |v: Option<f64>| {
+                    v.map(|d| {
+                        if d == 0.0 {
+                            0.0f64.to_bits()
+                        } else {
+                            d.to_bits()
+                        }
+                    })
+                };
+                let redacted_err = event.error_code.as_deref().map(redact_diagnostic);
+                let mut stmt = tx.prepare(
+                    "SELECT provider, model, timestamp, input_tokens, output_tokens,
+                            cached_input_tokens, cache_write_input_tokens, cached_output_tokens,
+                            duration_ms, currency, cost_micros, cost_is_estimate,
+                            cost_trust_boundary, error_code, evidence_level, session_status
+                     FROM insights_agent_events
+                     WHERE session_id = ?1 AND event_type = 'SESSION_END'
+                       AND NOT (source_adapter = ?2 AND event_id = ?3)",
                 )?;
+                let has_conflict = stmt
+                    .query_map(
+                        params![event.session_id, event.source_adapter, event.event_id],
+                        |r| {
+                            let existing_status = r.get::<_, Option<String>>(15)?;
+                            let norm_existing_status =
+                                existing_status.as_deref().unwrap_or("completed");
+                            let same = r.get::<_, Option<String>>(0)?
+                                == event.provider.as_ref().map(|p| p.as_str().to_string())
+                                && r.get::<_, Option<String>>(1)? == event.model
+                                && r.get::<_, String>(2)? == norm_ts
+                                && r.get::<_, Option<i64>>(3)? == in_t
+                                && r.get::<_, Option<i64>>(4)? == out_t
+                                && r.get::<_, Option<i64>>(5)? == cr_t
+                                && r.get::<_, Option<i64>>(6)? == cw_t
+                                && r.get::<_, Option<i64>>(7)? == co_t
+                                && norm_bits(r.get::<_, Option<f64>>(8)?)
+                                    == norm_bits(event.duration_ms)
+                                && r.get::<_, Option<String>>(9)? == event.currency
+                                && r.get::<_, Option<i64>>(10)? == cost_m
+                                && r.get::<_, Option<i64>>(11)?
+                                    == event.cost_is_estimate.map(i64::from)
+                                && r.get::<_, Option<String>>(12)? == event.cost_trust_boundary
+                                && r.get::<_, Option<String>>(13)? == redacted_err
+                                && r.get::<_, String>(14)? == event.evidence_level.as_str()
+                                && norm_existing_status == final_status;
+                            Ok(!same)
+                        },
+                    )?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .any(|c| c);
+                drop(stmt);
+                if has_conflict || final_status != "completed" {
+                    tx.execute(
+                        "UPDATE insights_sessions SET status = 'partial'
+                         WHERE session_id = ?1 AND status = 'completed'",
+                        params![event.session_id],
+                    )?;
+                }
             }
         }
         tx.commit()?;

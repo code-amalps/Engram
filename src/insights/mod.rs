@@ -44,9 +44,9 @@ pub use agent_report::{
     AdapterStatusEntry, AdaptersListReport, AgentCurrencyCost, AgentEfficiencyDelta,
     AgentStatsReport, AgentTokenTotals, EfficiencyReport, EvidenceTokenDelta,
     ReconciliationSummary, TelemetryCoverage, build_agent_stats_report, build_efficiency_report,
-    export_agent_events_csv, format_adapter_status, format_adapters_list,
-    format_agent_stats_report, format_efficiency_report, ingest_agent_events_file, list_adapters,
-    purge_agent_telemetry_confirmed, set_adapter_enabled,
+    export_agent_events_csv, export_agent_events_csv_filtered, format_adapter_status,
+    format_adapters_list, format_agent_stats_report, format_efficiency_report,
+    ingest_agent_events_file, list_adapters, purge_agent_telemetry_confirmed, set_adapter_enabled,
 };
 pub use comparison::{
     ComparisonDescriptor, CounterfactualPair, IncompatibilityReason, PairEvaluationResult,
@@ -68,9 +68,9 @@ pub use report::{
     SessionDetailReport, SessionListReport, SpanSummary, StatsCompareReport, StatsExplainReport,
     StatsExportBundle, StatsSummaryReport, TokenEvidenceGroup, TokenMeasurementSummary,
     build_stats_summary, compare_pair_file, compare_persisted_sessions, explain_metrics,
-    export_stats, format_compare_report, format_explain_report, format_session_detail,
-    format_stats_summary, insights_status, list_sessions, purge_insights_confirmed, session_detail,
-    set_insights_enabled, validate_export_path,
+    export_stats, export_stats_filtered, format_compare_report, format_explain_report,
+    format_session_detail, format_stats_summary, insights_status, list_sessions,
+    purge_insights_confirmed, session_detail, set_insights_enabled, validate_export_path,
 };
 pub use schema::{
     CacheRateFallbackPolicy, CanonicalTokenUsage, ContextTokenBreakdown, CostBreakdown,

@@ -383,7 +383,9 @@ fn is_valid_lower_sha256_hex(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn validate_status_filter(status_filter: Option<&str>) -> Result<(), InsightsStoreError> {
+pub(crate) fn validate_status_filter(
+    status_filter: Option<&str>,
+) -> Result<(), InsightsStoreError> {
     if let Some(st) = status_filter
         && !matches!(
             st,
@@ -820,46 +822,55 @@ fn build_operation_summary(
     } else {
         "sp.span_kind = ?1".to_string()
     };
-    let mut sql = format!(
-        "SELECT sp.status, sp.duration_ms, sp.metadata_json
+    let since_dt = match since {
+        Some(s_ts) => Some(
+            DateTime::parse_from_rfc3339(s_ts)
+                .map_err(|e| {
+                    InsightsStoreError::Validation(format!(
+                        "Invalid RFC-3339 --since timestamp: {e}"
+                    ))
+                })?
+                .with_timezone(&Utc),
+        ),
+        None => None,
+    };
+    let sql = format!(
+        "SELECT sp.status, sp.duration_ms, sp.metadata_json, s.started_at, s.session_id
          FROM insights_spans sp
          JOIN insights_sessions s ON s.session_id = sp.session_id
          WHERE s.status = 'completed' AND {kind_predicate}"
     );
     let mut rows_data: Vec<(String, Option<f64>, Option<String>)> = Vec::new();
-    if span_kind == "mcp_call" {
-        if let Some(since_ts) = since {
-            sql.push_str(" AND s.started_at >= ?1");
-            let mut stmt = conn.prepare(&sql)?;
-            let iter =
-                stmt.query_map(params![since_ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            for row in iter {
-                rows_data.push(row?);
-            }
-        } else {
-            let mut stmt = conn.prepare(&sql)?;
-            let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-            for row in iter {
-                rows_data.push(row?);
-            }
-        }
-    } else if let Some(since_ts) = since {
-        sql.push_str(" AND s.started_at >= ?2");
-        let mut stmt = conn.prepare(&sql)?;
-        let iter = stmt.query_map(params![span_kind, since_ts], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
-        for row in iter {
-            rows_data.push(row?);
-        }
+    let mut stmt = conn.prepare(&sql)?;
+    let bind_vals: Vec<rusqlite::types::Value> = if span_kind == "mcp_call" {
+        Vec::new()
     } else {
-        let mut stmt = conn.prepare(&sql)?;
-        let iter = stmt.query_map(params![span_kind], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?;
-        for row in iter {
-            rows_data.push(row?);
+        vec![rusqlite::types::Value::Text(span_kind.to_string())]
+    };
+    let raw_iter = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<f64>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+        ))
+    })?;
+    for row in raw_iter {
+        let (st, dur, meta_opt, started_at, sid) = row?;
+        if let Some(sdt) = since_dt {
+            let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                .map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            if st_dt < sdt {
+                continue;
+            }
         }
+        rows_data.push((st, dur, meta_opt));
     }
     if rows_data.is_empty() {
         return Ok(None);
@@ -970,24 +981,47 @@ pub fn build_stats_summary(
         });
     };
 
-    // Session status counts (all matching sessions).
+    // Session status counts (all matching sessions; UTC-instant comparison for `--since`).
+    let since_dt = match since_norm.as_deref() {
+        Some(s_ts) => Some(
+            DateTime::parse_from_rfc3339(s_ts)
+                .map_err(|e| {
+                    InsightsStoreError::Validation(format!(
+                        "Invalid RFC-3339 --since timestamp: {e}"
+                    ))
+                })?
+                .with_timezone(&Utc),
+        ),
+        None => None,
+    };
     let mut sessions = SessionCounts::default();
     let mut session_rows: Vec<(String, i64)> = Vec::new();
-    if let Some(ref s_ts) = since_norm {
-        let mut stmt = conn.prepare(
-            "SELECT status, dropped_events_count FROM insights_sessions WHERE started_at >= ?1",
-        )?;
-        let iter = stmt.query_map(params![s_ts], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        for row in iter {
-            session_rows.push(row?);
+    let mut stmt = conn.prepare(
+        "SELECT status, dropped_events_count, started_at, session_id FROM insights_sessions",
+    )?;
+    let iter = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    for row in iter {
+        let (st, dropped, started_at, sid) = row?;
+        if let Some(sdt) = since_dt {
+            let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                .map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            if st_dt < sdt {
+                continue;
+            }
         }
-    } else {
-        let mut stmt =
-            conn.prepare("SELECT status, dropped_events_count FROM insights_sessions")?;
-        let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        for row in iter {
-            session_rows.push(row?);
-        }
+        session_rows.push((st, dropped));
     }
     for (st, dropped_i64) in session_rows {
         sessions.total += 1;
@@ -1039,33 +1073,47 @@ pub fn build_stats_summary(
         Option<i64>,
     );
     let mut tok_rows: Vec<RawTokenAggRow> = Vec::new();
-    if let Some(ref s_ts) = since_norm {
+    if let Some(sdt) = since_dt {
         let mut stmt = conn.prepare(
             "SELECT t.evidence_level, t.uncached_input_tokens, t.cache_read_input_tokens,
                     t.cache_write_input_tokens, t.output_tokens,
                     t.provider_reported_total_input_tokens, t.derived_total_input_tokens,
                     t.provider_reported_total_tokens, t.context_retrieved_tokens,
-                    t.context_excluded_tokens
+                    t.context_excluded_tokens, s.started_at, s.session_id
              FROM insights_token_measurements t
              JOIN insights_sessions s ON s.session_id = t.session_id
-             WHERE s.status = 'completed' AND s.started_at >= ?1",
+             WHERE s.status = 'completed'",
         )?;
-        let iter = stmt.query_map(params![s_ts], |r| {
+        let iter = stmt.query_map([], |r| {
             Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
+                (
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<i64>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
+                    r.get::<_, Option<i64>>(9)?,
+                ),
+                r.get::<_, String>(10)?,
+                r.get::<_, String>(11)?,
             ))
         })?;
         for row in iter {
-            tok_rows.push(row?);
+            let (raw, started_at, sid) = row?;
+            let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                .map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            if st_dt >= sdt {
+                tok_rows.push(raw);
+            }
         }
     } else {
         let mut stmt = conn.prepare(
@@ -1191,12 +1239,34 @@ pub fn build_stats_summary(
          JOIN insights_sessions s ON s.session_id = c.session_id
          WHERE s.status = 'completed'"
     );
+    let cost_sql_with_ts = format!(
+        "SELECT {COST_RECORD_SELECT_COLS}, s.started_at AS __s_started_at, s.session_id AS __s_session_id
+         FROM insights_cost_records c
+         JOIN insights_sessions s ON s.session_id = c.session_id
+         WHERE s.status = 'completed'"
+    );
     let mut cost_rows: Vec<RawCostRow> = Vec::new();
-    if let Some(ref s_ts) = since_norm {
-        let mut stmt = conn.prepare(&format!("{cost_sql_base} AND s.started_at >= ?1"))?;
-        let iter = stmt.query_map(params![s_ts], read_raw_cost_row)?;
+    if let Some(sdt) = since_dt {
+        let mut stmt = conn.prepare(&cost_sql_with_ts)?;
+        let iter = stmt.query_map([], |r| {
+            Ok((
+                read_raw_cost_row(r)?,
+                r.get::<_, String>("__s_started_at")?,
+                r.get::<_, String>("__s_session_id")?,
+            ))
+        })?;
         for row in iter {
-            cost_rows.push(row?);
+            let (raw, started_at, sid) = row?;
+            let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                .map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            if st_dt >= sdt {
+                cost_rows.push(raw);
+            }
         }
     } else {
         let mut stmt = conn.prepare(&cost_sql_base)?;
@@ -1246,13 +1316,23 @@ pub fn build_stats_summary(
         }
     }
 
-    let pair_count: u64 = if let Some(ref s_ts) = since_norm {
-        conn.query_row(
-            "SELECT COUNT(*) FROM insights_comparison_pairs WHERE created_at >= ?1",
-            params![s_ts],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|c| c.max(0) as u64)?
+    let pair_count: u64 = if let Some(sdt) = since_dt {
+        let mut stmt = conn.prepare("SELECT pair_id, created_at FROM insights_comparison_pairs")?;
+        let mut cnt = 0u64;
+        for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (pid, created_at) = row?;
+            let dt = DateTime::parse_from_rfc3339(&created_at)
+                .map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid RFC-3339 created_at on pair '{pid}': {e}"
+                    ))
+                })?
+                .with_timezone(&Utc);
+            if dt >= sdt {
+                cnt += 1;
+            }
+        }
+        cnt
     } else {
         conn.query_row("SELECT COUNT(*) FROM insights_comparison_pairs", [], |r| {
             r.get::<_, i64>(0)
@@ -1575,31 +1655,111 @@ fn build_session_detail_from_conn(
     })
 }
 
-fn query_sessions_bounded(
+pub(crate) fn query_sessions_bounded(
     conn: &Connection,
+    session_filter: Option<&str>,
     status_filter: Option<&str>,
     since: Option<&str>,
     offset: usize,
     limit: usize,
 ) -> Result<(u64, Vec<StoredSessionSummary>), InsightsStoreError> {
     validate_status_filter(status_filter)?;
+    if limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
     let mut clauses = Vec::new();
     let mut binds: Vec<String> = Vec::new();
+    if let Some(sid) = session_filter {
+        binds.push(sid.to_string());
+        clauses.push(format!("session_id = ?{}", binds.len()));
+    }
     if let Some(st) = status_filter
         && st != "all"
     {
         binds.push(st.to_string());
         clauses.push(format!("status = ?{}", binds.len()));
     }
-    if let Some(s_ts) = since {
-        binds.push(s_ts.to_string());
-        clauses.push(format!("started_at >= ?{}", binds.len()));
-    }
     let where_sql = if clauses.is_empty() {
         String::new()
     } else {
         format!(" WHERE {}", clauses.join(" AND "))
     };
+    let lim = limit.min(1000);
+
+    // When `since` is supplied, filter and sort by parsed UTC instants (nanosecond-exact)
+    // so mixed stored RFC-3339 forms (`+00:00`, `.000000Z`, `AutoSi`, `Nanos`) never leak
+    // or misorder across SQLite lexicographical comparisons.
+    if let Some(s_ts) = since {
+        let since_dt = DateTime::parse_from_rfc3339(s_ts)
+            .map_err(|e| {
+                InsightsStoreError::Validation(format!("Invalid RFC-3339 --since timestamp: {e}"))
+            })?
+            .with_timezone(&Utc);
+        let list_sql = format!(
+            "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
+                    status, incomplete_reason, started_at, ended_at,
+                    e2e_duration_ms, dropped_events_count
+             FROM insights_sessions{where_sql}"
+        );
+        let mut stmt = conn.prepare(&list_sql)?;
+        let param_vals: Vec<rusqlite::types::Value> = binds
+            .into_iter()
+            .map(rusqlite::types::Value::Text)
+            .collect();
+        let mut parsed: Vec<(DateTime<Utc>, StoredSessionSummary)> = stmt
+            .query_map(rusqlite::params_from_iter(param_vals), |r| {
+                Ok((
+                    StoredSessionSummary {
+                        session_id: r.get(0)?,
+                        repo_id: r.get(1)?,
+                        revision: r.get(2)?,
+                        runtime_id: r.get(3)?,
+                        arm: r.get(4)?,
+                        pair_id: r.get(5)?,
+                        status: r.get(6)?,
+                        incomplete_reason: r.get(7)?,
+                        started_at: r.get(8)?,
+                        ended_at: r.get(9)?,
+                        e2e_duration_ms: r.get(10)?,
+                        dropped_events_count: 0,
+                    },
+                    r.get::<_, i64>(11)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .map(|(mut s, dropped)| {
+                if dropped < 0 {
+                    return Err(InsightsStoreError::CorruptedDatabase(format!(
+                        "Negative dropped_events_count ({dropped}) on session '{}'",
+                        s.session_id
+                    )));
+                }
+                s.dropped_events_count = dropped as u64;
+                let dt = DateTime::parse_from_rfc3339(&s.started_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{}': {e}",
+                            s.session_id
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                Ok((dt, s))
+            })
+            .collect::<Result<Vec<_>, InsightsStoreError>>()?;
+        parsed.retain(|(dt, _)| *dt >= since_dt);
+        parsed.sort_by(|(da, sa), (db, sb)| {
+            da.cmp(db).then_with(|| sa.session_id.cmp(&sb.session_id))
+        });
+        let total = parsed.len() as u64;
+        let page = parsed
+            .into_iter()
+            .skip(offset)
+            .take(lim)
+            .map(|(_, s)| s)
+            .collect();
+        return Ok((total, page));
+    }
 
     let count_sql = format!("SELECT COUNT(*) FROM insights_sessions{where_sql}");
     let total: u64 = conn
@@ -1608,10 +1768,7 @@ fn query_sessions_bounded(
         })
         .map(|c| c.max(0) as u64)?;
 
-    if limit == 0 {
-        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
-    }
-    let lim = limit.min(1000) as i64;
+    let lim_sql = lim as i64;
     let off = i64::try_from(offset).unwrap_or(i64::MAX);
     let list_sql = format!(
         "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
@@ -1628,7 +1785,7 @@ fn query_sessions_bounded(
         .into_iter()
         .map(rusqlite::types::Value::Text)
         .collect();
-    all_params.push(rusqlite::types::Value::Integer(lim));
+    all_params.push(rusqlite::types::Value::Integer(lim_sql));
     all_params.push(rusqlite::types::Value::Integer(off));
     let rows = stmt
         .query_map(rusqlite::params_from_iter(all_params), |r| {
@@ -1683,8 +1840,14 @@ pub fn list_sessions(
             sessions: Vec::new(),
         });
     };
-    let (total_matching, sessions) =
-        query_sessions_bounded(&conn, status_filter, since_norm.as_deref(), offset, limit)?;
+    let (total_matching, sessions) = query_sessions_bounded(
+        &conn,
+        None,
+        status_filter,
+        since_norm.as_deref(),
+        offset,
+        limit,
+    )?;
     Ok(SessionListReport {
         schema_version: STATS_REPORT_SCHEMA_VERSION.to_string(),
         total_matching,
@@ -2456,6 +2619,33 @@ pub fn export_stats(
     offset: usize,
     limit: usize,
 ) -> Result<ExportResult, InsightsStoreError> {
+    export_stats_filtered(
+        root,
+        format,
+        output,
+        force,
+        None,
+        status_filter,
+        since,
+        offset,
+        limit,
+    )
+}
+
+/// Export persisted sessions filtered consistently by session, status, start time, and page window.
+/// Embedded `agent_events` in JSON exports are restricted strictly to the selected `sessions` page.
+#[allow(clippy::too_many_arguments)]
+pub fn export_stats_filtered(
+    root: &Path,
+    format: &str,
+    output: &Path,
+    force: bool,
+    session_filter: Option<&str>,
+    status_filter: Option<&str>,
+    since: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<ExportResult, InsightsStoreError> {
     let fmt = format.trim().to_ascii_lowercase();
     if fmt != "json" && fmt != "csv" {
         return Err(InsightsStoreError::Validation(format!(
@@ -2474,8 +2664,14 @@ pub fn export_stats(
     {
         None => (0u64, Vec::new(), None, None),
         Some(conn) => {
-            let (total, rows) =
-                query_sessions_bounded(&conn, status_filter, since_norm.as_deref(), offset, limit)?;
+            let (total, rows) = query_sessions_bounded(
+                &conn,
+                session_filter,
+                status_filter,
+                since_norm.as_deref(),
+                offset,
+                limit,
+            )?;
             let mut seen_invoice_bindings = BTreeSet::new();
             let mut dets = Vec::with_capacity(rows.len());
             for row in rows {
@@ -2487,20 +2683,26 @@ pub fn export_stats(
                 )?);
             }
             const MAX_EXPORT_AGENT_EVENTS: usize = 100_000;
-            let mut a_events = crate::insights::agent_report::load_validated_agent_events(
-                &conn,
-                None,
-                since_norm.as_deref(),
-                Some(MAX_EXPORT_AGENT_EVENTS + 1),
-            )?;
-            let truncated = a_events.len() > MAX_EXPORT_AGENT_EVENTS;
-            if truncated {
-                a_events.truncate(MAX_EXPORT_AGENT_EVENTS);
-            }
-            let (opt_agent, opt_trunc) = if a_events.is_empty() {
-                (None, None)
+            let (opt_agent, opt_trunc) = if fmt == "json" {
+                let selected_ids: BTreeSet<&str> =
+                    dets.iter().map(|d| d.session.session_id.as_str()).collect();
+                let mut a_events =
+                    crate::insights::agent_report::load_validated_agent_events_for_sessions(
+                        &conn,
+                        &selected_ids,
+                        Some(MAX_EXPORT_AGENT_EVENTS + 1),
+                    )?;
+                let truncated = a_events.len() > MAX_EXPORT_AGENT_EVENTS;
+                if truncated {
+                    a_events.truncate(MAX_EXPORT_AGENT_EVENTS);
+                }
+                if a_events.is_empty() {
+                    (None, None)
+                } else {
+                    (Some(a_events), Some(truncated))
+                }
             } else {
-                (Some(a_events), Some(truncated))
+                (None, None)
             };
             (total, dets, opt_agent, opt_trunc)
         }

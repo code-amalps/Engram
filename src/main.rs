@@ -455,7 +455,7 @@ pub enum StatsAction {
         /// Optional agent session ID filter
         #[arg(long)]
         session: Option<String>,
-        /// Filter events at or after this RFC-3339 timestamp
+        /// Include full sessions that have at least one agent event at or after this RFC-3339 timestamp
         #[arg(long)]
         since: Option<String>,
     },
@@ -464,7 +464,7 @@ pub enum StatsAction {
         /// Optional treatment/target agent session ID filter
         #[arg(long)]
         session: Option<String>,
-        /// Filter events at or after this RFC-3339 timestamp
+        /// Include full sessions that have at least one agent event at or after this RFC-3339 timestamp
         #[arg(long)]
         since: Option<String>,
         /// Optional baseline session ID to compare against `--session`
@@ -485,10 +485,13 @@ pub enum StatsAction {
         /// Export canonical agent telemetry events CSV schema instead of session summary CSV
         #[arg(long)]
         agent: bool,
+        /// Filter exported sessions (and embedded/CSV agent events) by exact session ID
+        #[arg(long)]
+        session: Option<String>,
         /// Filter exported sessions by status
         #[arg(long)]
         status: Option<String>,
-        /// Filter exported sessions started at or after this RFC-3339 timestamp
+        /// Filter exported sessions (and embedded/CSV agent events) to sessions with started_at >= this RFC-3339 timestamp (differs from `stats agent --since`, which matches any event >= timestamp)
         #[arg(long)]
         since: Option<String>,
         /// Pagination offset
@@ -3098,6 +3101,7 @@ fn run() -> Result<()> {
                 output,
                 force,
                 agent,
+                session,
                 status,
                 since: exp_since,
                 offset,
@@ -3118,25 +3122,23 @@ fn run() -> Result<()> {
                             "Flag --agent on `stats export` currently applies to `--format csv` (JSON export already embeds `agent_events` automatically)"
                         ));
                     }
-                    if status.is_some() || offset != 0 {
-                        return Err(anyhow!(
-                            "Flags --status and --offset are not supported with `stats export --agent`"
-                        ));
-                    }
-                    insights::export_agent_events_csv(
+                    insights::export_agent_events_csv_filtered(
                         root,
                         &output,
                         force,
-                        None,
+                        session.as_deref(),
+                        status.as_deref(),
                         effective_since,
+                        offset,
                         limit,
                     )?
                 } else {
-                    insights::export_stats(
+                    insights::export_stats_filtered(
                         root,
                         export_format,
                         &output,
                         force,
+                        session.as_deref(),
                         status.as_deref(),
                         effective_since,
                         offset,

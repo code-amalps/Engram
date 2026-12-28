@@ -21,6 +21,7 @@ pub mod config;
 pub mod evidence;
 pub mod privacy;
 pub mod recorder;
+pub mod report;
 pub mod schema;
 pub mod store;
 
@@ -42,6 +43,16 @@ pub use evidence::{
 };
 pub use privacy::{METADATA_ALLOWLIST, hash_identifier, redact_diagnostic, sanitize_span_metadata};
 pub use recorder::{InsightsRecorder, current_active_context, record_observable_span};
+pub use report::{
+    CostRecordSummary, CurrencyCostSummary, ExportResult, InsightsStatusReport, MetricExplanation,
+    OperationSummary, STATS_EXPORT_SCHEMA_VERSION, STATS_REPORT_SCHEMA_VERSION,
+    SessionDetailReport, SessionListReport, SpanSummary, StatsCompareReport, StatsExplainReport,
+    StatsExportBundle, StatsSummaryReport, TokenEvidenceGroup, TokenMeasurementSummary,
+    build_stats_summary, compare_pair_file, compare_persisted_sessions, explain_metrics,
+    export_stats, format_compare_report, format_explain_report, format_session_detail,
+    format_stats_summary, insights_status, list_sessions, purge_insights_confirmed, session_detail,
+    set_insights_enabled, validate_export_path,
+};
 pub use schema::{
     CacheRateFallbackPolicy, CanonicalTokenUsage, ContextTokenBreakdown, CostBreakdown,
     CostEvidenceKind, EstimatedCostRecord, InvoiceAuthorityVerifier, InvoiceVerificationEvidence,

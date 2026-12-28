@@ -13,12 +13,11 @@
 
 use crate::empirical_live::budget::MicroDollars;
 use crate::insights::comparison::{CounterfactualPair, IncompatibilityReason};
-use crate::insights::evidence::{EvidenceLevel, InsightsError, MeasurementSource, MetricValue};
+use crate::insights::evidence::{EvidenceLevel, InsightsError, MeasurementSource};
 use crate::insights::privacy::{hash_identifier, redact_diagnostic, sanitize_span_metadata};
 use crate::insights::schema::{
-    CanonicalTokenUsage, CostBreakdown, CostEvidenceKind, EstimatedCostRecord,
-    InvoiceVerificationEvidence, PricingSnapshot, ProviderKind, canonical_pricing_sha256,
-    canonical_usage_sha256,
+    CanonicalTokenUsage, CostBreakdown, CostEvidenceKind, InvoiceVerificationEvidence,
+    PricingSnapshot, ProviderKind, canonical_pricing_sha256, canonical_usage_sha256,
 };
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -220,7 +219,7 @@ pub struct PurgeReport {
 }
 
 /// Summary returned by [`purge_insights_files`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PurgeFilesReport {
     pub removed_files: Vec<String>,
 }
@@ -1139,142 +1138,7 @@ impl InsightsStore {
         &self,
         measurement_id: &str,
     ) -> Result<CanonicalTokenUsage, InsightsStoreError> {
-        let row_tuple = self
-            .conn
-            .query_row(
-                "SELECT evidence_level, provider, model_id, response_id, tokenizer_id, tokenizer_version,
-                        tokenizer_is_exact, uncached_input_tokens, cache_read_input_tokens,
-                        cache_write_input_tokens, output_tokens,
-                        provider_reported_total_input_tokens, derived_total_input_tokens,
-                        provider_reported_total_tokens, measured_at, usage_sha256
-                 FROM insights_token_measurements WHERE measurement_id = ?1",
-                params![measurement_id],
-                |r| {
-                    let ev_str: String = r.get(0)?;
-                    let provider = r.get::<_, Option<String>>(1)?.map(|p| match p.as_str() {
-                        "anthropic" => ProviderKind::Anthropic,
-                        "openai" => ProviderKind::OpenAi,
-                        other => ProviderKind::Other(other.to_string()),
-                    });
-                    let measured_str: String = r.get(14)?;
-                    let tok_exact_raw: Option<i64> = r.get(6)?;
-                    let uncached_raw: Option<i64> = r.get(7)?;
-                    let read_raw: Option<i64> = r.get(8)?;
-                    let write_raw: Option<i64> = r.get(9)?;
-                    let output_raw: Option<i64> = r.get(10)?;
-                    let rep_in_raw: Option<i64> = r.get(11)?;
-                    let der_in_raw: Option<i64> = r.get(12)?;
-                    let rep_tot_raw: Option<i64> = r.get(13)?;
-                    Ok((
-                        ev_str,
-                        provider,
-                        r.get::<_, Option<String>>(2)?,
-                        r.get::<_, Option<String>>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, Option<String>>(5)?,
-                        tok_exact_raw,
-                        r.get::<_, String>(15)?,
-                        measured_str,
-                        (
-                            uncached_raw,
-                            read_raw,
-                            write_raw,
-                            output_raw,
-                            rep_in_raw,
-                            der_in_raw,
-                            rep_tot_raw,
-                        ),
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(|| {
-                InsightsStoreError::NotFound(format!("Measurement '{measurement_id}'"))
-            })?;
-
-        let (
-            ev_str,
-            provider,
-            model_id,
-            response_id,
-            tokenizer_id,
-            tokenizer_version,
-            tok_exact_raw,
-            stored_sha,
-            measured_str,
-            raw_nums,
-        ) = row_tuple;
-        let evidence_level = parse_evidence_level(&ev_str)
-            .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
-        let tokenizer_is_exact = match tok_exact_raw {
-            None => None,
-            Some(0) => Some(false),
-            Some(1) => Some(true),
-            Some(other) => {
-                return Err(InsightsStoreError::CorruptedDatabase(format!(
-                    "Invalid boolean ({other}) in tokenizer_is_exact"
-                )));
-            }
-        };
-        let mut usage = CanonicalTokenUsage {
-            provider,
-            model_id,
-            response_id,
-            evidence_level,
-            tokenizer_id,
-            tokenizer_version,
-            tokenizer_is_exact,
-            uncached_input_tokens: None,
-            cache_read_input_tokens: None,
-            cache_write_input_tokens: None,
-            output_tokens: None,
-            provider_reported_total_input_tokens: None,
-            derived_total_input_tokens: None,
-            provider_reported_total_tokens: None,
-            raw_usage_metadata: None,
-            measured_at: None,
-        };
-        usage.measured_at = Some(parse_rfc3339_strict(
-            &measured_str,
-            "insights_token_measurements.measured_at",
-        )?);
-        usage.uncached_input_tokens = raw_nums
-            .0
-            .map(|n| from_sql_u64(n, "uncached_input_tokens"))
-            .transpose()?;
-        usage.cache_read_input_tokens = raw_nums
-            .1
-            .map(|n| from_sql_u64(n, "cache_read_input_tokens"))
-            .transpose()?;
-        usage.cache_write_input_tokens = raw_nums
-            .2
-            .map(|n| from_sql_u64(n, "cache_write_input_tokens"))
-            .transpose()?;
-        usage.output_tokens = raw_nums
-            .3
-            .map(|n| from_sql_u64(n, "output_tokens"))
-            .transpose()?;
-        usage.provider_reported_total_input_tokens = raw_nums
-            .4
-            .map(|n| from_sql_u64(n, "provider_reported_total_input_tokens"))
-            .transpose()?;
-        usage.derived_total_input_tokens = raw_nums
-            .5
-            .map(|n| from_sql_u64(n, "derived_total_input_tokens"))
-            .transpose()?;
-        usage.provider_reported_total_tokens = raw_nums
-            .6
-            .map(|n| from_sql_u64(n, "provider_reported_total_tokens"))
-            .transpose()?;
-
-        usage.validate()?;
-        let computed = canonical_usage_sha256(&usage);
-        if computed != stored_sha {
-            return Err(InsightsStoreError::CorruptedDatabase(format!(
-                "usage_sha256 mismatch reloading measurement '{measurement_id}'"
-            )));
-        }
-        Ok(usage)
+        load_token_usage_from_conn(&self.conn, measurement_id)
     }
 
     /// Reload a persisted [`CostBreakdown`] and validate it strictly against `usage`.
@@ -1283,160 +1147,7 @@ impl InsightsStore {
         cost_id: &str,
         usage: &CanonicalTokenUsage,
     ) -> Result<CostBreakdown, InsightsStoreError> {
-        let row = self
-            .conn
-            .query_row(
-                "SELECT currency, pricing_snapshot_json, usage_sha256, pricing_sha256,
-                        invoice_evidence_json, provider_reported_cost_micros,
-                        provider_billed_cost_micros,
-                        input_cost_micros, cache_read_cost_micros,
-                        cache_write_cost_micros, output_cost_micros,
-                        estimated_total_cost_micros, estimated_unavailable_reason,
-                        cost_evidence, is_estimate,
-                        invoice_verified, input_usage_evidence_level, measured_at
-                 FROM insights_cost_records WHERE cost_id = ?1",
-                params![cost_id],
-                |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                        r.get::<_, Option<i64>>(5)?,
-                        r.get::<_, Option<i64>>(6)?,
-                        r.get::<_, Option<i64>>(7)?,
-                        r.get::<_, Option<i64>>(8)?,
-                        r.get::<_, Option<i64>>(9)?,
-                        r.get::<_, Option<i64>>(10)?,
-                        r.get::<_, Option<i64>>(11)?,
-                        r.get::<_, Option<String>>(12)?,
-                        r.get::<_, String>(13)?,
-                        r.get::<_, i64>(14)?,
-                        r.get::<_, i64>(15)?,
-                        r.get::<_, String>(16)?,
-                        r.get::<_, String>(17)?,
-                    ))
-                },
-            )
-            .optional()?
-            .ok_or_else(|| InsightsStoreError::NotFound(format!("Cost record '{cost_id}'")))?;
-
-        let (
-            currency,
-            pricing_json,
-            usage_sha,
-            pricing_sha,
-            invoice_json,
-            reported_micros,
-            billed_micros,
-            input_micros,
-            read_micros,
-            write_micros,
-            out_micros,
-            est_micros,
-            est_unavail_reason,
-            cost_ev_str,
-            is_est_int,
-            inv_ver_int,
-            input_ev_str,
-            measured_str,
-        ) = row;
-        if reported_micros.is_some() {
-            return Err(InsightsStoreError::CorruptedDatabase(format!(
-                "Stored cost record '{cost_id}' contains provider_reported_cost_micros without provenance columns"
-            )));
-        }
-        let pricing: PricingSnapshot = serde_json::from_str(&pricing_json)
-            .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
-        let measured_at = Some(parse_rfc3339_strict(
-            &measured_str,
-            "insights_cost_records.measured_at",
-        )?);
-        let mut rebuilt =
-            crate::insights::accounting::calculate_cost_breakdown(usage, &pricing, measured_at);
-
-        let expected_unavail = rebuilt
-            .estimated_total_cost
-            .value
-            .unavailable_reason()
-            .map(|r| r.to_string());
-        let expected_in_sql = rebuilt
-            .input_cost_micros
-            .as_option()
-            .map(|m| to_sql_u64(m.0, "input_cost_micros"))
-            .transpose()?;
-        let expected_read_sql = rebuilt
-            .cache_read_cost_micros
-            .as_option()
-            .map(|m| to_sql_u64(m.0, "cache_read_cost_micros"))
-            .transpose()?;
-        let expected_write_sql = rebuilt
-            .cache_write_cost_micros
-            .as_option()
-            .map(|m| to_sql_u64(m.0, "cache_write_cost_micros"))
-            .transpose()?;
-        let expected_out_sql = rebuilt
-            .output_cost_micros
-            .as_option()
-            .map(|m| to_sql_u64(m.0, "output_cost_micros"))
-            .transpose()?;
-        let expected_est_sql = rebuilt
-            .estimated_total_cost
-            .value
-            .as_option()
-            .map(|m| to_sql_u64(m.0, "estimated_total_cost_micros"))
-            .transpose()?;
-        // Enforce stored buckets, flags, currency, unavailable reason, and hashes match recomputed values.
-        if rebuilt.currency != currency
-            || rebuilt.usage_sha256.as_deref() != Some(usage_sha.as_str())
-            || rebuilt.pricing_sha256.as_deref() != Some(pricing_sha.as_str())
-            || expected_in_sql != input_micros
-            || expected_read_sql != read_micros
-            || expected_write_sql != write_micros
-            || expected_out_sql != out_micros
-            || expected_est_sql != est_micros
-            || expected_unavail != est_unavail_reason
-            || cost_ev_str != "PRICING_TABLE_ESTIMATE"
-            || is_est_int != 1
-            || inv_ver_int != 0
-            || input_ev_str != usage.evidence_level.as_str()
-        {
-            return Err(InsightsStoreError::CorruptedDatabase(format!(
-                "Stored cost record '{cost_id}' does not match deterministic recalculation/provenance"
-            )));
-        }
-
-        match (invoice_json, billed_micros) {
-            (Some(inv_j), Some(b_m)) => {
-                let billed_u64 = from_sql_u64(b_m, "provider_billed_cost_micros")?;
-                let evidence: InvoiceVerificationEvidence = serde_json::from_str(&inv_j)
-                    .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
-                let src = MeasurementSource::invoice_verified_billing(
-                    evidence.provider.as_str(),
-                    Some(pricing.model_id.clone()),
-                    &evidence.invoice_id,
-                )?;
-                rebuilt.provider_billed_cost = crate::insights::evidence::MetricRecord::available(
-                    MicroDollars::from_micros(billed_u64),
-                    EvidenceLevel::ProviderVerified,
-                    src,
-                    Some(evidence.verified_at),
-                )?;
-                rebuilt.invoice_evidence = Some(evidence);
-            }
-            (None, None) => {}
-            _ => {
-                return Err(InsightsStoreError::CorruptedDatabase(format!(
-                    "Stored cost record '{cost_id}' has mismatched invoice_evidence_json / provider_billed_cost_micros"
-                )));
-            }
-        }
-
-        rebuilt.validate_against(usage)?;
-        let _: &EstimatedCostRecord = &rebuilt.estimated_total_cost;
-        let _: &MetricValue<MicroDollars> = &rebuilt.estimated_total_cost.value;
-        Ok(rebuilt)
+        load_cost_breakdown_from_conn(&self.conn, cost_id, usage)
     }
 
     /// Delete sessions (and cascading spans/measurements/costs/pairs) older than `retention_days`.
@@ -1492,6 +1203,273 @@ impl InsightsStore {
         self.conn.execute_batch(sql)?;
         Ok(())
     }
+
+    pub(crate) fn open_readonly_load_usage_for_compare(
+        conn: &Connection,
+        measurement_id: &str,
+    ) -> Result<CanonicalTokenUsage, InsightsStoreError> {
+        load_token_usage_from_conn(conn, measurement_id)
+    }
+
+    pub(crate) fn open_readonly_load_cost_for_compare(
+        conn: &Connection,
+        cost_id: &str,
+        usage: &CanonicalTokenUsage,
+    ) -> Result<CostBreakdown, InsightsStoreError> {
+        load_cost_breakdown_from_conn(conn, cost_id, usage)
+    }
+}
+
+fn load_token_usage_from_conn(
+    conn: &Connection,
+    measurement_id: &str,
+) -> Result<CanonicalTokenUsage, InsightsStoreError> {
+    let row_tuple = conn
+        .query_row(
+            "SELECT evidence_level, provider, model_id, response_id, tokenizer_id, tokenizer_version,
+                    tokenizer_is_exact, uncached_input_tokens, cache_read_input_tokens,
+                    cache_write_input_tokens, output_tokens,
+                    provider_reported_total_input_tokens, derived_total_input_tokens,
+                    provider_reported_total_tokens, measured_at, usage_sha256
+             FROM insights_token_measurements WHERE measurement_id = ?1",
+            params![measurement_id],
+            |r| {
+                let ev_str: String = r.get(0)?;
+                let provider = r.get::<_, Option<String>>(1)?.map(|p| match p.as_str() {
+                    "anthropic" => ProviderKind::Anthropic,
+                    "openai" => ProviderKind::OpenAi,
+                    other => ProviderKind::Other(other.to_string()),
+                });
+                Ok((
+                    ev_str,
+                    provider,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, String>(15)?,
+                    r.get::<_, String>(14)?,
+                    (
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
+                        r.get::<_, Option<i64>>(9)?,
+                        r.get::<_, Option<i64>>(10)?,
+                        r.get::<_, Option<i64>>(11)?,
+                        r.get::<_, Option<i64>>(12)?,
+                        r.get::<_, Option<i64>>(13)?,
+                    ),
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| InsightsStoreError::NotFound(format!("Measurement '{measurement_id}'")))?;
+    let (
+        ev_str,
+        provider,
+        model_id,
+        response_id,
+        tokenizer_id,
+        tokenizer_version,
+        tok_exact_raw,
+        stored_sha,
+        measured_str,
+        raw_nums,
+    ) = row_tuple;
+    let evidence_level = parse_evidence_level(&ev_str)
+        .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+    let tokenizer_is_exact = match tok_exact_raw {
+        None => None,
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(other) => {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Invalid boolean ({other}) in tokenizer_is_exact"
+            )));
+        }
+    };
+    let usage = CanonicalTokenUsage {
+        provider,
+        model_id,
+        response_id,
+        evidence_level,
+        tokenizer_id,
+        tokenizer_version,
+        tokenizer_is_exact,
+        uncached_input_tokens: raw_nums
+            .0
+            .map(|n| from_sql_u64(n, "uncached_input_tokens"))
+            .transpose()?,
+        cache_read_input_tokens: raw_nums
+            .1
+            .map(|n| from_sql_u64(n, "cache_read_input_tokens"))
+            .transpose()?,
+        cache_write_input_tokens: raw_nums
+            .2
+            .map(|n| from_sql_u64(n, "cache_write_input_tokens"))
+            .transpose()?,
+        output_tokens: raw_nums
+            .3
+            .map(|n| from_sql_u64(n, "output_tokens"))
+            .transpose()?,
+        provider_reported_total_input_tokens: raw_nums
+            .4
+            .map(|n| from_sql_u64(n, "provider_reported_total_input_tokens"))
+            .transpose()?,
+        derived_total_input_tokens: raw_nums
+            .5
+            .map(|n| from_sql_u64(n, "derived_total_input_tokens"))
+            .transpose()?,
+        provider_reported_total_tokens: raw_nums
+            .6
+            .map(|n| from_sql_u64(n, "provider_reported_total_tokens"))
+            .transpose()?,
+        raw_usage_metadata: None,
+        measured_at: Some(parse_rfc3339_strict(
+            &measured_str,
+            "insights_token_measurements.measured_at",
+        )?),
+    };
+    usage.validate()?;
+    if canonical_usage_sha256(&usage) != stored_sha {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "usage_sha256 mismatch reloading measurement '{measurement_id}'"
+        )));
+    }
+    Ok(usage)
+}
+
+fn load_cost_breakdown_from_conn(
+    conn: &Connection,
+    cost_id: &str,
+    usage: &CanonicalTokenUsage,
+) -> Result<CostBreakdown, InsightsStoreError> {
+    let row = conn
+        .query_row(
+            "SELECT currency, pricing_snapshot_json, usage_sha256, pricing_sha256,
+                    invoice_evidence_json, provider_reported_cost_micros,
+                    provider_billed_cost_micros,
+                    input_cost_micros, cache_read_cost_micros,
+                    cache_write_cost_micros, output_cost_micros,
+                    estimated_total_cost_micros, estimated_unavailable_reason,
+                    cost_evidence, is_estimate,
+                    invoice_verified, input_usage_evidence_level, measured_at
+             FROM insights_cost_records WHERE cost_id = ?1",
+            params![cost_id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
+                    r.get::<_, Option<i64>>(9)?,
+                    r.get::<_, Option<i64>>(10)?,
+                    r.get::<_, Option<i64>>(11)?,
+                    r.get::<_, Option<String>>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, i64>(14)?,
+                    r.get::<_, i64>(15)?,
+                    r.get::<_, String>(16)?,
+                    r.get::<_, String>(17)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| InsightsStoreError::NotFound(format!("Cost record '{cost_id}'")))?;
+    if row.5.is_some() {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' contains provider_reported_cost_micros without provenance columns"
+        )));
+    }
+    let pricing: PricingSnapshot = serde_json::from_str(&row.1)
+        .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+    let measured_at = Some(parse_rfc3339_strict(
+        &row.17,
+        "insights_cost_records.measured_at",
+    )?);
+    let mut rebuilt =
+        crate::insights::accounting::calculate_cost_breakdown(usage, &pricing, measured_at);
+    let expected_unavail = rebuilt
+        .estimated_total_cost
+        .value
+        .unavailable_reason()
+        .map(|r| r.to_string());
+    if rebuilt.currency != row.0
+        || rebuilt.usage_sha256.as_deref() != Some(row.2.as_str())
+        || rebuilt.pricing_sha256.as_deref() != Some(row.3.as_str())
+        || rebuilt
+            .input_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "input_cost_micros"))
+            .transpose()?
+            != row.7
+        || rebuilt
+            .cache_read_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "cache_read_cost_micros"))
+            .transpose()?
+            != row.8
+        || rebuilt
+            .cache_write_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "cache_write_cost_micros"))
+            .transpose()?
+            != row.9
+        || rebuilt
+            .output_cost_micros
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "output_cost_micros"))
+            .transpose()?
+            != row.10
+        || rebuilt
+            .estimated_total_cost
+            .value
+            .as_option()
+            .map(|m| to_sql_u64(m.0, "estimated_total_cost_micros"))
+            .transpose()?
+            != row.11
+        || expected_unavail != row.12
+        || row.13 != "PRICING_TABLE_ESTIMATE"
+        || row.14 != 1
+        || row.15 != 0
+        || row.16 != usage.evidence_level.as_str()
+    {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' does not match deterministic recalculation/provenance"
+        )));
+    }
+    match (row.4, row.6) {
+        (Some(inv_j), Some(b_m)) => {
+            let billed_u64 = from_sql_u64(b_m, "provider_billed_cost_micros")?;
+            let evidence: InvoiceVerificationEvidence = serde_json::from_str(&inv_j)
+                .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+            let src = MeasurementSource::invoice_verified_billing(
+                evidence.provider.as_str(),
+                Some(pricing.model_id.clone()),
+                &evidence.invoice_id,
+            )?;
+            rebuilt.provider_billed_cost = crate::insights::evidence::MetricRecord::available(
+                MicroDollars::from_micros(billed_u64),
+                EvidenceLevel::ProviderVerified,
+                src,
+                Some(evidence.verified_at),
+            )?;
+            rebuilt.invoice_evidence = Some(evidence);
+        }
+        (None, None) => {}
+        _ => {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Stored cost record '{cost_id}' has mismatched invoice_evidence_json / provider_billed_cost_micros"
+            )));
+        }
+    }
+    rebuilt.validate_against(usage)?;
+    Ok(rebuilt)
 }
 
 fn parse_evidence_level(s: &str) -> Result<EvidenceLevel, InsightsError> {

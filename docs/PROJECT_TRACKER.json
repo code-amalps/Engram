@@ -5,6 +5,9 @@
   "release_commit": "63f84e70fad29c5f0d68a96871416188211f4883",
   "release_tag": "v1.6.1",
   "release_url": "https://github.com/code-amalps/Engram/releases/tag/v1.6.1",
+  "main_branch_version": "1.6.2",
+  "main_branch_release_state": "UNTAGGED_UNPUBLISHED",
+  "main_head_commit": "daa82a050bf83e302dd3c7643ef04f136a8b3b77",
   "prior_release_v1_6_0_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
@@ -27,8 +30,8 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "POST_V1_6_1_CLOSURE_IN_VERIFICATION (branch feat/post-v161-closure)",
-  "maintenance_verdict": "V1_6_1_RELEASED_POST_CLOSURE_VERIFYING",
+  "current_phase": "P1_INTEGRATION_CLOSURE (main v1.6.2 untagged/unpublished)",
+  "maintenance_verdict": "P1_INTEGRATION_CLOSURE_IN_PROGRESS",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -65,7 +68,7 @@
     "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
     "release_status": "ENGRAM_V1_6_STABLE_RELEASED"
   },
-  "last_verified_date": "2026-12-23",
+  "last_verified_date": "2026-12-28",
   "work_items": [
     {
       "id": "P0-01",
@@ -879,9 +882,9 @@
     {
       "id": "POST-V161-CLOSURE",
       "phase": "Post-v1.6.1",
-      "description": "Execute post-v1.6.1 limitation closure (Workstreams A-D) and README/docs modernization (Workstream E) on feat/post-v161-closure without pushing or publishing.",
+      "description": "Execute post-v1.6.1 limitation closure (Workstreams A-D) and README/docs modernization (Workstream E), merged via PR #6.",
       "priority": "P1",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED",
       "affected_files": [
         "src/storage.rs",
         "src/git.rs",
@@ -916,7 +919,92 @@
         "Live provider-billed agent telemetry remains UNVERIFIED_AT_ZERO_SPEND",
         "Full CLI-spawn validate <=15 ms requires eliminating git.exe subprocess on Windows"
       ],
-      "next_action": "Complete fmt, clippy -D warnings, full cargo test, engram guard --base main, commit locally on feat/post-v161-closure, and emit final closure report."
+      "next_action": "Merged via PR #6 (342a11f3ea24d68a7d8f4e0eefc78abfc7d20b3c)."
+    },
+    {
+      "id": "PR7-INSTALLER-UX",
+      "phase": "Installer UX",
+      "description": "Harden Windows installer UX and security (fail-closed SHA256SUMS, optional -VerifyAttestation, zip traversal checks, staged smoke test, mutex locking, docs/WINDOWS_INSTALLATION.md).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "related_commit": "0b59f3a650f7144d4bf4c7d729652fcfff970ff8",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/7",
+      "next_action": "None (merged into main)."
+    },
+    {
+      "id": "PR8-V162-BUMP",
+      "phase": "v1.6.2-Prep",
+      "description": "Bump Cargo.toml/Cargo.lock to 1.6.2 and prepare CHANGELOG.md (untagged and unpublished).",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "related_commit": "c5c630be4e1bcf1fd63aa9672a64788a1344650d",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/8",
+      "next_action": "Keep untagged until separate owner release authorization."
+    },
+    {
+      "id": "PR9-EFFICIENCY-INSIGHTS",
+      "phase": "Efficiency Insights",
+      "description": "Opt-in local SQLite Efficiency Insights (Phases 1-5.1): default-OFF .engram/insights.db, insights/stats CLI, canonical & claude-code adapters, cost trust-tier separation, privacy redaction, and mixed-timestamp pagination.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "related_commit": "daa82a050bf83e302dd3c7643ef04f136a8b3b77",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/9",
+      "evidence_levels": [
+        "PROVIDER_VERIFIED",
+        "RUNTIME_MEASURED",
+        "LOCALLY_TOKENIZED",
+        "COUNTERFACTUAL_BENCHMARK",
+        "EXTERNALLY_ASSERTED_STRUCTURALLY_VALIDATED_OFFLINE"
+      ],
+      "cost_trust_tiers": [
+        "estimated",
+        "provider_reported",
+        "externally_asserted",
+        "MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED"
+      ],
+      "adapter_statuses": {
+        "canonical": "SUPPORTED",
+        "claude-code": "PARTIALLY_SUPPORTED",
+        "cursor": "NOT_VERIFIABLE",
+        "github-copilot": "NOT_VERIFIABLE",
+        "openai-codex": "NOT_VERIFIABLE",
+        "windsurf": "UNSUPPORTED",
+        "factory-droid": "UNSUPPORTED"
+      },
+      "privacy_boundaries": "Disabled by default (ENGRAM_INSIGHTS=0 override); read-only commands never create .engram/insights.db; deny_unknown_fields rejects prompt/completion/source_code/env/headers/api_key; Claude tool inputs/outputs dropped in memory; 65536-byte line limit; diagnostic redaction; zero network sockets.",
+      "explicit_limitations": [
+        "Claude Code live stream-json remains PARTIALLY_SUPPORTED until verified with a real sanitized trace.",
+        "Provider invoice-level cost verification unavailable offline (provider_billed_cost missing, is_complete_telemetry=false).",
+        "Live provider-billed benchmarks remain UNVERIFIED_AT_ZERO_SPEND."
+      ],
+      "test_results": "fmt=0; clippy=0; build=0; guard=0 (563 advisory, 0 blocking); 990 passed / 0 failed / 1 filtered; CLI smoke=0.",
+      "post_merge_ci_run_52328907652": {
+        "lint_format": "success",
+        "linux_musl": "success",
+        "linux_glibc": "success",
+        "windows_msvc": "success",
+        "macos_arm64": "cancelled_runner_capacity_infrastructure_unverified",
+        "macos_intel": "cancelled_runner_capacity_infrastructure_unverified"
+      },
+      "next_action": "Complete P1 integration closure."
+    },
+    {
+      "id": "P1-INTEGRATION-CLOSURE",
+      "phase": "P1-Closure",
+      "description": "Verify MCP tools/call allowlist vs prompts/get prompts, add registry parity & purge_expired atomic-rollback regression tests, and align README/ROADMAP/PROJECT_TRACKER/KNOWN_LIMITATIONS_REGISTER with merged v1.6.2 state.",
+      "priority": "P1",
+      "status": "IN_PROGRESS",
+      "affected_files": [
+        "src/mcp.rs",
+        "tests/insights_phase2_1_test.rs",
+        "tests/insights_phase5_1_closure_test.rs",
+        "README.md",
+        "docs/ROADMAP.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json",
+        "docs/KNOWN_LIMITATIONS_REGISTER.md"
+      ],
+      "next_action": "Complete verification suite and independent audit; do not commit/tag/publish v1.6.2."
     }
   ]
 }

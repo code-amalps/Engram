@@ -6,7 +6,9 @@
 [![Release: v1.6.1](https://img.shields.io/badge/Release-v1.6.1-green.svg)](https://github.com/code-amalps/Engram/releases/tag/v1.6.1)
 [![Platforms: 4](https://img.shields.io/badge/Platforms-Win_x64_%7C_Linux_musl_%7C_macOS_x64_%2F_ARM64-lightgrey.svg)](https://github.com/code-amalps/Engram/releases/tag/v1.6.1)
 
-**Local engineering memory, AST dependency intelligence, and deterministic change-boundary governance for AI coding agents — with zero cloud dependencies and zero telemetry.**
+**Local engineering memory, AST dependency intelligence, and deterministic change-boundary governance for AI coding agents — with zero cloud dependencies and zero outbound telemetry.** *(Optional local-only Efficiency Insights tracking on `main` / unreleased `v1.6.2` is disabled by default.)*
+
+> **Branch status:** Published release is **`v1.6.1`** (`63f84e70`). The `main` branch is currently at **`v1.6.2`** (`untagged`, `unpublished`, commit `daa82a05`), adding hardened Windows installer UX, validation hot-path improvements, and opt-in local Efficiency Insights (Phases 1–5.1).
 
 Engram is a standalone Rust CLI and Model Context Protocol (MCP) server over `stdio`. It parses repositories locally with Tree-sitter, maintains a persistent SQLite/WAL symbol and knowledge graph, compiles token-budgeted context, records durable architectural decisions, and validates edits against explicit Change Contracts before commit.
 
@@ -26,12 +28,13 @@ Engram is a standalone Rust CLI and Model Context Protocol (MCP) server over `st
 8. [Scoped Symbol Queries & Ambiguity Contract](#8-scoped-symbol-queries--ambiguity-contract)
 9. [Change Contracts, Constitution & Change Guard](#9-change-contracts-constitution--change-guard)
 10. [Engineering Memory & Local Cache Layout](#10-engineering-memory--local-cache-layout)
-11. [Evaluation Evidence & Benchmarks](#11-evaluation-evidence--benchmarks)
-12. [Known Limitations](#12-known-limitations)
-13. [Roadmap (Shipped vs Planned)](#13-roadmap-shipped-vs-planned)
-14. [Security, Privacy & Build Provenance](#14-security-privacy--build-provenance)
-15. [Development, Testing & Contributing](#15-development-testing--contributing)
-16. [License](#16-license)
+11. [Opt-In Local Efficiency Insights (`main` / Unreleased `v1.6.2`)](#11-opt-in-local-efficiency-insights-main--unreleased-v162)
+12. [Evaluation Evidence & Benchmarks](#12-evaluation-evidence--benchmarks)
+13. [Known Limitations](#13-known-limitations)
+14. [Roadmap (Shipped vs Planned)](#14-roadmap-shipped-vs-planned)
+15. [Security, Privacy & Build Provenance](#15-security-privacy--build-provenance)
+16. [Development, Testing & Contributing](#16-development-testing--contributing)
+17. [License](#17-license)
 
 ---
 
@@ -248,6 +251,8 @@ Global flags: `-C, --root <DIR>` (default `.`), `--json`, `--format <FMT>`, `--b
 | `engram history <...>` / `engram drift ...` / `engram why <TARGET>` | Git co-change mining, decision drift, and architectural provenance |
 | `engram setup [client] [--list\|--check\|--dry-run\|--apply\|--remove]` | Configure/check Cursor, VS Code, Claude, Windsurf, or Factory integrations |
 | `engram mcp [--all-tools]` | Start MCP stdio server (default 5-tool core surface; `--all-tools` exposes 17) |
+| `engram insights <enable\|disable\|status\|adapters\|adapter\|purge>` | Configure opt-in local Efficiency Insights tracking (`--confirm` required for `purge`), manage local agent telemetry adapters, and ingest JSONL |
+| `engram stats [session\|compare\|explain\|agent\|efficiency\|export] [--since TS]` | Inspect read-only local Efficiency Insights metrics, session comparisons, formulas/trust levels, and JSON/CSV exports |
 | `engram doctor` / `engram ecosystem` / `engram gc` | Memory & audit-chain health, manifest detection, cache cleanup |
 | `engram bench [-v] [--external DIR]` | Run offline deterministic fixture benchmarks |
 
@@ -266,7 +271,7 @@ Engram runs over standard input/output (`stdio`). Full tool reference: [`docs/MC
 | **Trace / Graph (optional)** | `+2` (`19` total) | `ENGRAM_ENABLE_TRACE=1` (`ENGRAM_TRACE_TOOL=1` / `ENGRAM_GRAPH_TOOLS=1`) | Adds `engram_trace_feature`, `engram_graph_explain` |
 
 - **Resources (`4`):** `engram://memories`, `engram://constitution`, `engram://contract/active`, `engram://ecosystem`.
-- **Prompts (`2`):** `engram_preflight_handshake`, `engram_postflight_audit`.
+- **Prompts (`2`, dispatched via `prompts/get`, not `tools/call`):** `engram_preflight_handshake`, `engram_postflight_audit`. They are intentionally excluded from the `tools/call` telemetry allowlist (`REGISTERED_MCP_TOOLS`).
 - **Response byte ceiling:** `ENGRAM_MCP_MAX_BYTES` (default `16384`, clamped `1024..=65536`) with 7-level progressive shedding.
 
 ### Client Configurations
@@ -356,6 +361,7 @@ Install an optional local pre-commit guard with `engram guard install --dry-run`
   - `.engram/config.yaml` — detected languages, default budget (`1200`), half-life (`200` commits)
   - `.engram/memory.yaml` — durable ADRs (agent-proposed entries stay `PROVISIONAL` until human ratification)
   - `.engramignore` — categorized ignore patterns (`SECRET:`, `VENDORED:`, `BUILD:`, `GENERATED:`), skipped with `--no-engramignore`
+  - `.engram/insights.db` *(optional, unreleased `v1.6.2` on `main`)* — isolated SQLite WAL database for opt-in local Efficiency Insights; **disabled by default** and never created by read-only `insights status` / `stats` commands
 - **Local derived SQLite/WAL cache (outside repo working tree):**
   - Windows: `%LOCALAPPDATA%\Engram\cache\<project_id>\`
   - Linux / macOS: `$XDG_CACHE_HOME/engram/<project_id>/` (default `~/.cache/engram/<project_id>/`)
@@ -363,7 +369,53 @@ Install an optional local pre-commit guard with `engram guard install --dry-run`
 
 ---
 
-## 11. Evaluation Evidence & Benchmarks
+## 11. Opt-In Local Efficiency Insights (`main` / Unreleased `v1.6.2`)
+
+Merged into `main` via PR #9 (`daa82a05`), Efficiency Insights is an **optional, strictly local-first** observability module stored in `.engram/insights.db` (separate from `derived_symbols.db` and `knowledge_graph.db`).
+
+- **Default state:** **Disabled by default** (`ENGRAM_INSIGHTS=0` overrides config). Read-only commands (`engram insights status`, `engram stats`, `engram stats export`) **never create** `.engram/insights.db`.
+- **Lifecycle commands:**
+  - `engram insights enable` / `engram insights disable` / `engram insights status`
+  - `engram insights purge --confirm` — deletes only `.engram/insights.db` and its WAL/SHM sidecars
+  - `engram insights adapters` / `engram insights adapter <status|enable|disable|ingest|purge>` — manages local JSONL ingestion (`--confirm` on `adapter purge` deletes only agent events and ingest audit rows without deleting core spans)
+- **Reporting & comparison commands:**
+  - `engram stats [--since <RFC3339>]` — summary metrics
+  - `engram stats session [--list]` — single-session details or chronological listing
+  - `engram stats compare --pair-file <PATH>` (or session / `pair_id`) — counterfactual comparisons with compatibility checks
+  - `engram stats explain` — metric definitions, formulas, evidence levels, and billing limits
+  - `engram stats agent` — agent telemetry reconciled with server-recorded Engram MCP spans
+  - `engram stats efficiency` — observational workflow deltas (explicitly labeled non-causal)
+  - `engram stats export` — stable JSON or CSV export (read-only on DB; CSV formula-injection escaped)
+
+### Evidence & Trust Levels
+
+| Level | Meaning |
+|---|---|
+| `PROVIDER_VERIFIED` | Directly reported by an authoritative provider response (requires `provider`, and `model` on `MODEL_RESPONSE` tokens; does **not** imply invoice verification) |
+| `RUNTIME_MEASURED` | Directly observed by an instrumented runtime or host adapter (host-reported costs such as Claude Code `total_cost_usd` stay `cost_is_estimate = true`) |
+| `LOCALLY_TOKENIZED` | Computed by a local tokenizer or byte estimator; never summed with `PROVIDER_VERIFIED` tokens |
+| `COUNTERFACTUAL_BENCHMARK` | Derived from a matched baseline-vs-treatment comparison (summary level only) |
+| `EXTERNALLY_ASSERTED_STRUCTURALLY_VALIDATED_OFFLINE` | Externally asserted billing record structurally checked offline; cannot authenticate external billing authorities |
+
+### Cost Trust-Tier Separation & Privacy Boundaries
+
+- **Separated cost tiers:** Both per-response (`MODEL_RESPONSE`) and `SESSION_END` summary costs are separated into `estimated`, `provider_reported`, and `externally_asserted` maps per currency. For backwards compatibility, legacy `session_summary_costs_by_currency` marks mixed multi-tier currencies with `is_estimate = true` and `trust_boundary = "MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED"`.
+- **Privacy & redaction:** Canonical JSONL enforces `deny_unknown_fields` (rejecting all undeclared fields, including `prompt`, `completion`, `source_code`, `env`, `headers`, `api_key`), drops Claude Code message text/thinking/tool arguments/tool output contents in memory before persistence, caps event lines at `65,536` bytes, redacts diagnostic strings, and uses zero network transport.
+
+### Agent Adapter Support Status
+
+| Adapter | Status | Notes |
+|---|---|---|
+| `canonical` | `SUPPORTED` | Local JSONL/stdin schema `v1.0.0` (`docs/EFFICIENCY_INSIGHTS_AGENT_METRICS.md`) |
+| `claude-code` | `PARTIALLY_SUPPORTED` | Local JSONL ingestion of captured `--output-format stream-json` / `--include-hook-events` output; live trace emission unverified at `$0` spend (`docs/EFFICIENCY_INSIGHTS_AGENT_COMPATIBILITY.md`) |
+| `cursor`, `github-copilot`, `openai-codex` | `NOT_VERIFIABLE` (not implemented) | No verifiable local host telemetry contract available offline |
+| `windsurf`, `factory-droid` | `UNSUPPORTED` (not implemented) | MCP stdio / instruction files only |
+
+> **Explicit billing limitation:** Provider invoice-level cost verification is **unavailable** offline, `is_complete_telemetry` remains `false` because `provider_billed_cost` is missing, and live provider-billed benchmarks remain `UNVERIFIED_AT_ZERO_SPEND`.
+
+---
+
+## 12. Evaluation Evidence & Benchmarks
 
 > **Disclosure on Live Provider Claims:** All measurements below are **offline (`$0.00`)**. Commercial LLM provider-billed token savings, live agent turn counts, and live tool-call reductions remain **`UNVERIFIED_AT_ZERO_SPEND`**.
 
@@ -398,7 +450,7 @@ Measurements are kept strictly separated by evaluation class:
 
 ---
 
-## 12. Known Limitations
+## 13. Known Limitations
 
 Full tracked register: [`docs/KNOWN_LIMITATIONS_REGISTER.md`](docs/KNOWN_LIMITATIONS_REGISTER.md). Highlights:
 
@@ -412,17 +464,18 @@ Full tracked register: [`docs/KNOWN_LIMITATIONS_REGISTER.md`](docs/KNOWN_LIMITAT
 
 ---
 
-## 13. Roadmap (Shipped vs Planned)
+## 14. Roadmap (Shipped vs Planned)
 
 See [`docs/ROADMAP.md`](docs/ROADMAP.md) for full milestones:
-- **Shipped (`v1.6.0`–`v1.6.1`):** 7-language AST/KG engine, scoped resolution & ambiguity parity, Python helper-call constants, explicit `init` mutation contract, lean 5-tool MCP surface, 4-platform Sigstore-attested releases, Node 24 SHA-pinned CI.
-- **Planned / Proposed:** In-process Git status backend (targeting `<= 15 ms` in-process validation), optional live provider-billed benchmark, compact single-call MCP mode, opt-in coverage-assisted indirect-test attribution, large TS cold-analyze profiling, Linux/Windows ARM64 release targets.
+- **Published (`v1.6.0`–`v1.6.1`):** 7-language AST/KG engine, scoped resolution & ambiguity parity, Python helper-call constants, explicit `init` mutation contract, lean 5-tool MCP surface, 4-platform Sigstore-attested releases, Node 24 SHA-pinned CI.
+- **Merged on `main` (`v1.6.2`, untagged/unpublished):** Post-`v1.6.1` validation latency & MCP schema parity (PR #6), hardened Windows installer UX (PR #7), `v1.6.2` version bump (PR #8), and opt-in local Efficiency Insights Phases 1–5.1 (PR #9).
+- **Planned / Proposed:** Live Claude Code `stream-json` trace verification, disabled-path config caching & large-DB query scaling, in-process Git status backend, optional live provider-billed benchmark, compact single-call MCP mode, opt-in coverage-assisted indirect-test attribution, large TS cold-analyze profiling, Linux/Windows ARM64 release targets.
 
 ---
 
-## 14. Security, Privacy & Build Provenance
+## 15. Security, Privacy & Build Provenance
 
-- **100% local-first:** No outbound HTTP requests, telemetry beacons, or code uploads.
+- **100% local-first:** No outbound HTTP requests, telemetry beacons, or code uploads (optional Efficiency Insights stays local in `.engram/insights.db` and is disabled by default).
 - **Workspace containment:** MCP file/target inputs reject null bytes, `..` traversal, external absolute paths, and symlink/junction escapes (`validate_workspace_path`).
 - **Subprocess safety:** External commands use argument arrays (never shell string interpolation).
 - **Installer integrity:** `install.ps1` enforces HTTPS GitHub origins, checks zip entries against path traversal, verifies `SHA256SUMS` fail-closed (integrity, not publisher identity; optional `-VerifyAttestation` runs `gh attestation verify`), holds a per-directory mutex, and aborts if the target `engram.exe` is running on Windows. `install.sh` verifies `SHA256SUMS` fail-closed.
@@ -431,7 +484,7 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md) for full milestones:
 
 ---
 
-## 15. Development, Testing & Contributing
+## 16. Development, Testing & Contributing
 
 Requirements: Rust `stable` (Edition `2024`; CI verified on `1.100.1`), Git.
 
@@ -452,6 +505,6 @@ Project history and status: [`docs/PROJECT_TRACKER.md`](docs/PROJECT_TRACKER.md)
 
 ---
 
-## 16. License
+## 17. License
 
 Licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [`LICENSE`](LICENSE).

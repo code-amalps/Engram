@@ -836,7 +836,10 @@ pub fn enforce_mcp_envelope_boundary(
     })
 }
 
-/// Exact registry of Engram MCP tool names accepted by `tools/call`.
+/// Exact registry of Engram MCP tool names accepted by `tools/call` (19 exposed tools
+/// plus the legacy `engram_prepare` alias for `engram_prepare_task`).
+/// MCP prompts (`engram_preflight_handshake`, `engram_postflight_audit`) are dispatched
+/// via `prompts/get` (not `tools/call`) and are intentionally excluded from this allowlist.
 /// Names sharing a prefix (e.g. `engram_secret_leak`) are rejected as `"<unknown>"`.
 pub const REGISTERED_MCP_TOOLS: &[&str] = &[
     "engram_engage",

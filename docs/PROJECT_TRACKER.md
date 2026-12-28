@@ -2,16 +2,16 @@
 
 **Project:** Engram (`engram` CLI + MCP stdio server)  
 **Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
-**Development Branch:** `main` (merged `r11-8-p9-protocol-review` via `--no-ff` `63a73dadb82e30d8c9eff1a90392088170ef5fde`, test fix `8418b1c566db0527daba2d7adc6e9da3bd748a81`; prior `main` baseline `7e991563e4bae56bf72934ee384ab42e271b004a`)  
+**Development Branch:** `main` (`HEAD: daa82a050bf83e302dd3c7643ef04f136a8b3b77`; version `1.6.2` untagged/unpublished; PR #9 Efficiency Insights merged at `2026-12-28T15:43:47Z`)  
 **Production Release (`v1.6.1`):** `https://github.com/code-amalps/Engram/releases/tag/v1.6.1` (tag `v1.6.1` `77c62acf...` -> commit `63f84e70fad29c5f0d68a96871416188211f4883`; `4/4` platforms built, smoke-tested, checksummed, Sigstore-attested in run `51349438628` attempt `5`; Windows `engram.exe` `7ffdc23d...`, `dirty: false`, `rustc 1.100.1`; `v1.6.0` preserved immutable at `8418b1c5...`)  
 **Frozen P9 Evaluation Candidate Binary (NOT Shipped):** `C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7` (`target/release/engram.exe`, `engram 1.5.5`, `commit: a110ca26...`, `dirty: true`)  
 **Prior R11.6 Verified Release Binary:** `576FDD5410223B36D1713E1653029B63BEFD3C43532AF572489DDB4532F06F09` (`r11-6-query-contract@a110ca26`)  
 **Prior R11.5 Verified Release Binary:** `6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C` (`r11-5-typescript-resolution@db603283`)  
 **Prior R11.3 Verified Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`r11-3-precision-closure@5e04b24`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `POST_V1_6_1_CLOSURE_IN_VERIFICATION (branch feat/post-v161-closure; unpushed, unpublished)`  
-**Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help)` | `R14 = PASSED (914/914, 1 filtered)` | `R15 = PASSED_OFFLINE (provider metrics UNVERIFIED_AT_ZERO_SPEND)` | `R16 = RELEASED (v1.6.0)`  
-**Last Verified Date:** `2026-12-23`  
+**Current Phase:** `P1_INTEGRATION_CLOSURE (main v1.6.2 untagged/unpublished; release not yet authorized)`  
+**Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help)` | `R14 = PASSED (914/914, 1 filtered)` | `R15 = PASSED_OFFLINE (provider metrics UNVERIFIED_AT_ZERO_SPEND)` | `R16 = RELEASED (v1.6.0)` | `v1.6.1 = RELEASED` | `PR #9 Efficiency Insights = MERGED (daa82a05)`  
+**Last Verified Date:** `2026-12-28`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
 ---
@@ -51,7 +51,11 @@
 | **P9** | Sealed Holdout Confirmatory Evaluation | `VERIFIED` | Executed once (`p9-cp3-20261222-001`, Ed25519 verified `4ff6f3b8...`, `exact_match: true`, `1.00` R@5, `0.98` MRR, `100%` strict test P, `0` false ext, `0` trunc; benign `.engramignore` disclosed; `req_07` fixed in R13-Rem) |
 | **R14–R16** | Integration, Acceptance & `v1.6.0` Release | `VERIFIED` | Merged & pushed `main@8418b1c5...` (`914/914`, `1` filtered), tagged & published `v1.6.0` (`4/4` platforms + `SHA256SUMS` + `release-manifest.json` + Sigstore attestations `85306109`/`85306124`/`85306138`/`85306152`, CycloneDX SBOM, `0` non-permissive deps) |
 | **v1.6.1-Maint** | Post-release Maintenance Closure (A–F) | `VERIFIED` *(published `v1.6.1`)* | PR #5 merged (`410257d1`, owner-ratified `2026-12-23`); PR #4 merged (`4974a953`, `7/7` checks green on `3a7e1bdd`); tagged `v1.6.1` (`63f84e70`), published (`8/8` assets, `4/4` Sigstore `ATTEST_OK`, run `51349438628` attempt `5`) |
-| **Post-v1.6.1** | Limitation Closure & README Modernization (A–E) | `IN_PROGRESS` *(A/B/C/D `PARTIAL`/`PASS`)* | Branch `feat/post-v161-closure`: A `PARTIAL` (25-case reconstruction: `3/25` findings, `3/25` indirect-only, `13/25` shared, `1/25` `req_07` fixed v1.6.0, `5/25` >depth-2); B `PARTIAL` (dirty `validate` p50 `316.23 → 156.33 ms`, `-50.56%`; Windows floor `~95.4 ms` CLI w/ `git.exe`); C `PARTIAL` (tool calls `-74.0%`, `100%` parity, ~380-line `-37.8%` tokens, aggregate `+16.47%` small-file overhead; `UNVERIFIED_AT_ZERO_SPEND`); D `PASS` (schema parity, `startswith` filter, empty ecosystem UX, `MCP_INTEGRATION.md` drift); E `PASS` (`README.md`, `KNOWN_LIMITATIONS_REGISTER.md`, `ROADMAP.md`, `CHANGELOG.md`) |
+| **Post-v1.6.1** | Limitation Closure & README Modernization (A–E) | `VERIFIED` *(PR #6 merged)* | Merged to `main` via PR #6 (`342a11f3`): dirty `validate` p50 `316.23 → 156.33 ms` (`-50.56%`), MCP schema parity, `startswith` filter, empty ecosystem UX, README & docs modernization |
+| **Installer UX** | Windows Installer UX & Security Hardening | `VERIFIED` *(PR #7 merged)* | Merged to `main` via PR #7 (`0b59f3a6`): fail-closed `SHA256SUMS`, `-VerifyAttestation`, zip traversal checks, staged smoke test, mutex locking, `docs/WINDOWS_INSTALLATION.md` |
+| **v1.6.2-Prep** | Version Bump & Changelog Preparation | `VERIFIED` *(PR #8 merged, untagged)* | Merged to `main` via PR #8 (`c5c630be`): `Cargo.toml`/`Cargo.lock` `1.6.2` and `CHANGELOG.md`; tag and release NOT published |
+| **Efficiency Insights** | Opt-In Local Telemetry & Agent Reporting (Phases 1–5.1) | `VERIFIED` *(PR #9 merged)* | Merged to `main` via PR #9 (`daa82a05`, 40 files, `0` dep changes): default-OFF `.engram/insights.db`, `insights`/`stats` CLI, 5 evidence levels, trust-tier cost separation, `canonical` (`SUPPORTED`), `claude-code` (`PARTIALLY_SUPPORTED`), privacy redaction, mixed-format timestamp pagination (`990/990`, `1` filtered) |
+| **P1-Closure** | Post-PR-#9 Integration Closure & `v1.6.2` Readiness | `IN_PROGRESS` | Verified `engram_preflight_handshake`/`engram_postflight_audit` are MCP prompts (`prompts/get`), not `tools/call` tools; added registry parity test + `purge_expired` atomic-rollback test; aligned docs/trackers; uncommitted |
 
 ---
 
@@ -214,6 +218,18 @@
 ### Phase P9 — Sealed Holdouts (Executed Once & Verified)
 - **`P9-01`** (`VERIFIED` | P9): Executed once under owner-signed Ed25519 authorization (`p9-cp3-20261222-001`, `4ff6f3b8...`, consumed atomically once) across all `5` frozen holdout repositories (`50` tasks, `VIEW_A` + `VIEW_C`). Independent reproduction `exact_match: true`; `1.00` Any-Hit R@5, `0.98` MRR, `100%` direct-test strict precision (`47/47` VA, `52/52` VC), `0` false externals, `0` truncations; `req_07` fixed generically in R13-Rem; `v1.6.0` released cleanly from `8418b1c566db0527daba2d7adc6e9da3bd748a81` (`dirty: false`, https://github.com/code-amalps/Engram/releases/tag/v1.6.0).
   - *Evidence:* `../engram-eval/reports/r13_p9_final_report.md`, `r14_integration_report.md`, `r15_product_acceptance_report.md`, `r16_release_readiness_report.md`, `final_completion_report.md`.
+
+### Post-`v1.6.1` Releases, Efficiency Insights (Phases 1–5.1) & P1 Integration Closure
+- **`PR6-POST-V161`** (`VERIFIED` | P1): Merged via PR #6 (`342a11f3ea24d68a7d8f4e0eefc78abfc7d20b3c`). Pure-Rust `read_git_head()` + `revision_from_changed()`, MCP `--all-tools` schema parity, `startswith` filter, empty ecosystem UX, README/docs refresh.
+- **`PR7-INSTALLER-UX`** (`VERIFIED` | P1): Merged via PR #7 (`0b59f3a650f7144d4bf4c7d729652fcfff970ff8`). Hardened `install.ps1` and `docs/WINDOWS_INSTALLATION.md`.
+- **`PR8-V162-BUMP`** (`VERIFIED` | P1): Merged via PR #8 (`c5c630be4e1bcf1fd63aa9672a64788a1344650d`). Version `1.6.2` in `Cargo.toml`/`Cargo.lock` and `CHANGELOG.md` (untagged and unpublished).
+- **`PR9-EFFICIENCY-INSIGHTS`** (`VERIFIED` | P1): Merged via PR #9 (`daa82a050bf83e302dd3c7643ef04f136a8b3b77`, `40` files, `+26315/-160`, `0` dep changes).
+  - *Capabilities:* Opt-in local SQLite WAL `.engram/insights.db` (default OFF; `ENGRAM_INSIGHTS=0` override; read-only commands never create DB), `engram insights enable/disable/status/purge` (`--confirm`), `insights adapters` / `adapter status|enable|disable|ingest|purge` (preserving core spans), `engram stats [session|compare|explain|agent|efficiency|export]` (`--since`).
+  - *Evidence & Trust Levels:* `PROVIDER_VERIFIED`, `RUNTIME_MEASURED`, `LOCALLY_TOKENIZED`, `COUNTERFACTUAL_BENCHMARK`, `EXTERNALLY_ASSERTED_STRUCTURALLY_VALIDATED_OFFLINE`. Cost trust tiers separated (`estimated`, `provider_reported`, `externally_asserted`); mixed legacy `session_summary_costs_by_currency` marked `is_estimate = true` / `MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED`.
+  - *Adapters:* `canonical` (`SUPPORTED`), `claude-code` (`PARTIALLY_SUPPORTED` — live `stream-json` unverified at `$0` spend), `cursor` / `github-copilot` / `openai-codex` (`NOT_VERIFIABLE`, not implemented), `windsurf` / `factory-droid` (`UNSUPPORTED`, not implemented).
+  - *Explicit Limits:* No invoice-level billing verification (`provider_billed_cost` missing, `is_complete_telemetry = false`); live provider benchmarks `UNVERIFIED_AT_ZERO_SPEND`.
+  - *Post-Merge Verification:* Local `fmt=0`, `clippy=0`, `build=0`, Change Guard advisory exit `0` (`563` warnings, `0` blocking), `990 passed / 0 failed / 1 filtered`, CLI smoke exit `0`. CI run `52328907652`: Lint/Format `success`, Musl `success`, Linux glibc `success`, Windows MSVC `success`, macOS ARM64 & Intel `cancelled` before steps due to hosted-runner capacity.
+- **`P1-INTEGRATION-CLOSURE`** (`IN_PROGRESS` | P1): Verified `engram_preflight_handshake` and `engram_postflight_audit` are MCP **prompts** (`prompts_definitions()` / `prompts/get`), NOT `tools/call` tools — kept `REGISTERED_MCP_TOOLS` unchanged at all `20` real tools (19 exposed + `engram_prepare` alias) and added parity test `test_p2_1_mcp_registry_matches_definitions_and_excludes_prompts`. Corrected misleading rollback comment in `tests/insights_phase5_1_closure_test.rs` and added `test_p5_1_purge_expired_atomic_rollback_on_corruption` proving mid-transaction rollback on corrupt `recorded_at` (after `DELETE`) and pre-delete abort on corrupt `started_at`. Aligned `README.md`, `docs/ROADMAP.md`, `docs/PROJECT_TRACKER.{md,json}`, and `docs/KNOWN_LIMITATIONS_REGISTER.md`. Uncommitted; `v1.6.2` remains untagged and unpublished.
 
 ---
 

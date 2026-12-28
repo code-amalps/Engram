@@ -1,8 +1,8 @@
 # Engram Known Limitations Register
 
-**Applies To:** Engram `v1.6.1` (`63f84e70fad29c5f0d68a96871416188211f4883`) + post-`v1.6.1` closure branch (`feat/post-v161-closure`)  
+**Applies To:** Published Engram `v1.6.1` (`63f84e70fad29c5f0d68a96871416188211f4883`) + `main` `v1.6.2` (`untagged`, `unpublished`, `daa82a050bf83e302dd3c7643ef04f136a8b3b77`)  
 **Historical Archive:** See [`governance/KNOWN_LIMITATIONS_REGISTER.md`](governance/KNOWN_LIMITATIONS_REGISTER.md) for the preserved `v1.5.4` preview register.  
-**Last Updated:** `2026-12-23`
+**Last Updated:** `2026-12-28`
 
 > Every item uses verified status tags: `PASS`, `PARTIAL`, `BLOCKED`, `DEFERRED`, `IN_PROGRESS`, `NOT_STARTED`. No limitation is downgraded without reproducible evidence.
 
@@ -25,6 +25,11 @@
 | **LIM-A11** | **`engram init` creates `.engramignore` in repo root** | `PASS` *(explicit opt-out shipped)* | `v1.6.1` adds `--read-only` and `--no-engramignore` | Default `engram init` writes `.engram/{constitution.yaml,config.yaml}` and `.engramignore`; running `engram preflight` immediately afterward before committing `.engramignore` reports `.engramignore` as `UNEXPECTED`. | Commit or `.gitignore` `.engramignore`, or run `engram init --no-engramignore` / `--read-only`. |
 | **LIM-A12** | **Non-Windows `validate` / `git` process overhead** | `NOT_STARTED` | Linux/macOS unmeasured locally | Process-spawn overhead is typically lower on Linux/macOS than Windows MSYS `git.exe`, but not yet benchmarked side-by-side in CI. | Add cross-platform latency benchmark printout to nightly/release workflow when needed. |
 | **LIM-A13** | **Local `engram` `target/release` frozen P9 binary vs `v1.6.1`** | `PASS` *(governance note)* | Local repo `target/release/engram.exe` (`c3cfd920...`) is the frozen R11.7 P9 evaluation candidate, distinct from published `v1.6.1` (`7ffdc23d...`) | Preserved intentionally for reproducibility of R13 P9 evaluation records. | Users install published `v1.6.1` assets via `install.ps1` / `install.sh` or GitHub Releases. |
+| **LIM-EI1** | **Claude Code live `stream-json` emission unverified** | `PARTIAL` | Local `claude 2.1.285 --help` + synthetic JSONL smoke verified; live trace not captured at `$0` spend | Adapter status remains **`PARTIALLY_SUPPORTED`** (`docs/EFFICIENCY_INSIGHTS_AGENT_COMPATIBILITY.md`); client-side `total_cost_usd` stays `cost_is_estimate = true`, `cached_output_tokens` is unsupported, and `api_retry` payload fields are `NOT_VERIFIABLE` offline. | Validate with a real sanitized `claude --output-format stream-json --include-hook-events` trace before upgrading status. |
+| **LIM-EI2** | **Provider invoice-level cost verification unavailable** | `BLOCKED` *(offline boundary)* | `provider_billed_cost` missing; `is_complete_telemetry` stays `false` | `PROVIDER_VERIFIED` reports provider response usage (not billing); `EXTERNALLY_ASSERTED_STRUCTURALLY_VALIDATED_OFFLINE` performs structural checks only and cannot authenticate external billing authorities. Mixed legacy `session_summary_costs_by_currency` sets `is_estimate = true` (`MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED`). | Keep trust tiers strictly separated; require authoritative provider billing integration before claiming invoice verification. |
+| **LIM-EI3** | **Non-`canonical` / non-`claude-code` agent adapters** | `NOT_STARTED` | `cursor`, `github-copilot`, `openai-codex`: `NOT_VERIFIABLE` offline; `windsurf`, `factory-droid`: `UNSUPPORTED` | No verifiable local host telemetry contract exists offline for those clients; Engram MCP sees only its own `engram_*` invocations. | Add adapters only when official local JSONL/hook contracts become available offline. |
+| **LIM-EI4** | **Efficiency Insights disabled-path config reload & large-DB scaling** | `PARTIAL` | Phase 5/5.1 audit notes | `InsightsConfig::load` re-reads `.engram/config.yaml` on un-nested calls when the file exists without `enabled: true`; `validate_and_project_cost_row` performs per-row queries and summary readers load full rows in memory on very large DBs. | Cache disabled config by `(path, mtime, len)` and profile/batch readers on a 10k-event synthetic DB. |
+| **LIM-EI5** | **MCP prompts vs `tools/call` telemetry scope** | `PASS` *(design boundary)* | `engram_preflight_handshake`, `engram_postflight_audit` are MCP prompts (`prompts/get`) | Intentionally excluded from `REGISTERED_MCP_TOOLS` (`tools/call` allowlist of 19 exposed tools + `engram_prepare` alias) and return `"<unknown>"` if erroneously passed to `sanitize_mcp_tool_name`. | Preserve prompt-vs-tool boundary; verify with `test_p2_1_mcp_registry_matches_definitions_and_excludes_prompts`. |
 
 ---
 
@@ -35,6 +40,9 @@
 - **Scoped impact cross-variant leaks (`zod`):** Closed in `v1.6.0` (R11.7, `2 → 0` leaks).
 - **GitHub Actions Node 20 deprecation:** Closed in `v1.6.1` (`17/17` SHA-pinned Node 24 actions, owner-ratified PR #5).
 - **Init mutation contract (`.engramignore`):** Closed in `v1.6.1` (`--read-only`, `--no-engramignore`).
-- **Redundant `git.exe` spawns in `guard::impact_with_task_data` & `revision()`:** Closed on `feat/post-v161-closure` (`read_git_head()` + `revision_from_changed()`).
-- **`engram mcp --all-tools` `engram_get_context` schema omission & `MCP_INTEGRATION.md` parameter drift:** Closed on `feat/post-v161-closure`.
-- **`preflight` bare stdlib tokens (`startswith`) leaking into `predicted_impact_paths`:** Closed on `feat/post-v161-closure`.
+- **Redundant `git.exe` spawns in `guard::impact_with_task_data` & `revision()`:** Closed in PR #6 (`342a11f3`, `read_git_head()` + `revision_from_changed()`).
+- **`engram mcp --all-tools` `engram_get_context` schema omission & `MCP_INTEGRATION.md` parameter drift:** Closed in PR #6 (`342a11f3`).
+- **`preflight` bare stdlib tokens (`startswith`) leaking into `predicted_impact_paths`:** Closed in PR #6 (`342a11f3`).
+- **Windows installer UX & security hardening:** Closed in PR #7 (`0b59f3a6`).
+- **Opt-in local Efficiency Insights (Phases 1–5.1):** Merged in PR #9 (`daa82a05`): default-OFF `.engram/insights.db`, `insights`/`stats` CLI, canonical adapter (`SUPPORTED`), Claude Code adapter (`PARTIALLY_SUPPORTED`), trust-tier cost separation, privacy redaction, and mixed-format timestamp pagination.
+- **P1 integration closure (uncommitted):** Confirmed `engram_preflight_handshake`/`engram_postflight_audit` are MCP prompts (`prompts/get`) excluded from `REGISTERED_MCP_TOOLS`, added registry parity test and `purge_expired` atomic-rollback tests, and aligned top-level docs/trackers.

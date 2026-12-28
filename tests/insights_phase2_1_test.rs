@@ -20,7 +20,10 @@ use engram::insights::{
     SpanFinalizeOutcome, SpanRecord, calculate_cost_breakdown, canonical_pricing_sha256,
     canonical_usage_sha256, insights_db_path, normalize_anthropic_usage, record_observable_span,
 };
-use engram::mcp::{REGISTERED_MCP_TOOLS, sanitize_mcp_tool_name};
+use engram::mcp::{
+    REGISTERED_MCP_TOOLS, all_tools_definitions, graph_explain_tool_definition,
+    prompts_definitions, sanitize_mcp_tool_name, trace_feature_tool_definition,
+};
 use rusqlite::Connection;
 use serde_json::json;
 use std::fs;
@@ -606,6 +609,66 @@ fn test_p2_1_exact_mcp_tool_allowlist() {
             "<unknown>",
             "expected '{rejected}' to be rejected"
         );
+    }
+}
+
+#[test]
+fn test_p2_1_mcp_registry_matches_definitions_and_excludes_prompts() {
+    use std::collections::BTreeSet;
+
+    let mut reg_set = BTreeSet::new();
+    for &tool in REGISTERED_MCP_TOOLS {
+        assert!(
+            reg_set.insert(tool),
+            "duplicate entry '{tool}' in REGISTERED_MCP_TOOLS"
+        );
+    }
+
+    let mut def_set = BTreeSet::new();
+    for def in all_tools_definitions().as_array().unwrap() {
+        let name = def["name"].as_str().unwrap();
+        assert!(
+            def_set.insert(name.to_string()),
+            "duplicate tool definition '{name}'"
+        );
+    }
+    def_set.insert(
+        trace_feature_tool_definition()["name"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    );
+    def_set.insert(
+        graph_explain_tool_definition()["name"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    );
+    // Legacy `tools/call` alias handled in `mcp_call_raw` alongside `engram_prepare_task`.
+    def_set.insert("engram_prepare".to_string());
+
+    let reg_owned: BTreeSet<String> = reg_set.iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        reg_owned, def_set,
+        "REGISTERED_MCP_TOOLS must match exposed tool definitions plus legacy engram_prepare alias"
+    );
+
+    let prompt_names: BTreeSet<String> = prompts_definitions()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap().to_string())
+        .collect();
+    for prompt in ["engram_preflight_handshake", "engram_postflight_audit"] {
+        assert!(
+            prompt_names.contains(prompt),
+            "expected '{prompt}' to be registered as an MCP prompt"
+        );
+        assert!(
+            !reg_set.contains(prompt),
+            "MCP prompt '{prompt}' must not be listed as a tools/call tool"
+        );
+        assert_eq!(sanitize_mcp_tool_name(prompt), "<unknown>");
     }
 }
 

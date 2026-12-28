@@ -4,10 +4,10 @@
 //! 1. **Messages API v1 Translation:** Maps between Engram provider-neutral [`LlmRequest`]/[`LlmResponse`]
 //!    and Anthropic's `/v1/messages` JSON wire format.
 //! 2. **Token Telemetry Integrity:**
-//!    - Anthropic separates uncached `input_tokens` from `cache_read_input_tokens`.
-//!    - Total `prompt_tokens` is normalized to `input_tokens + cache_read_input_tokens`.
-//!    - Invariant enforced: `cached_input_tokens <= prompt_tokens` (non-additive subset rule).
-//!    - Invariant enforced: Missing telemetry fields are rejected fail-closed; **never fabricated**.
+//!    - Anthropic separates uncached `input_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens` (three disjoint input buckets).
+//!    - Total `prompt_tokens` is normalized to `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`.
+//!    - Invariant enforced: `cached_input_tokens + cache_write_tokens <= prompt_tokens` (disjoint buckets).
+//!    - Invariant enforced: Missing or malformed telemetry fields are rejected fail-closed; **never fabricated**.
 //! 3. **Secret Redaction:** [`sanitize_anthropic_headers`] strips API keys (`x-api-key`, `Authorization`)
 //!    from headers and error logs before any debug or telemetry capture.
 //! 4. **100% Offline in B2:** Translates JSON structures entirely in-memory; zero network transmission.
@@ -277,23 +277,28 @@ pub fn from_anthropic_response(value: &Value) -> Result<LlmResponse, ProviderErr
             ProviderError::MalformedResponse("Usage missing required 'output_tokens'".to_string())
         })?;
 
-    let cache_read = usage_obj
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_u64());
+    let parse_optional_u64 = |key: &str| -> Result<Option<u64>, ProviderError> {
+        match usage_obj.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().map(Some).ok_or_else(|| {
+                ProviderError::MalformedResponse(format!(
+                    "Usage field '{key}' must be a non-negative integer"
+                ))
+            }),
+        }
+    };
 
-    let cache_write = usage_obj
-        .get("cache_creation_input_tokens")
-        .and_then(|v| v.as_u64());
+    let cache_read = parse_optional_u64("cache_read_input_tokens")?;
+    let cache_write = parse_optional_u64("cache_creation_input_tokens")?;
 
     // Anthropic Messages API telemetry semantics:
-    // `input_tokens` is the count of uncached prompt tokens.
-    // Total prompt tokens = uncached input_tokens + cache_read_input_tokens.
-    let total_prompt = match cache_read {
-        Some(read) => raw_input_tokens
-            .checked_add(read)
-            .ok_or_else(|| ProviderError::MalformedResponse("Prompt token overflow".to_string()))?,
-        None => raw_input_tokens,
-    };
+    // `input_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens`
+    // are three disjoint input buckets.
+    // Total prompt tokens = uncached input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
+    let total_prompt = raw_input_tokens
+        .checked_add(cache_read.unwrap_or(0))
+        .and_then(|s| s.checked_add(cache_write.unwrap_or(0)))
+        .ok_or_else(|| ProviderError::MalformedResponse("Prompt token overflow".to_string()))?;
 
     let total_tokens = total_prompt
         .checked_add(completion_tokens)
@@ -307,7 +312,7 @@ pub fn from_anthropic_response(value: &Value) -> Result<LlmResponse, ProviderErr
         total_tokens: Some(total_tokens),
     };
 
-    // Validate token telemetry against Engram invariants (cache <= prompt, total == prompt + completion)
+    // Validate token telemetry against Engram invariants (cache_read + cache_write <= prompt, total == prompt + completion)
     usage.validate().map_err(ProviderError::from)?;
 
     Ok(LlmResponse {

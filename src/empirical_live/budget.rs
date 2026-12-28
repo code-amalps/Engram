@@ -183,24 +183,48 @@ impl ModelPricing {
         input_cost.checked_add(output_cost)
     }
 
-    /// Calculate authoritative actual cost from reported token usage telemetry.
+    /// Calculate authoritative actual cost from reported token usage telemetry
+    /// (backwards-compatible wrapper when cache-write tokens are absent).
     pub fn calculate_actual_cost(
         &self,
         prompt_tokens: u64,
         completion_tokens: u64,
         cached_input_tokens: Option<u64>,
     ) -> Result<MicroDollars, BudgetError> {
-        let (cached, uncached_prompt) = match cached_input_tokens {
-            Some(c) => {
-                if c > prompt_tokens {
-                    return Err(BudgetError::InvalidTokenTelemetry(format!(
-                        "Cached tokens ({c}) cannot exceed prompt tokens ({prompt_tokens})"
-                    )));
-                }
-                (c, prompt_tokens - c)
-            }
-            None => (0, prompt_tokens),
-        };
+        self.calculate_actual_cost_with_cache_write(
+            prompt_tokens,
+            completion_tokens,
+            cached_input_tokens,
+            None,
+        )
+    }
+
+    /// Calculate authoritative actual cost from reported token usage telemetry,
+    /// explicitly accounting for disjoint `cached_input_tokens` (cache read) and
+    /// `cache_write_tokens` (cache creation) buckets inside `prompt_tokens`.
+    ///
+    /// Note: For backwards compatibility with `ModelPricing` registry semantics,
+    /// missing optional cache rates fall back to `input_cost_per_million`.
+    /// Callers requiring fail-closed missing-rate enforcement should use
+    /// `crate::insights::calculate_cost_breakdown` with `RequireExplicitRate`.
+    pub fn calculate_actual_cost_with_cache_write(
+        &self,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        cached_input_tokens: Option<u64>,
+        cache_write_tokens: Option<u64>,
+    ) -> Result<MicroDollars, BudgetError> {
+        let cached = cached_input_tokens.unwrap_or(0);
+        let cache_write = cache_write_tokens.unwrap_or(0);
+        let total_cached = cached
+            .checked_add(cache_write)
+            .ok_or(BudgetError::ArithmeticOverflow)?;
+        if total_cached > prompt_tokens {
+            return Err(BudgetError::InvalidTokenTelemetry(format!(
+                "Cached tokens ({total_cached} = {cached} read + {cache_write} write) cannot exceed prompt tokens ({prompt_tokens})"
+            )));
+        }
+        let uncached_prompt = prompt_tokens - total_cached;
 
         let uncached_cost =
             self.calculate_token_cost(uncached_prompt, self.input_cost_per_million)?;
@@ -212,34 +236,36 @@ impl ModelPricing {
         } else {
             MicroDollars::ZERO
         };
+        let cache_write_cost = if cache_write > 0 {
+            let rate = self
+                .cache_write_cost_per_million
+                .unwrap_or(self.input_cost_per_million);
+            self.calculate_token_cost(cache_write, rate)?
+        } else {
+            MicroDollars::ZERO
+        };
         let output_cost =
             self.calculate_token_cost(completion_tokens, self.output_cost_per_million)?;
 
         uncached_cost
             .checked_add(cached_cost)?
+            .checked_add(cache_write_cost)?
             .checked_add(output_cost)
     }
 
-    /// Internal token cost calculation using safe ceiling division:
+    /// Internal token cost calculation using safe `u128` intermediate ceiling division:
     /// `Cost = ceil((tokens * price_per_million) / 1_000_000)`
     fn calculate_token_cost(
         &self,
         tokens: u64,
         price_per_million: MicroDollars,
     ) -> Result<MicroDollars, BudgetError> {
-        let product = tokens
-            .checked_mul(price_per_million.0)
-            .ok_or(BudgetError::ArithmeticOverflow)?;
-        let div = 1_000_000u64;
+        let product = (tokens as u128) * (price_per_million.0 as u128);
+        let div = 1_000_000u128;
         let div_val = product / div;
         let rem = product % div;
-        let micros = if rem > 0 {
-            div_val
-                .checked_add(1)
-                .ok_or(BudgetError::ArithmeticOverflow)?
-        } else {
-            div_val
-        };
+        let micros_u128 = if rem > 0 { div_val + 1 } else { div_val };
+        let micros = u64::try_from(micros_u128).map_err(|_| BudgetError::ArithmeticOverflow)?;
         Ok(MicroDollars(micros))
     }
 }
@@ -1019,11 +1045,14 @@ impl BudgetGuard {
         let completion_tokens = usage.completion_tokens.ok_or_else(|| {
             BudgetError::InvalidTokenTelemetry("Missing completion_tokens in telemetry".to_string())
         })?;
-        let actual_cost = ticket.pricing_snapshot.calculate_actual_cost(
-            prompt_tokens,
-            completion_tokens,
-            usage.cached_input_tokens,
-        )?;
+        let actual_cost = ticket
+            .pricing_snapshot
+            .calculate_actual_cost_with_cache_write(
+                prompt_tokens,
+                completion_tokens,
+                usage.cached_input_tokens,
+                usage.cache_write_tokens,
+            )?;
         self.reconcile_success(ticket, actual_cost)
     }
 

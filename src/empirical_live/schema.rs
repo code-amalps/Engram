@@ -189,8 +189,9 @@ impl ToolDefinition {
 /// Token usage reported by an LLM provider for a single request/response turn.
 ///
 /// Invariants enforced:
-/// 1. `cached_input_tokens <= prompt_tokens`: Cached tokens are a strict non-additive
-///    subset of prompt tokens (Phase 1 invariant). They are never double-counted.
+/// 1. `cached_input_tokens + cache_write_tokens <= prompt_tokens`: Disjoint cache read and
+///    cache creation buckets inside `prompt_tokens` are never double-counted or allowed to
+///    exceed `prompt_tokens`.
 /// 2. `total_tokens == prompt_tokens + completion_tokens` when all three are present.
 /// 3. Missing telemetry fields are represented explicitly as `None`, never fabricated as 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -242,14 +243,19 @@ impl TokenUsage {
 
     /// Validate token usage against Engram mathematical integrity invariants.
     pub fn validate(&self) -> Result<(), TokenTelemetryError> {
-        // Invariant 1: Cache read tokens cannot exceed prompt tokens.
-        if let (Some(cached), Some(prompt)) = (self.cached_input_tokens, self.prompt_tokens)
-            && cached > prompt
-        {
-            return Err(TokenTelemetryError::CacheExceedsPrompt {
-                cached_tokens: cached,
-                prompt_tokens: prompt,
-            });
+        // Invariant 1: Cache read and cache write tokens cannot individually or jointly exceed prompt tokens.
+        if let Some(prompt) = self.prompt_tokens {
+            let cache_read = self.cached_input_tokens.unwrap_or(0);
+            let cache_write = self.cache_write_tokens.unwrap_or(0);
+            let total_cached = cache_read
+                .checked_add(cache_write)
+                .ok_or(TokenTelemetryError::ArithmeticOverflow)?;
+            if total_cached > prompt {
+                return Err(TokenTelemetryError::CacheExceedsPrompt {
+                    cached_tokens: total_cached,
+                    prompt_tokens: prompt,
+                });
+            }
         }
 
         // Invariant 2: Total tokens must equal prompt + completion if all are provided.

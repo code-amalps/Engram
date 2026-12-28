@@ -2,6 +2,8 @@
 .engram/cache/
 .engram/events/
 .engram/*.db
+.engram/*.db-wal
+.engram/*.db-shm
 target/
 graphify-out/
 /.trusted-action/

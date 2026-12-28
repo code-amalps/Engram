@@ -658,14 +658,10 @@ fn test_p3_compare_valid_negative_zero_denom_and_incompatible() {
         engram::insights::PairEvaluationResult::Incomplete { .. }
     ));
 
-    // Persisted session comparison reports missing config_digest as Incompatible (honest).
+    // Persisted session comparison rejects reversed and mixed-arm pairings (treatment/standalone).
     seed_rich_repo(&repo);
-    let db_cmp =
-        compare_persisted_sessions(repo.path(), "ses_done_1", Some("ses_local_2")).unwrap();
-    assert!(matches!(
-        db_cmp.evaluation,
-        engram::insights::PairEvaluationResult::Incompatible { .. }
-    ));
+    assert!(compare_persisted_sessions(repo.path(), "ses_done_1", Some("ses_local_2")).is_err());
+    assert!(compare_persisted_sessions(repo.path(), "ses_local_2", Some("ses_done_1")).is_err());
 }
 
 // Covers #14, #15, #16, #17, #19: JSON/CSV export, privacy, stable schema, safe output paths, overwrite guard.
@@ -694,9 +690,9 @@ fn test_p3_exports_schema_privacy_and_safe_paths() {
     let csv_text = fs::read_to_string(&csv_out).unwrap();
     let lines: Vec<&str> = csv_text.lines().collect();
     assert_eq!(lines.len(), 5, "header + 4 sessions");
-    assert_eq!(lines[0].split(',').count(), 35);
+    assert_eq!(lines[0].split(',').count(), 36);
     for row in &lines[1..] {
-        assert_eq!(row.split(',').count(), 35, "row column mismatch: {row}");
+        assert_eq!(row.split(',').count(), 36, "row column mismatch: {row}");
     }
     assert!(!csv_text.contains("engram_insights_p3_export"));
     // Confirm ses_done_1 has cache_read empty (col 19, 0-indexed) while uncached_input is 1000 (col 18).

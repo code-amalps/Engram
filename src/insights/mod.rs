@@ -61,7 +61,8 @@ pub use schema::{
     normalize_openai_usage,
 };
 pub use store::{
-    CURRENT_INSIGHTS_SCHEMA_VERSION, ContextTokenDiagnostics, INSIGHTS_DB_FILENAME, InsightsStore,
-    InsightsStoreError, PersistOutcome, PurgeFilesReport, PurgeReport, SpanFinalizeOutcome,
-    SpanRecord, StoredSessionSummary, insights_db_path, purge_insights_files,
+    CURRENT_INSIGHTS_SCHEMA_VERSION, ContextTokenDiagnostics, ENGRAM_MCP_CALL_SQL_PREDICATE,
+    INSIGHTS_DB_FILENAME, InsightsStore, InsightsStoreError, PersistOutcome, PurgeFilesReport,
+    PurgeReport, SpanFinalizeOutcome, SpanRecord, StoredSessionSummary, insights_db_path,
+    purge_insights_files,
 };

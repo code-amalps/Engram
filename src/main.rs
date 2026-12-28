@@ -1277,6 +1277,33 @@ fn init_with_options(root: &Path, read_only: bool, create_engramignore: bool) ->
     }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InsightsStdoutFormat {
+    Text,
+    Json,
+}
+
+fn resolve_insights_stdout_format(
+    cli_json: bool,
+    cli_format: Option<&str>,
+) -> Result<InsightsStdoutFormat> {
+    match cli_format.map(|f| f.trim().to_ascii_lowercase()).as_deref() {
+        None => Ok(if cli_json {
+            InsightsStdoutFormat::Json
+        } else {
+            InsightsStdoutFormat::Text
+        }),
+        Some("json") => Ok(InsightsStdoutFormat::Json),
+        Some("text") if !cli_json => Ok(InsightsStdoutFormat::Text),
+        Some("text") => Err(anyhow!(
+            "Conflicting flags: --json cannot be combined with --format text"
+        )),
+        Some(other) => Err(anyhow!(
+            "Unsupported --format '{other}' for this command; supported formats: text, json"
+        )),
+    }
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let root = &cli.root;
@@ -2838,8 +2865,9 @@ fn run() -> Result<()> {
         },
         Some(CommandLine::Stats { action, since }) => match action {
             None => {
+                let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
                 let report = insights::build_stats_summary(root, since.as_deref())?;
-                if force_json {
+                if out_fmt == InsightsStdoutFormat::Json {
                     print_json(&report)?;
                 } else {
                     print!("{}", insights::format_stats_summary(&report));
@@ -2853,8 +2881,19 @@ fn run() -> Result<()> {
                 offset,
                 limit,
             }) => {
+                let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
+                if since.is_some() && ses_since.is_some() && since != ses_since {
+                    return Err(anyhow!(
+                        "Conflicting arguments: global --since and subcommand --since differ"
+                    ));
+                }
                 let effective_since = ses_since.as_deref().or(since.as_deref());
                 if list {
+                    if session_id.is_some() {
+                        return Err(anyhow!(
+                            "Conflicting arguments: do not pass <SESSION_ID> when using --list"
+                        ));
+                    }
                     let report = insights::list_sessions(
                         root,
                         status.as_deref(),
@@ -2862,7 +2901,7 @@ fn run() -> Result<()> {
                         offset,
                         limit,
                     )?;
-                    if force_json {
+                    if out_fmt == InsightsStdoutFormat::Json {
                         print_json(&report)?;
                     } else {
                         println!(
@@ -2885,8 +2924,13 @@ fn run() -> Result<()> {
                         }
                     }
                 } else {
+                    if status.is_some() || offset != 0 || effective_since.is_some() {
+                        return Err(anyhow!(
+                            "Flags --status, --offset, and --since are only supported with --list"
+                        ));
+                    }
                     let report = insights::session_detail(root, session_id.as_deref(), limit)?;
-                    if force_json {
+                    if out_fmt == InsightsStdoutFormat::Json {
                         print_json(&report)?;
                     } else {
                         print!("{}", insights::format_session_detail(&report));
@@ -2898,6 +2942,17 @@ fn run() -> Result<()> {
                 treatment,
                 pair_file,
             }) => {
+                let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
+                if since.is_some() {
+                    return Err(anyhow!(
+                        "Flag --since is not supported for `engram stats compare`"
+                    ));
+                }
+                if pair_file.is_some() && (control_or_pair.is_some() || treatment.is_some()) {
+                    return Err(anyhow!(
+                        "Conflicting arguments: do not pass positional session/pair IDs with --pair-file"
+                    ));
+                }
                 let report = if let Some(pf) = pair_file {
                     insights::compare_pair_file(&pf)?
                 } else if let Some(ctrl) = control_or_pair {
@@ -2907,15 +2962,21 @@ fn run() -> Result<()> {
                         "Provide either `--pair-file <PATH>`, `<PAIR_ID>`, or `<CONTROL_SESSION_ID> <TREATMENT_SESSION_ID>`"
                     ));
                 };
-                if force_json {
+                if out_fmt == InsightsStdoutFormat::Json {
                     print_json(&report)?;
                 } else {
                     print!("{}", insights::format_compare_report(&report));
                 }
             }
             Some(StatsAction::Explain { metric }) => {
+                let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
+                if since.is_some() {
+                    return Err(anyhow!(
+                        "Flag --since is not supported for `engram stats explain`"
+                    ));
+                }
                 let report = insights::explain_metrics(metric.as_deref())?;
-                if force_json {
+                if out_fmt == InsightsStdoutFormat::Json {
                     print_json(&report)?;
                 } else {
                     print!("{}", insights::format_explain_report(&report));
@@ -2929,7 +2990,14 @@ fn run() -> Result<()> {
                 offset,
                 limit,
             }) => {
+                if since.is_some() && exp_since.is_some() && since != exp_since {
+                    return Err(anyhow!(
+                        "Conflicting arguments: global --since and subcommand --since differ"
+                    ));
+                }
                 let effective_since = exp_since.as_deref().or(since.as_deref());
+                // For `stats export`, `--format` strictly selects the FILE format (`json` or `csv`);
+                // `--json` strictly selects stdout format (consistent across both file formats).
                 let export_format = cli.format.as_deref().unwrap_or("json");
                 let res = insights::export_stats(
                     root,
@@ -2941,7 +3009,7 @@ fn run() -> Result<()> {
                     offset,
                     limit,
                 )?;
-                if force_json {
+                if cli.json {
                     print_json(&res)?;
                 } else {
                     println!(
@@ -2955,86 +3023,89 @@ fn run() -> Result<()> {
                 }
             }
         },
-        Some(CommandLine::Insights { action }) => match action {
-            InsightsAction::Enable { retention_days } => {
-                let status = insights::set_insights_enabled(root, true, retention_days)?;
-                if force_json {
-                    print_json(&status)?;
-                } else {
-                    println!(
-                        "Efficiency Insights enabled (retention={} days, source={}).",
-                        status.retention_days, status.config_source
-                    );
-                    if !status.tracking_enabled {
-                        if status.config_source == "env_kill_switch" {
-                            println!(
-                                "Note: tracking remains overridden OFF by ENGRAM_INSIGHTS kill switch."
-                            );
-                        } else {
-                            println!(
-                                "Note: tracking remains OFF (source: {}).",
-                                status.config_source
-                            );
+        Some(CommandLine::Insights { action }) => {
+            let out_fmt = resolve_insights_stdout_format(cli.json, cli.format.as_deref())?;
+            match action {
+                InsightsAction::Enable { retention_days } => {
+                    let status = insights::set_insights_enabled(root, true, retention_days)?;
+                    if out_fmt == InsightsStdoutFormat::Json {
+                        print_json(&status)?;
+                    } else {
+                        println!(
+                            "Efficiency Insights enabled (retention={} days, source={}).",
+                            status.retention_days, status.config_source
+                        );
+                        if !status.tracking_enabled {
+                            if status.config_source == "env_kill_switch" {
+                                println!(
+                                    "Note: tracking remains overridden OFF by ENGRAM_INSIGHTS kill switch."
+                                );
+                            } else {
+                                println!(
+                                    "Note: tracking remains OFF (source: {}).",
+                                    status.config_source
+                                );
+                            }
                         }
                     }
                 }
-            }
-            InsightsAction::Disable => {
-                let status = insights::set_insights_enabled(root, false, None)?;
-                if force_json {
-                    print_json(&status)?;
-                } else {
-                    println!(
-                        "Efficiency Insights disabled (existing historical data in .engram/insights.db preserved)."
-                    );
+                InsightsAction::Disable => {
+                    let status = insights::set_insights_enabled(root, false, None)?;
+                    if out_fmt == InsightsStdoutFormat::Json {
+                        print_json(&status)?;
+                    } else {
+                        println!(
+                            "Efficiency Insights disabled (existing historical data in .engram/insights.db preserved)."
+                        );
+                    }
                 }
-            }
-            InsightsAction::Status => {
-                let status = insights::insights_status(root);
-                if force_json {
-                    print_json(&status)?;
-                } else {
-                    println!(
-                        "Tracking:   {} (source: {})",
-                        if status.tracking_enabled {
-                            "ENABLED"
-                        } else {
-                            "DISABLED"
-                        },
-                        status.config_source
-                    );
-                    println!("Retention:  {} days", status.retention_days);
-                    println!(
-                        "Database:   {} ({})",
-                        status.database_relative_path,
-                        if status.database_available {
-                            format!("{} bytes", status.database_size_bytes.unwrap_or(0))
-                        } else {
-                            "absent".to_string()
+                InsightsAction::Status => {
+                    let status = insights::insights_status(root);
+                    if out_fmt == InsightsStdoutFormat::Json {
+                        print_json(&status)?;
+                    } else {
+                        println!(
+                            "Tracking:   {} (source: {})",
+                            if status.tracking_enabled {
+                                "ENABLED"
+                            } else {
+                                "DISABLED"
+                            },
+                            status.config_source
+                        );
+                        println!("Retention:  {} days", status.retention_days);
+                        println!(
+                            "Database:   {} ({})",
+                            status.database_relative_path,
+                            if status.database_available {
+                                format!("{} bytes", status.database_size_bytes.unwrap_or(0))
+                            } else {
+                                "absent".to_string()
+                            }
+                        );
+                        if let Some(ref d) = status.config_diagnostic {
+                            println!("Diagnostic: {d}");
                         }
-                    );
-                    if let Some(ref d) = status.config_diagnostic {
-                        println!("Diagnostic: {d}");
+                        if let Some(ref d) = status.database_diagnostic {
+                            println!("DB Error:   {d}");
+                        }
+                        if let Some(ref h) = status.enable_hint {
+                            println!("Hint:       {h}");
+                        }
                     }
-                    if let Some(ref d) = status.database_diagnostic {
-                        println!("DB Error:   {d}");
-                    }
-                    if let Some(ref h) = status.enable_hint {
-                        println!("Hint:       {h}");
+                }
+                InsightsAction::Purge { confirm } => {
+                    let rep = insights::purge_insights_confirmed(root, confirm)?;
+                    if out_fmt == InsightsStdoutFormat::Json {
+                        print_json(&rep)?;
+                    } else if rep.removed_files.is_empty() {
+                        println!("No insights database files found to remove.");
+                    } else {
+                        println!("Removed: {}", rep.removed_files.join(", "));
                     }
                 }
             }
-            InsightsAction::Purge { confirm } => {
-                let rep = insights::purge_insights_confirmed(root, confirm)?;
-                if force_json {
-                    print_json(&rep)?;
-                } else if rep.removed_files.is_empty() {
-                    println!("No insights database files found to remove.");
-                } else {
-                    println!("Removed: {}", rep.removed_files.join(", "));
-                }
-            }
-        },
+        }
     }
     Ok(())
 }

@@ -22,8 +22,9 @@ use crate::insights::evidence::EvidenceLevel;
 use crate::insights::privacy::redact_diagnostic;
 use crate::insights::schema::SessionStatus;
 use crate::insights::store::{
-    CURRENT_INSIGHTS_SCHEMA_VERSION, InsightsStoreError, PurgeFilesReport, StoredSessionSummary,
-    insights_db_path, purge_insights_files,
+    CURRENT_INSIGHTS_SCHEMA_VERSION, ENGRAM_MCP_CALL_SQL_PREDICATE, InsightsStoreError,
+    PurgeFilesReport, StoredSessionSummary, insights_db_path, purge_insights_files,
+    query_completed_effective_overhead_ms, query_session_effective_overhead_ms,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -37,6 +38,8 @@ use uuid::Uuid;
 
 pub const STATS_REPORT_SCHEMA_VERSION: &str = "1.0.0";
 pub const STATS_EXPORT_SCHEMA_VERSION: &str = "1.0.0";
+pub const OFFLINE_INVOICE_TRUST_BOUNDARY: &str =
+    "EXTERNALLY_ASSERTED_STRUCTURALLY_VALIDATED_OFFLINE";
 
 /// Configuration status snapshot for `engram insights status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +111,7 @@ pub struct CurrencyCostSummary {
     pub invoice_verified_count: u64,
     pub invoice_verified_total_micros: Option<u64>,
     pub invoice_verified: bool,
+    pub invoice_evidence_trust_boundary: String,
 }
 
 /// Session-status breakdown counts.
@@ -134,6 +138,7 @@ pub struct StatsSummaryReport {
     pub database_available: bool,
     pub retention_days: u32,
     pub measurement_coverage: String,
+    pub invoice_evidence_trust_boundary: String,
     pub sessions: SessionCounts,
     pub excluded_non_completed_sessions_from_aggregates: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,6 +216,7 @@ pub struct CostRecordSummary {
     pub invoice_verified: bool,
     pub input_usage_evidence_level: String,
     pub provider_billed_cost_micros: Option<u64>,
+    pub billing_amount_trust_boundary: Option<String>,
     pub pricing_source: Option<String>,
     pub pricing_effective_date: Option<String>,
     pub usage_sha256: String,
@@ -367,10 +373,357 @@ fn parse_ev(s: &str) -> Result<EvidenceLevel, InsightsStoreError> {
     }
 }
 
-fn add_opt_u64(acc: &mut Option<u64>, val: Option<u64>) {
-    if let Some(v) = val {
-        *acc = Some(acc.unwrap_or(0).saturating_add(v));
+fn is_valid_lower_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn validate_status_filter(status_filter: Option<&str>) -> Result<(), InsightsStoreError> {
+    if let Some(st) = status_filter
+        && !matches!(
+            st,
+            "all"
+                | "completed"
+                | "partial"
+                | "incomplete"
+                | "active"
+                | "infrastructure_failure"
+                | "cancelled"
+        )
+    {
+        return Err(InsightsStoreError::Validation(format!(
+            "Invalid --status filter '{st}'"
+        )));
     }
+    Ok(())
+}
+
+fn add_opt_u64(
+    acc: &mut Option<u64>,
+    val: Option<u64>,
+    field: &str,
+) -> Result<(), InsightsStoreError> {
+    if let Some(v) = val {
+        let next = acc.unwrap_or(0).checked_add(v).ok_or_else(|| {
+            InsightsStoreError::CorruptedDatabase(format!("Integer overflow summing {field}"))
+        })?;
+        *acc = Some(next);
+    }
+    Ok(())
+}
+
+const COST_RECORD_SELECT_COLS: &str = "c.cost_id, c.session_id, c.measurement_id, c.currency,
+                c.input_cost_micros, c.cache_read_cost_micros, c.cache_write_cost_micros,
+                c.output_cost_micros, c.estimated_total_cost_micros,
+                c.estimated_unavailable_reason, c.cost_evidence, c.is_estimate,
+                c.invoice_verified, c.input_usage_evidence_level,
+                c.provider_reported_cost_micros, c.provider_billed_cost_micros,
+                c.pricing_snapshot_json, c.usage_sha256, c.pricing_sha256,
+                c.invoice_evidence_json, c.measured_at";
+
+struct RawCostRow {
+    cost_id: String,
+    session_id: String,
+    measurement_id: Option<String>,
+    currency: String,
+    input_cost_micros: Option<i64>,
+    cache_read_cost_micros: Option<i64>,
+    cache_write_cost_micros: Option<i64>,
+    output_cost_micros: Option<i64>,
+    estimated_total_cost_micros: Option<i64>,
+    estimated_unavailable_reason: Option<String>,
+    cost_evidence: String,
+    is_estimate: i64,
+    invoice_verified: i64,
+    input_usage_evidence_level: String,
+    provider_reported_cost_micros: Option<i64>,
+    provider_billed_cost_micros: Option<i64>,
+    pricing_snapshot_json: String,
+    usage_sha256: String,
+    pricing_sha256: String,
+    invoice_evidence_json: Option<String>,
+    measured_at: String,
+}
+
+fn read_raw_cost_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawCostRow> {
+    Ok(RawCostRow {
+        cost_id: r.get(0)?,
+        session_id: r.get(1)?,
+        measurement_id: r.get(2)?,
+        currency: r.get(3)?,
+        input_cost_micros: r.get(4)?,
+        cache_read_cost_micros: r.get(5)?,
+        cache_write_cost_micros: r.get(6)?,
+        output_cost_micros: r.get(7)?,
+        estimated_total_cost_micros: r.get(8)?,
+        estimated_unavailable_reason: r.get(9)?,
+        cost_evidence: r.get(10)?,
+        is_estimate: r.get(11)?,
+        invoice_verified: r.get(12)?,
+        input_usage_evidence_level: r.get(13)?,
+        provider_reported_cost_micros: r.get(14)?,
+        provider_billed_cost_micros: r.get(15)?,
+        pricing_snapshot_json: r.get(16)?,
+        usage_sha256: r.get(17)?,
+        pricing_sha256: r.get(18)?,
+        invoice_evidence_json: r.get(19)?,
+        measured_at: r.get(20)?,
+    })
+}
+
+/// Shared strict validator & safe projector for BOTH linked and orphan cost rows,
+/// called identically by summary, session detail, compare, and export paths.
+fn validate_and_project_cost_row(
+    conn: &Connection,
+    row: RawCostRow,
+    seen_invoice_bindings: &mut BTreeSet<(String, String, String)>,
+) -> Result<CostRecordSummary, InsightsStoreError> {
+    let cost_id = row.cost_id;
+    let session_id = row.session_id;
+    if row.cost_evidence != "PRICING_TABLE_ESTIMATE"
+        || row.is_estimate != 1
+        || row.invoice_verified != 0
+    {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' has invalid estimate/invoice_verified provenance flags"
+        )));
+    }
+    if row.provider_reported_cost_micros.is_some() {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' contains provider_reported_cost_micros without provenance columns"
+        )));
+    }
+    if !is_valid_lower_sha256_hex(&row.usage_sha256)
+        || !is_valid_lower_sha256_hex(&row.pricing_sha256)
+    {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' has invalid lowercase SHA-256 hex digest"
+        )));
+    }
+    DateTime::parse_from_rfc3339(&row.measured_at).map_err(|e| {
+        InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' has invalid RFC-3339 measured_at: {e}"
+        ))
+    })?;
+    let input_ev = parse_ev(&row.input_usage_evidence_level)?;
+
+    let pricing: crate::insights::schema::PricingSnapshot =
+        serde_json::from_str(&row.pricing_snapshot_json).map_err(|e| {
+            InsightsStoreError::CorruptedDatabase(format!(
+                "Invalid pricing_snapshot_json in cost record '{cost_id}': {e}"
+            ))
+        })?;
+    pricing.validate().map_err(|e| {
+        InsightsStoreError::CorruptedDatabase(format!(
+            "Invalid pricing_snapshot in cost record '{cost_id}': {e}"
+        ))
+    })?;
+    if pricing.currency != row.currency {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Cost record '{cost_id}' currency ({}) does not match pricing snapshot currency ({})",
+            row.currency, pricing.currency
+        )));
+    }
+    if crate::insights::schema::canonical_pricing_sha256(&pricing) != row.pricing_sha256 {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Cost record '{cost_id}' pricing_sha256 mismatch"
+        )));
+    }
+
+    let in_m = row
+        .input_cost_micros
+        .map(|v| u64_from_i64(v, "input_cost_micros"))
+        .transpose()?;
+    let cr_m = row
+        .cache_read_cost_micros
+        .map(|v| u64_from_i64(v, "cache_read_cost_micros"))
+        .transpose()?;
+    let cw_m = row
+        .cache_write_cost_micros
+        .map(|v| u64_from_i64(v, "cache_write_cost_micros"))
+        .transpose()?;
+    let out_m = row
+        .output_cost_micros
+        .map(|v| u64_from_i64(v, "output_cost_micros"))
+        .transpose()?;
+    let est_m = row
+        .estimated_total_cost_micros
+        .map(|v| u64_from_i64(v, "estimated_total_cost_micros"))
+        .transpose()?;
+
+    match row.measurement_id {
+        Some(ref mid) => {
+            let linked_ses: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT session_id, usage_sha256 FROM insights_token_measurements WHERE measurement_id = ?1",
+                    params![mid],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            match linked_ses {
+                Some((m_ses, m_sha)) if m_ses == session_id && m_sha == row.usage_sha256 => {}
+                _ => {
+                    return Err(InsightsStoreError::CorruptedDatabase(format!(
+                        "Cost record '{cost_id}' measurement_id '{mid}' does not match session '{session_id}' or usage_sha256"
+                    )));
+                }
+            }
+            let usage =
+                crate::insights::store::InsightsStore::open_readonly_load_usage_for_compare(
+                    conn, mid,
+                )?;
+            if input_ev != usage.evidence_level {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Cost record '{cost_id}' input_usage_evidence_level ({}) does not match measurement '{mid}' ({})",
+                    input_ev.as_str(),
+                    usage.evidence_level.as_str()
+                )));
+            }
+            let _ = crate::insights::store::InsightsStore::open_readonly_load_cost_for_compare(
+                conn, &cost_id, &usage,
+            )?;
+        }
+        None => {
+            // Orphan row: enforce token-eligible evidence level, mandatory input/output cost
+            // bucket contract when total is available, and non-empty unavailable reason when NULL.
+            if !matches!(
+                input_ev,
+                EvidenceLevel::ProviderVerified | EvidenceLevel::LocallyTokenized
+            ) {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Orphan cost record '{cost_id}' has non-token input_usage_evidence_level '{}'",
+                    input_ev.as_str()
+                )));
+            }
+            match est_m {
+                Some(est) => {
+                    if row.estimated_unavailable_reason.is_some() {
+                        return Err(InsightsStoreError::CorruptedDatabase(format!(
+                            "Orphan cost record '{cost_id}' has both estimated_total_cost_micros and estimated_unavailable_reason"
+                        )));
+                    }
+                    if in_m.is_none() || out_m.is_none() {
+                        return Err(InsightsStoreError::CorruptedDatabase(format!(
+                            "Orphan cost record '{cost_id}' has estimated_total_cost_micros ({est}) without both input_cost_micros and output_cost_micros"
+                        )));
+                    }
+                    let mut sum: Option<u64> = None;
+                    for (b, label) in [
+                        (in_m, "input_cost_micros"),
+                        (cr_m, "cache_read_cost_micros"),
+                        (cw_m, "cache_write_cost_micros"),
+                        (out_m, "output_cost_micros"),
+                    ] {
+                        add_opt_u64(&mut sum, b, label)?;
+                    }
+                    if sum != Some(est) {
+                        return Err(InsightsStoreError::CorruptedDatabase(format!(
+                            "Orphan cost record '{cost_id}' estimated_total_cost_micros ({est}) does not match bucket sum ({sum:?})"
+                        )));
+                    }
+                }
+                None => {
+                    let has_reason = row
+                        .estimated_unavailable_reason
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+                    if !has_reason {
+                        return Err(InsightsStoreError::CorruptedDatabase(format!(
+                            "Orphan cost record '{cost_id}' lacks estimated_unavailable_reason when estimated_total_cost_micros is NULL"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    // Bidirectional & structural invoice evidence validation (cross-session replay rejected).
+    let validated_billed_micros: Option<u64> = match (
+        row.provider_billed_cost_micros,
+        row.invoice_evidence_json,
+    ) {
+        (None, None) => None,
+        (Some(_), None) => {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Stored cost record '{cost_id}' has provider_billed_cost_micros without invoice_evidence_json"
+            )));
+        }
+        (None, Some(_)) => {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Stored cost record '{cost_id}' has invoice_evidence_json without provider_billed_cost_micros"
+            )));
+        }
+        (Some(b_i64), Some(inv_j)) => {
+            let billed_u64 = u64_from_i64(b_i64, "provider_billed_cost_micros")?;
+            if inv_j.trim().is_empty() {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Stored cost record '{cost_id}' has empty invoice_evidence_json"
+                )));
+            }
+            let ev: crate::insights::schema::InvoiceVerificationEvidence =
+                serde_json::from_str(&inv_j).map_err(|e| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Invalid invoice_evidence_json in cost record '{cost_id}': {e}"
+                    ))
+                })?;
+            ev.validate().map_err(|e| {
+                InsightsStoreError::CorruptedDatabase(format!(
+                    "Invalid invoice_evidence in cost record '{cost_id}': {e}"
+                ))
+            })?;
+            if !is_valid_lower_sha256_hex(&ev.document_sha256)
+                || ev.provider != pricing.provider
+                || ev.billed_amount_micros.0 != billed_u64
+                || ev.usage_sha256 != row.usage_sha256
+                || ev.pricing_sha256 != row.pricing_sha256
+            {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Stored cost record '{cost_id}' invoice_evidence does not match provider, amount, document digest, usage_sha256, or pricing_sha256"
+                )));
+            }
+            let dup_key = (
+                ev.provider.as_str().trim().to_ascii_lowercase(),
+                ev.invoice_id.trim().to_ascii_lowercase(),
+                row.usage_sha256.clone(),
+            );
+            if !seen_invoice_bindings.insert(dup_key) {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Duplicate invoice evidence binding detected for invoice '{}' and usage_sha256 '{}'",
+                    ev.invoice_id, row.usage_sha256
+                )));
+            }
+            Some(billed_u64)
+        }
+    };
+
+    let billing_amount_trust_boundary =
+        validated_billed_micros.map(|_| OFFLINE_INVOICE_TRUST_BOUNDARY.to_string());
+    Ok(CostRecordSummary {
+        cost_id,
+        measurement_id: row.measurement_id,
+        currency: row.currency,
+        input_cost_micros: in_m,
+        cache_read_cost_micros: cr_m,
+        cache_write_cost_micros: cw_m,
+        output_cost_micros: out_m,
+        estimated_total_cost_micros: est_m,
+        estimated_unavailable_reason: row
+            .estimated_unavailable_reason
+            .as_deref()
+            .map(redact_diagnostic),
+        cost_evidence: row.cost_evidence,
+        is_estimate: true,
+        invoice_verified: false,
+        input_usage_evidence_level: input_ev.as_str().to_string(),
+        provider_billed_cost_micros: validated_billed_micros,
+        billing_amount_trust_boundary,
+        pricing_source: Some(redact_diagnostic(&pricing.source)),
+        pricing_effective_date: Some(pricing.effective_date),
+        usage_sha256: row.usage_sha256,
+        pricing_sha256: row.pricing_sha256,
+        measured_at: row.measured_at,
+    })
 }
 
 fn percentile_sorted(sorted: &[f64], p: f64) -> Option<f64> {
@@ -458,14 +811,35 @@ fn build_operation_summary(
     span_kind: &str,
     since: Option<&str>,
 ) -> Result<Option<OperationSummary>, InsightsStoreError> {
-    let mut sql = String::from(
+    let kind_predicate = if span_kind == "mcp_call" {
+        "sp.span_kind = 'mcp_call' AND sp.origin = 'engram_mcp'".to_string()
+    } else {
+        "sp.span_kind = ?1".to_string()
+    };
+    let mut sql = format!(
         "SELECT sp.status, sp.duration_ms, sp.metadata_json
          FROM insights_spans sp
          JOIN insights_sessions s ON s.session_id = sp.session_id
-         WHERE s.status = 'completed' AND sp.span_kind = ?1",
+         WHERE s.status = 'completed' AND {kind_predicate}"
     );
     let mut rows_data: Vec<(String, Option<f64>, Option<String>)> = Vec::new();
-    if let Some(since_ts) = since {
+    if span_kind == "mcp_call" {
+        if let Some(since_ts) = since {
+            sql.push_str(" AND s.started_at >= ?1");
+            let mut stmt = conn.prepare(&sql)?;
+            let iter =
+                stmt.query_map(params![since_ts], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            for row in iter {
+                rows_data.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(&sql)?;
+            let iter = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            for row in iter {
+                rows_data.push(row?);
+            }
+        }
+    } else if let Some(since_ts) = since {
         sql.push_str(" AND s.started_at >= ?2");
         let mut stmt = conn.prepare(&sql)?;
         let iter = stmt.query_map(params![span_kind, since_ts], |r| {
@@ -574,6 +948,7 @@ pub fn build_stats_summary(
             database_available: false,
             retention_days: cfg.config.retention_days,
             measurement_coverage: "NO_DATABASE".to_string(),
+            invoice_evidence_trust_boundary: "NONE".to_string(),
             sessions: SessionCounts::default(),
             excluded_non_completed_sessions_from_aggregates: 0,
             effective_engram_overhead_ms: None,
@@ -612,7 +987,12 @@ pub fn build_stats_summary(
         sessions.total += 1;
         sessions.dropped_events_total = sessions
             .dropped_events_total
-            .saturating_add(u64_from_i64(dropped_i64, "dropped_events_count")?);
+            .checked_add(u64_from_i64(dropped_i64, "dropped_events_count")?)
+            .ok_or_else(|| {
+                InsightsStoreError::CorruptedDatabase(
+                    "Integer overflow summing dropped_events_count".into(),
+                )
+            })?;
         match st.as_str() {
             "completed" => sessions.completed += 1,
             "partial" => sessions.partial += 1,
@@ -620,48 +1000,17 @@ pub fn build_stats_summary(
             "active" => sessions.active += 1,
             "infrastructure_failure" => sessions.infrastructure_failure += 1,
             "cancelled" => sessions.cancelled += 1,
-            _ => sessions.incomplete += 1,
+            other => {
+                return Err(InsightsStoreError::CorruptedDatabase(format!(
+                    "Unknown session status '{other}' in insights_sessions"
+                )));
+            }
         }
     }
     let excluded = sessions.total.saturating_sub(sessions.completed);
 
-    // Non-double-counting top-level overhead across completed sessions only.
-    let overhead_ms: Option<f64> = if let Some(ref s_ts) = since_norm {
-        conn.query_row(
-            "SELECT SUM(sp.duration_ms)
-             FROM insights_spans sp
-             JOIN insights_sessions ses ON ses.session_id = sp.session_id
-             WHERE ses.status = 'completed'
-               AND ses.started_at >= ?1
-               AND sp.is_engram_overhead = 1
-               AND sp.duration_ms IS NOT NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM insights_spans p
-                   WHERE p.span_id = sp.parent_span_id
-                     AND p.session_id = sp.session_id
-                     AND p.is_engram_overhead = 1
-               )",
-            params![s_ts],
-            |r| r.get(0),
-        )?
-    } else {
-        conn.query_row(
-            "SELECT SUM(sp.duration_ms)
-             FROM insights_spans sp
-             JOIN insights_sessions ses ON ses.session_id = sp.session_id
-             WHERE ses.status = 'completed'
-               AND sp.is_engram_overhead = 1
-               AND sp.duration_ms IS NOT NULL
-               AND NOT EXISTS (
-                   SELECT 1 FROM insights_spans p
-                   WHERE p.span_id = sp.parent_span_id
-                     AND p.session_id = sp.session_id
-                     AND p.is_engram_overhead = 1
-               )",
-            [],
-            |r| r.get(0),
-        )?
-    };
+    // Arbitrary-depth, cycle-safe, delimiter-free overhead walk across completed sessions only.
+    let overhead_ms = query_completed_effective_overhead_ms(&conn, since_norm.as_deref())?;
 
     let engram_mcp_calls = build_operation_summary(&conn, "mcp_call", since_norm.as_deref())?;
     let context_build_ops = build_operation_summary(&conn, "context_build", since_norm.as_deref())?;
@@ -766,121 +1115,98 @@ pub fn build_stats_summary(
             row.1
                 .map(|v| u64_from_i64(v, "uncached_input_tokens"))
                 .transpose()?,
-        );
+            "uncached_input_tokens",
+        )?;
         add_opt_u64(
             &mut g.cache_read_input_tokens,
             row.2
                 .map(|v| u64_from_i64(v, "cache_read_input_tokens"))
                 .transpose()?,
-        );
+            "cache_read_input_tokens",
+        )?;
         add_opt_u64(
             &mut g.cache_write_input_tokens,
             row.3
                 .map(|v| u64_from_i64(v, "cache_write_input_tokens"))
                 .transpose()?,
-        );
+            "cache_write_input_tokens",
+        )?;
         add_opt_u64(
             &mut g.output_tokens,
             row.4
                 .map(|v| u64_from_i64(v, "output_tokens"))
                 .transpose()?,
-        );
+            "output_tokens",
+        )?;
         add_opt_u64(
             &mut g.provider_reported_total_input_tokens,
             row.5
                 .map(|v| u64_from_i64(v, "provider_reported_total_input_tokens"))
                 .transpose()?,
-        );
+            "provider_reported_total_input_tokens",
+        )?;
         add_opt_u64(
             &mut g.derived_total_input_tokens,
             row.6
                 .map(|v| u64_from_i64(v, "derived_total_input_tokens"))
                 .transpose()?,
-        );
+            "derived_total_input_tokens",
+        )?;
         add_opt_u64(
             &mut g.provider_reported_total_tokens,
             row.7
                 .map(|v| u64_from_i64(v, "provider_reported_total_tokens"))
                 .transpose()?,
-        );
+            "provider_reported_total_tokens",
+        )?;
         add_opt_u64(
             &mut g.context_retrieved_tokens,
             row.8
                 .map(|v| u64_from_i64(v, "context_retrieved_tokens"))
                 .transpose()?,
-        );
+            "context_retrieved_tokens",
+        )?;
         add_opt_u64(
             &mut g.context_excluded_tokens,
             row.9
                 .map(|v| u64_from_i64(v, "context_excluded_tokens"))
                 .transpose()?,
-        );
+            "context_excluded_tokens",
+        )?;
     }
 
-    // Cost records grouped by currency (completed sessions only; estimates separate from invoices).
+    // Cost records grouped by currency (completed sessions only; full bidirectional provenance
+    // and structural invoice validation for both linked and orphan rows; estimates strictly
+    // separated from externally asserted invoices).
     let mut costs_by_currency: BTreeMap<String, CurrencyCostSummary> = BTreeMap::new();
-    type RawCostAggRow = (String, Option<i64>, Option<i64>, i64, i64, bool);
-    let mut cost_rows: Vec<RawCostAggRow> = Vec::new();
+    let cost_sql_base = format!(
+        "SELECT {COST_RECORD_SELECT_COLS}
+         FROM insights_cost_records c
+         JOIN insights_sessions s ON s.session_id = c.session_id
+         WHERE s.status = 'completed'"
+    );
+    let mut cost_rows: Vec<RawCostRow> = Vec::new();
     if let Some(ref s_ts) = since_norm {
-        let mut stmt = conn.prepare(
-            "SELECT c.currency, c.estimated_total_cost_micros, c.provider_billed_cost_micros,
-                    c.is_estimate, c.invoice_verified, c.invoice_evidence_json IS NOT NULL
-             FROM insights_cost_records c
-             JOIN insights_sessions s ON s.session_id = c.session_id
-             WHERE s.status = 'completed' AND s.started_at >= ?1",
-        )?;
-        let iter = stmt.query_map(params![s_ts], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?;
+        let mut stmt = conn.prepare(&format!("{cost_sql_base} AND s.started_at >= ?1"))?;
+        let iter = stmt.query_map(params![s_ts], read_raw_cost_row)?;
         for row in iter {
             cost_rows.push(row?);
         }
     } else {
-        let mut stmt = conn.prepare(
-            "SELECT c.currency, c.estimated_total_cost_micros, c.provider_billed_cost_micros,
-                    c.is_estimate, c.invoice_verified, c.invoice_evidence_json IS NOT NULL
-             FROM insights_cost_records c
-             JOIN insights_sessions s ON s.session_id = c.session_id
-             WHERE s.status = 'completed'",
-        )?;
-        let iter = stmt.query_map([], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-            ))
-        })?;
+        let mut stmt = conn.prepare(&cost_sql_base)?;
+        let iter = stmt.query_map([], read_raw_cost_row)?;
         for row in iter {
             cost_rows.push(row?);
         }
     }
+    let mut seen_invoice_bindings: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut has_invoice_verified = false;
-    for (currency, est_opt, bill_opt, is_est_flag, inv_ver_flag, has_inv_json) in cost_rows {
-        if is_est_flag != 1 || inv_ver_flag != 0 {
-            return Err(InsightsStoreError::CorruptedDatabase(
-                "Stored cost record has invalid estimate/invoice_verified provenance flags".into(),
-            ));
-        }
-        if bill_opt.is_some() && !has_inv_json {
-            return Err(InsightsStoreError::CorruptedDatabase(
-                "Stored cost record has provider_billed_cost_micros without invoice_evidence_json"
-                    .into(),
-            ));
-        }
+    for raw_row in cost_rows {
+        let cost = validate_and_project_cost_row(&conn, raw_row, &mut seen_invoice_bindings)?;
         let entry = costs_by_currency
-            .entry(currency.clone())
+            .entry(cost.currency.clone())
             .or_insert(CurrencyCostSummary {
-                currency,
+                currency: cost.currency,
                 pricing_estimate_count: 0,
                 pricing_estimate_unavailable_count: 0,
                 pricing_estimate_total_micros: None,
@@ -888,25 +1214,29 @@ pub fn build_stats_summary(
                 invoice_verified_count: 0,
                 invoice_verified_total_micros: None,
                 invoice_verified: false,
+                invoice_evidence_trust_boundary: "NONE".to_string(),
             });
-        match est_opt {
+        match cost.estimated_total_cost_micros {
             Some(v) => {
                 entry.pricing_estimate_count += 1;
                 add_opt_u64(
                     &mut entry.pricing_estimate_total_micros,
-                    Some(u64_from_i64(v, "estimated_total_cost_micros")?),
-                );
+                    Some(v),
+                    "estimated_total_cost_micros",
+                )?;
             }
             None => entry.pricing_estimate_unavailable_count += 1,
         }
-        if let Some(b) = bill_opt {
+        if let Some(b) = cost.provider_billed_cost_micros {
             has_invoice_verified = true;
             entry.invoice_verified_count += 1;
             entry.invoice_verified = true;
+            entry.invoice_evidence_trust_boundary = OFFLINE_INVOICE_TRUST_BOUNDARY.to_string();
             add_opt_u64(
                 &mut entry.invoice_verified_total_micros,
-                Some(u64_from_i64(b, "provider_billed_cost_micros")?),
-            );
+                Some(b),
+                "provider_billed_cost_micros",
+            )?;
         }
     }
 
@@ -927,7 +1257,9 @@ pub fn build_stats_summary(
     let coverage = if sessions.total == 0 {
         "EMPTY_DATABASE"
     } else if has_provider_verified_tokens && has_invoice_verified {
-        "FULL_PROVIDER_AND_INVOICE"
+        "PROVIDER_TOKENS_AND_EXTERNALLY_ASSERTED_INVOICE"
+    } else if has_invoice_verified {
+        "EXTERNALLY_ASSERTED_INVOICE_NO_PROVIDER_TOKENS"
     } else if has_provider_verified_tokens {
         "PROVIDER_TOKENS_NO_INVOICE"
     } else if !groups.is_empty() {
@@ -935,13 +1267,25 @@ pub fn build_stats_summary(
     } else {
         "RUNTIME_SPANS_ONLY"
     };
-
-    let note = if !cfg.config.enabled {
-        Some("Tracking is currently disabled; showing previously persisted historical records. New runs will not be recorded until `engram insights enable` is run.".to_string())
-    } else if sessions.total == 0 {
-        Some("Local insights database exists but contains no recorded sessions yet.".to_string())
+    let invoice_evidence_trust_boundary = if has_invoice_verified {
+        OFFLINE_INVOICE_TRUST_BOUNDARY
     } else {
+        "NONE"
+    };
+
+    let mut notes: Vec<&str> = Vec::new();
+    if !cfg.config.enabled {
+        notes.push("Tracking is currently disabled; showing previously persisted historical records. New runs will not be recorded until `engram insights enable` is run.");
+    } else if sessions.total == 0 {
+        notes.push("Local insights database exists but contains no recorded sessions yet.");
+    }
+    if has_invoice_verified {
+        notes.push("Stored invoice amounts are externally asserted records structurally validated offline against hashes, provider, and amount; offline reads cannot authenticate external billing authorities.");
+    }
+    let note = if notes.is_empty() {
         None
+    } else {
+        Some(notes.join(" "))
     };
 
     Ok(StatsSummaryReport {
@@ -952,6 +1296,7 @@ pub fn build_stats_summary(
         database_available: true,
         retention_days: cfg.config.retention_days,
         measurement_coverage: coverage.to_string(),
+        invoice_evidence_trust_boundary: invoice_evidence_trust_boundary.to_string(),
         sessions,
         excluded_non_completed_sessions_from_aggregates: excluded,
         effective_engram_overhead_ms: overhead_ms,
@@ -1020,23 +1365,10 @@ fn build_session_detail_from_conn(
     conn: &Connection,
     session: StoredSessionSummary,
     span_limit: usize,
+    seen_invoice_bindings: &mut BTreeSet<(String, String, String)>,
 ) -> Result<SessionDetailReport, InsightsStoreError> {
     let sid = session.session_id.clone();
-    let overhead_ms: Option<f64> = conn.query_row(
-        "SELECT SUM(s.duration_ms)
-         FROM insights_spans s
-         WHERE s.session_id = ?1
-           AND s.is_engram_overhead = 1
-           AND s.duration_ms IS NOT NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM insights_spans p
-               WHERE p.span_id = s.parent_span_id
-                 AND p.session_id = s.session_id
-                 AND p.is_engram_overhead = 1
-           )",
-        params![sid],
-        |r| r.get(0),
-    )?;
+    let overhead_ms = query_session_effective_overhead_ms(conn, &sid)?;
 
     let spans_total: u64 = conn
         .query_row(
@@ -1045,14 +1377,16 @@ fn build_session_detail_from_conn(
             |r| r.get::<_, i64>(0),
         )
         .map(|c| c.max(0) as u64)?;
+    let mcp_sql = format!(
+        "SELECT COUNT(*) FROM insights_spans WHERE session_id = ?1 AND {ENGRAM_MCP_CALL_SQL_PREDICATE}"
+    );
     let mcp_call_count: u64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM insights_spans WHERE session_id = ?1 AND span_kind = 'mcp_call'",
-            params![sid],
-            |r| r.get::<_, i64>(0),
-        )
+        .query_row(&mcp_sql, params![sid], |r| r.get::<_, i64>(0))
         .map(|c| c.max(0) as u64)?;
-    let lim = span_limit.clamp(1, 10_000) as i64;
+    if span_limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
+    let lim = span_limit.min(10_000) as i64;
     let mut span_stmt = conn.prepare(
         "SELECT span_id, parent_span_id, span_kind, tool_name, origin, status,
                 error_code, started_at, ended_at, duration_ms, is_engram_overhead,
@@ -1202,95 +1536,24 @@ fn build_session_detail_from_conn(
         })
         .collect::<Result<Vec<_>, InsightsStoreError>>()?;
 
-    let mut cost_stmt = conn.prepare(
-        "SELECT cost_id, measurement_id, currency, input_cost_micros, cache_read_cost_micros,
-                cache_write_cost_micros, output_cost_micros, estimated_total_cost_micros,
-                estimated_unavailable_reason, cost_evidence, is_estimate, invoice_verified,
-                input_usage_evidence_level, provider_billed_cost_micros, pricing_snapshot_json,
-                usage_sha256, pricing_sha256, measured_at
-         FROM insights_cost_records
-         WHERE session_id = ?1
-         ORDER BY measured_at ASC, cost_id ASC",
-    )?;
+    let cost_sql = format!(
+        "SELECT {COST_RECORD_SELECT_COLS}
+         FROM insights_cost_records c
+         WHERE c.session_id = ?1
+         ORDER BY c.measured_at ASC, c.cost_id ASC"
+    );
+    let mut cost_stmt = conn.prepare(&cost_sql)?;
     let cost_raw = cost_stmt
-        .query_map(params![sid], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<i64>>(3)?,
-                r.get::<_, Option<i64>>(4)?,
-                r.get::<_, Option<i64>>(5)?,
-                r.get::<_, Option<i64>>(6)?,
-                r.get::<_, Option<i64>>(7)?,
-                r.get::<_, Option<String>>(8)?,
-                r.get::<_, String>(9)?,
-                r.get::<_, i64>(10)? != 0,
-                r.get::<_, i64>(11)? != 0,
-                r.get::<_, String>(12)?,
-                r.get::<_, Option<i64>>(13)?,
-                r.get::<_, String>(14)?,
-                r.get::<_, String>(15)?,
-                r.get::<_, String>(16)?,
-                r.get::<_, String>(17)?,
-            ))
-        })?
+        .query_map(params![sid], read_raw_cost_row)?
         .collect::<Result<Vec<_>, _>>()?;
-    let cost_records: Vec<CostRecordSummary> = cost_raw
-        .into_iter()
-        .map(|t| {
-            let snap: Option<serde_json::Value> = serde_json::from_str(&t.14).ok();
-            let pricing_source = snap
-                .as_ref()
-                .and_then(|v| v.get("source"))
-                .and_then(|v| v.as_str())
-                .map(redact_diagnostic);
-            let pricing_effective_date = snap
-                .as_ref()
-                .and_then(|v| v.get("effective_date"))
-                .and_then(|v| v.as_str())
-                .map(String::from);
-            Ok(CostRecordSummary {
-                cost_id: t.0,
-                measurement_id: t.1,
-                currency: t.2,
-                input_cost_micros: t
-                    .3
-                    .map(|v| u64_from_i64(v, "input_cost_micros"))
-                    .transpose()?,
-                cache_read_cost_micros: t
-                    .4
-                    .map(|v| u64_from_i64(v, "cache_read_cost_micros"))
-                    .transpose()?,
-                cache_write_cost_micros: t
-                    .5
-                    .map(|v| u64_from_i64(v, "cache_write_cost_micros"))
-                    .transpose()?,
-                output_cost_micros: t
-                    .6
-                    .map(|v| u64_from_i64(v, "output_cost_micros"))
-                    .transpose()?,
-                estimated_total_cost_micros: t
-                    .7
-                    .map(|v| u64_from_i64(v, "estimated_total_cost_micros"))
-                    .transpose()?,
-                estimated_unavailable_reason: t.8,
-                cost_evidence: t.9,
-                is_estimate: t.10,
-                invoice_verified: t.11,
-                input_usage_evidence_level: t.12,
-                provider_billed_cost_micros: t
-                    .13
-                    .map(|v| u64_from_i64(v, "provider_billed_cost_micros"))
-                    .transpose()?,
-                pricing_source,
-                pricing_effective_date,
-                usage_sha256: t.15,
-                pricing_sha256: t.16,
-                measured_at: t.17,
-            })
-        })
-        .collect::<Result<Vec<_>, InsightsStoreError>>()?;
+    let mut cost_records: Vec<CostRecordSummary> = Vec::with_capacity(cost_raw.len());
+    for raw_row in cost_raw {
+        cost_records.push(validate_and_project_cost_row(
+            conn,
+            raw_row,
+            seen_invoice_bindings,
+        )?);
+    }
 
     let spans_truncated = (spans.len() as u64) < spans_total;
     Ok(SessionDetailReport {
@@ -1313,22 +1576,7 @@ fn query_sessions_bounded(
     offset: usize,
     limit: usize,
 ) -> Result<(u64, Vec<StoredSessionSummary>), InsightsStoreError> {
-    if let Some(st) = status_filter
-        && !matches!(
-            st,
-            "all"
-                | "completed"
-                | "partial"
-                | "incomplete"
-                | "active"
-                | "infrastructure_failure"
-                | "cancelled"
-        )
-    {
-        return Err(InsightsStoreError::Validation(format!(
-            "Invalid --status filter '{st}'"
-        )));
-    }
+    validate_status_filter(status_filter)?;
     let mut clauses = Vec::new();
     let mut binds: Vec<String> = Vec::new();
     if let Some(st) = status_filter
@@ -1354,7 +1602,10 @@ fn query_sessions_bounded(
         })
         .map(|c| c.max(0) as u64)?;
 
-    let lim = limit.clamp(1, 1000) as i64;
+    if limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
+    let lim = limit.min(1000) as i64;
     let off = i64::try_from(offset).unwrap_or(i64::MAX);
     let list_sql = format!(
         "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
@@ -1412,13 +1663,17 @@ pub fn list_sessions(
     offset: usize,
     limit: usize,
 ) -> Result<SessionListReport, InsightsStoreError> {
+    if limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
+    validate_status_filter(status_filter)?;
     let since_norm = validate_optional_rfc3339(since)?;
     let Some(conn) = open_readonly(root)? else {
         return Ok(SessionListReport {
             schema_version: STATS_REPORT_SCHEMA_VERSION.to_string(),
             total_matching: 0,
             offset,
-            limit: limit.clamp(1, 1000),
+            limit: limit.min(1000),
             sessions: Vec::new(),
         });
     };
@@ -1428,7 +1683,7 @@ pub fn list_sessions(
         schema_version: STATS_REPORT_SCHEMA_VERSION.to_string(),
         total_matching,
         offset,
-        limit: limit.clamp(1, 1000),
+        limit: limit.min(1000),
         sessions,
     })
 }
@@ -1463,7 +1718,8 @@ pub fn session_detail(
                 .ok_or_else(|| InsightsStoreError::NotFound(format!("Session '{id}'")))?
         }
     };
-    build_session_detail_from_conn(&conn, session, span_limit)
+    let mut seen_invoice_bindings = BTreeSet::new();
+    build_session_detail_from_conn(&conn, session, span_limit, &mut seen_invoice_bindings)
 }
 
 /// Build a [`StatsCompareReport`] from a Phase 1 [`CounterfactualPair`] JSON file.
@@ -1585,21 +1841,24 @@ pub fn compare_persisted_sessions(
                             "Invalid incompatibility_reasons_json for pair '{control_or_pair_id}': {e}"
                         ))
                     })?;
+                    if raw_codes.is_empty() {
+                        return Err(InsightsStoreError::CorruptedDatabase(format!(
+                            "Empty incompatibility_reasons_json for INCOMPATIBLE pair '{control_or_pair_id}'"
+                        )));
+                    }
                     let mut parsed = Vec::with_capacity(raw_codes.len());
                     for code in raw_codes {
                         let r: crate::insights::comparison::IncompatibilityReason =
-                            serde_json::from_str(&format!("\"{code}\"")).map_err(|e| {
-                                InsightsStoreError::CorruptedDatabase(format!(
-                                    "Unknown incompatibility reason '{code}' for pair '{control_or_pair_id}': {e}"
-                                ))
-                            })?;
+                            serde_json::from_value(serde_json::Value::String(code.clone()))
+                                .map_err(|e| {
+                                    InsightsStoreError::CorruptedDatabase(format!(
+                                        "Unknown incompatibility reason '{code}' for pair '{control_or_pair_id}': {e}"
+                                    ))
+                                })?;
                         parsed.push(r);
                     }
                     Some(parsed)
                 }
-                ("INCOMPATIBLE", None) => Some(vec![
-                    crate::insights::comparison::IncompatibilityReason::MissingDescriptorField,
-                ]),
                 _ => {
                     return Err(InsightsStoreError::CorruptedDatabase(format!(
                         "Invalid compatibility_status/reasons combination ('{compat_status}') for pair '{control_or_pair_id}'"
@@ -1640,17 +1899,96 @@ pub fn compare_persisted_sessions(
         });
     }
 
+    if c_id == t_id {
+        return Err(InsightsStoreError::Validation(format!(
+            "Self-comparison rejected: control and treatment session_id are both '{c_id}'"
+        )));
+    }
     let c_ses = load_session_row_from_conn(&conn, &c_id)?
         .ok_or_else(|| InsightsStoreError::NotFound(format!("Session '{c_id}'")))?;
     let t_ses = load_session_row_from_conn(&conn, &t_id)?
         .ok_or_else(|| InsightsStoreError::NotFound(format!("Session '{t_id}'")))?;
 
-    let c_det = build_session_detail_from_conn(&conn, c_ses, 1)?;
-    let t_det = build_session_detail_from_conn(&conn, t_ses, 1)?;
+    if c_ses.repo_id != t_ses.repo_id {
+        return Err(InsightsStoreError::Validation(format!(
+            "Cross-repository comparison rejected: control repo_id '{}' != treatment repo_id '{}'",
+            c_ses.repo_id, t_ses.repo_id
+        )));
+    }
+    if !matches!(
+        (c_ses.arm.as_str(), t_ses.arm.as_str()),
+        ("control", "treatment") | ("standalone", "standalone")
+    ) {
+        return Err(InsightsStoreError::Validation(format!(
+            "Invalid session arm pairing rejected: control arm='{}', treatment arm='{}' (expected ('control','treatment') or ('standalone','standalone'))",
+            c_ses.arm, t_ses.arm
+        )));
+    }
 
-    let to_status = |s: &str| -> SessionStatus {
-        serde_json::from_str(&format!("\"{s}\"")).unwrap_or(SessionStatus::Incomplete)
+    let mut seen_invoice_bindings = BTreeSet::new();
+    let c_det = build_session_detail_from_conn(&conn, c_ses, 1, &mut seen_invoice_bindings)?;
+    let t_det = build_session_detail_from_conn(&conn, t_ses, 1, &mut seen_invoice_bindings)?;
+
+    let to_status = |s: &str| -> Result<SessionStatus, InsightsStoreError> {
+        serde_json::from_str(&format!("\"{s}\"")).map_err(|e| {
+            InsightsStoreError::CorruptedDatabase(format!(
+                "Unknown session status '{s}' in insights_sessions: {e}"
+            ))
+        })
     };
+    let _ = to_status(&c_det.session.status)?;
+    let _ = to_status(&t_det.session.status)?;
+
+    // Enforce stored pair revision / task linkage strictly (no NULL bypass or fabrication)
+    // against BOTH session rows so stale or tampered COMPATIBLE rows fail closed.
+    if let Some((ref _tid, ref stored_rev, ref _mid, ref _cfg)) = stored_pair_meta {
+        let mut stale_reasons: Vec<crate::insights::comparison::IncompatibilityReason> = Vec::new();
+        for det in [&c_det, &t_det] {
+            if det.session.revision.as_deref() != Some(stored_rev.as_str())
+                && !stale_reasons
+                    .contains(&crate::insights::comparison::IncompatibilityReason::RevisionMismatch)
+            {
+                stale_reasons
+                    .push(crate::insights::comparison::IncompatibilityReason::RevisionMismatch);
+            }
+            if det.session.pair_id.as_deref() != Some(pair_id.as_str())
+                && !stale_reasons
+                    .contains(&crate::insights::comparison::IncompatibilityReason::TaskMismatch)
+            {
+                stale_reasons
+                    .push(crate::insights::comparison::IncompatibilityReason::TaskMismatch);
+            }
+        }
+        if !stale_reasons.is_empty() {
+            return Ok(StatsCompareReport {
+                schema_version: STATS_REPORT_SCHEMA_VERSION.to_string(),
+                pair_id,
+                control_session_id: c_id,
+                treatment_session_id: t_id,
+                evidence_level_control: "UNKNOWN".to_string(),
+                evidence_level_treatment: "UNKNOWN".to_string(),
+                control_input_tokens: None,
+                treatment_input_tokens: None,
+                control_output_tokens: None,
+                treatment_output_tokens: None,
+                control_cache_read_tokens: None,
+                treatment_cache_read_tokens: None,
+                control_cache_write_tokens: None,
+                treatment_cache_write_tokens: None,
+                control_currency: None,
+                treatment_currency: None,
+                control_estimated_cost_micros: None,
+                treatment_estimated_cost_micros: None,
+                evaluation: PairEvaluationResult::Incompatible {
+                    pair_id: control_or_pair_id.to_string(),
+                    reasons: stale_reasons,
+                    excluded_from_primary: true,
+                },
+                disclaimer: "Stored pair metadata no longer matches the referenced session revision/linkage and is excluded from valid comparisons.".to_string(),
+            });
+        }
+    }
+
     let build_snap = |det: &SessionDetailReport| -> Result<SessionSnapshot, InsightsStoreError> {
         if det.token_measurements.len() != 1 {
             return Err(InsightsStoreError::Validation(format!(
@@ -1686,12 +2024,20 @@ pub fn compare_persisted_sessions(
             })
             .transpose()?;
         let (task_id, repo_revision, model_id, config_digest) = match &stored_pair_meta {
-            Some((tid, rev, mid, cfg)) => (
-                tid.clone(),
-                det.session.revision.clone().unwrap_or_else(|| rev.clone()),
-                mid.clone(),
-                cfg.clone(),
-            ),
+            Some((tid, _rev, mid, cfg)) => {
+                if usage.model_id.as_deref() != Some(mid.as_str()) {
+                    return Err(InsightsStoreError::CorruptedDatabase(format!(
+                        "Session '{}' token measurement model_id ({:?}) does not match stored pair model_id ('{mid}')",
+                        det.session.session_id, usage.model_id
+                    )));
+                }
+                (
+                    tid.clone(),
+                    det.session.revision.clone().unwrap_or_default(),
+                    mid.clone(),
+                    cfg.clone(),
+                )
+            }
             None => (
                 det.session.pair_id.clone().unwrap_or_default(),
                 det.session.revision.clone().unwrap_or_default(),
@@ -1713,7 +2059,7 @@ pub fn compare_persisted_sessions(
             session_id: det.session.session_id.clone(),
             adapter_id: det.session.runtime_id.clone(),
             descriptor: desc,
-            status: to_status(&det.session.status),
+            status: to_status(&det.session.status)?,
             token_usage: usage,
             lifecycle: crate::insights::schema::RequestLifecycleCounts::default(),
             tools: crate::insights::schema::ToolCallCounts {
@@ -1723,9 +2069,16 @@ pub fn compare_persisted_sessions(
             context_breakdown: None,
             cost,
             task_passed: None,
-            measured_at: DateTime::parse_from_rfc3339(&det.session.started_at)
-                .ok()
-                .map(|dt| dt.with_timezone(&Utc)),
+            measured_at: Some(
+                DateTime::parse_from_rfc3339(&det.session.started_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Session '{}' has invalid RFC-3339 started_at: {e}",
+                            det.session.session_id
+                        ))
+                    })?
+                    .with_timezone(&Utc),
+            ),
         })
     };
 
@@ -1773,7 +2126,7 @@ pub fn explain_metrics(filter: Option<&str>) -> Result<StatsExplainReport, Insig
             source: "src/mcp.rs runtime instrumentation.".into(),
             evidence_level: "RUNTIME_MEASURED".into(),
             classification: "MEASURED".into(),
-            formula: "COUNT(insights_spans WHERE span_kind = 'mcp_call' AND session.status = 'completed')".into(),
+            formula: "COUNT(insights_spans WHERE span_kind = 'mcp_call' AND origin = 'engram_mcp' AND session.status = 'completed')".into(),
             limitations: "Engram cannot observe external agent tool calls, shell commands, or editor reads outside its own MCP server.".into(),
         },
         MetricExplanation {
@@ -1819,16 +2172,16 @@ pub fn explain_metrics(filter: Option<&str>) -> Result<StatsExplainReport, Insig
             evidence_level: "PROVIDER_VERIFIED (invoice_verified = true)".into(),
             classification: "UNAVAILABLE_WITHOUT_INVOICE".into(),
             formula: "Direct authoritative billed amount in integer micro-dollars".into(),
-            limitations: "Engram ships NO built-in always-true invoice verifier; provider-reported API token counts alone do NOT prove invoice billing.".into(),
+            limitations: "Engram ships NO built-in always-true invoice verifier; offline SQLite reads only structurally validate externally asserted invoice_evidence_json against stored hashes, provider, and amount (and cannot verify external billing authority signatures). Provider-reported API token counts alone do NOT prove invoice billing.".into(),
         },
         MetricExplanation {
             metric: "effective_engram_overhead_ms".into(),
-            meaning: "Total Engram runtime wall-clock overhead without double-counting nested child spans.".into(),
-            source: "insights_spans joined on parent_span_id + session_id.".into(),
+            meaning: "Total Engram runtime overhead across completed sessions without double-counting nested overhead spans at any tree depth.".into(),
+            source: "insights_spans session-scoped arbitrary-depth cycle-safe iterative walk.".into(),
             evidence_level: "RUNTIME_MEASURED".into(),
             classification: "MEASURED".into(),
-            formula: "SUM(duration_ms) for overhead spans lacking an overhead parent span in the same session".into(),
-            limitations: "Covers completed sessions only unless inspecting a specific session.".into(),
+            formula: "SUM(duration_ms) for overhead spans having no overhead ancestor at any depth in the same session (inclusive span durations; exclusive duration is not stored separately; wall-clock session duration is e2e_duration_ms; per-kind totals are aggregated operation durations)".into(),
+            limitations: "Covers completed sessions only unless inspecting a specific session. Rootless pure cycles terminate cleanly and are excluded from the sum.".into(),
         },
     ];
     let metrics = match filter {
@@ -2014,11 +2367,22 @@ fn atomic_write_bytes(target: &Path, bytes: &[u8], force: bool) -> Result<(), In
 
 fn csv_escape_text(val: &str) -> String {
     let trimmed = val.trim_start();
-    let is_plain_negative_num = trimmed.starts_with('-')
-        && trimmed.len() > 1
-        && trimmed[1..]
-            .bytes()
-            .all(|b| b.is_ascii_digit() || b == b'.');
+    let is_plain_negative_num = trimmed.starts_with('-') && {
+        let rest = &trimmed[1..];
+        let mut parts = rest.split('.');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(int_p), None, None) => {
+                !int_p.is_empty() && int_p.bytes().all(|b| b.is_ascii_digit())
+            }
+            (Some(int_p), Some(frac_p), None) => {
+                !int_p.is_empty()
+                    && !frac_p.is_empty()
+                    && int_p.bytes().all(|b| b.is_ascii_digit())
+                    && frac_p.bytes().all(|b| b.is_ascii_digit())
+            }
+            _ => false,
+        }
+    };
     let needs_prefix = val
         .chars()
         .next()
@@ -2088,6 +2452,10 @@ pub fn export_stats(
             "Unsupported export format '{format}'; expected 'json' or 'csv'"
         )));
     }
+    if limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
+    validate_status_filter(status_filter)?;
     let target = validate_export_path(root, output, force)?;
     let since_norm = validate_optional_rfc3339(since)?;
     let cfg = InsightsConfig::load(root);
@@ -2097,9 +2465,15 @@ pub fn export_stats(
         Some(conn) => {
             let (total, rows) =
                 query_sessions_bounded(&conn, status_filter, since_norm.as_deref(), offset, limit)?;
+            let mut seen_invoice_bindings = BTreeSet::new();
             let mut dets = Vec::with_capacity(rows.len());
             for row in rows {
-                dets.push(build_session_detail_from_conn(&conn, row, 10_000)?);
+                dets.push(build_session_detail_from_conn(
+                    &conn,
+                    row,
+                    10_000,
+                    &mut seen_invoice_bindings,
+                )?);
             }
             (total, dets)
         }
@@ -2120,7 +2494,7 @@ pub fn export_stats(
             .map_err(|e| InsightsStoreError::Validation(e.to_string()))?
     } else {
         let mut csv = String::from(
-            "schema_version,record_type,session_id,repo_id,runtime_id,status,incomplete_reason,started_at,ended_at,e2e_duration_ms,dropped_events_count,effective_engram_overhead_ms,span_count,mcp_call_count,evidence_level,source_kind,provider,model_id,uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens,derived_total_input_tokens,provider_reported_total_tokens,currency,estimated_total_cost_micros,estimated_unavailable_reason,cost_evidence,is_estimate,invoice_verified,provider_billed_cost_micros,pricing_source,usage_sha256,pricing_sha256,measured_at\n",
+            "schema_version,record_type,session_id,repo_id,runtime_id,status,incomplete_reason,started_at,ended_at,e2e_duration_ms,dropped_events_count,effective_engram_overhead_ms,span_count,mcp_call_count,evidence_level,source_kind,provider,model_id,uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens,derived_total_input_tokens,provider_reported_total_tokens,currency,estimated_total_cost_micros,estimated_unavailable_reason,cost_evidence,is_estimate,invoice_verified,provider_billed_cost_micros,billing_amount_trust_boundary,pricing_source,usage_sha256,pricing_sha256,measured_at\n",
         );
         for d in &details {
             // Use SQL-counted `mcp_call_count` (never derived from truncated `spans` slice).
@@ -2147,13 +2521,15 @@ pub fn export_stats(
                 csv.push(',');
                 csv.push_str(
                     &tm.map(|m| csv_escape_text(&m.evidence_level))
+                        .or_else(|| cr.map(|c| csv_escape_text(&c.input_usage_evidence_level)))
                         .unwrap_or_default(),
                 );
                 csv.push(',');
-                csv.push_str(if tm.is_some() {
-                    "insights_token_measurements"
-                } else {
-                    "insights_cost_records"
+                csv.push_str(match (tm.is_some(), cr.is_some()) {
+                    (true, true) => "insights_token_and_cost",
+                    (true, false) => "insights_token_measurements",
+                    (false, true) => "insights_cost_records",
+                    (false, false) => "",
                 });
                 csv.push(',');
                 csv.push_str(&tm.map(|m| csv_opt_text(&m.provider)).unwrap_or_default());
@@ -2220,6 +2596,11 @@ pub fn export_stats(
                 );
                 csv.push(',');
                 csv.push_str(
+                    &cr.map(|c| csv_opt_text(&c.billing_amount_trust_boundary))
+                        .unwrap_or_default(),
+                );
+                csv.push(',');
+                csv.push_str(
                     &cr.map(|c| csv_opt_text(&c.pricing_source))
                         .unwrap_or_default(),
                 );
@@ -2245,7 +2626,7 @@ pub fn export_stats(
 
             if d.token_measurements.is_empty() && d.cost_records.is_empty() {
                 csv.push_str(&base_prefix);
-                csv.push_str(",,,,,,,,,,,,,,,,,,,,,\n");
+                csv.push_str(",,,,,,,,,,,,,,,,,,,,,,\n");
             } else {
                 // Join strictly by `measurement_id` (NEVER by array index) so unlinked costs
                 // cannot be misattributed to unrelated token measurements.
@@ -2465,6 +2846,12 @@ pub fn format_stats_summary(report: &StatsSummaryReport) -> String {
         }
     ));
     out.push_str(&format!("  Coverage:   {}\n", report.measurement_coverage));
+    if report.invoice_evidence_trust_boundary != "NONE" {
+        out.push_str(&format!(
+            "  Invoice TB: {}\n",
+            report.invoice_evidence_trust_boundary
+        ));
+    }
     out.push_str(&format!("  Retention:  {} days\n", report.retention_days));
     if report.database_available {
         let s = &report.sessions;
@@ -2543,7 +2930,7 @@ pub fn format_stats_summary(report: &StatsSummaryReport) -> String {
         } else {
             for c in report.costs_by_currency.values() {
                 out.push_str(&format!(
-                    "  - {}: pricing_estimate={} (n={}, unavail={}, is_estimate=true, invoice_verified=false) | invoice_verified={} (n={})\n",
+                    "  - {}: pricing_estimate={} (n={}, unavail={}, is_estimate=true, invoice_verified=false) | externally_asserted_invoice={} (n={}; structurally validated offline only)\n",
                     c.currency,
                     fmt_micros(c.pricing_estimate_total_micros, &c.currency),
                     c.pricing_estimate_count,
@@ -2634,8 +3021,13 @@ pub fn format_session_detail(report: &SessionDetailReport) -> String {
         report.cost_records.len()
     ));
     for c in &report.cost_records {
+        let tb = c
+            .billing_amount_trust_boundary
+            .as_deref()
+            .map(|t| format!(" trust_boundary={t}"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "    - [{} | is_estimate={} | invoice_verified={}] est={} billed={} source={}\n",
+            "    - [{} | is_estimate={} | invoice_verified={}] est={} billed={}{tb} source={}\n",
             c.cost_evidence,
             c.is_estimate,
             c.invoice_verified,

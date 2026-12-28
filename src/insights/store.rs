@@ -31,6 +31,175 @@ pub const CURRENT_INSIGHTS_SCHEMA_VERSION: u32 = 1;
 pub const INSIGHTS_DB_FILENAME: &str = "insights.db";
 pub const INSIGHTS_BUSY_TIMEOUT_MS: u64 = 5_000;
 
+/// Canonical SQL predicate defining an Engram MCP tool call (single source of truth
+/// shared across `store.rs`, `report.rs`, summary, session detail, compare, and export).
+pub const ENGRAM_MCP_CALL_SQL_PREDICATE: &str = "span_kind = 'mcp_call' AND origin = 'engram_mcp'";
+
+struct RawOverheadSpanRow {
+    span_id: String,
+    parent_span_id: Option<String>,
+    is_engram_overhead: bool,
+    duration_ms: Option<f64>,
+}
+
+/// Pure, cycle-safe, arbitrary-depth iterative walk over one session's spans.
+/// Uses exact `HashSet<String>` identity (no delimiter collisions, no depth cap).
+/// Returns `None` if no timed root overhead span exists, `Some(sum)` otherwise.
+fn compute_effective_overhead_ms(
+    rows: &[RawOverheadSpanRow],
+    session_id: &str,
+) -> Result<Option<f64>, InsightsStoreError> {
+    use std::collections::{HashMap, HashSet};
+    let mut by_id: HashMap<&str, &RawOverheadSpanRow> = HashMap::with_capacity(rows.len());
+    let mut children: HashMap<&str, Vec<&RawOverheadSpanRow>> = HashMap::new();
+    for r in rows {
+        if r.is_engram_overhead
+            && let Some(d) = r.duration_ms
+            && (!d.is_finite() || d < 0.0)
+        {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Session '{session_id}' contains negative or non-finite span duration_ms"
+            )));
+        }
+        by_id.insert(r.span_id.as_str(), r);
+    }
+    let mut roots: Vec<&RawOverheadSpanRow> = Vec::new();
+    for r in rows {
+        match r.parent_span_id.as_deref() {
+            Some(pid) if by_id.contains_key(pid) => {
+                children.entry(pid).or_default().push(r);
+            }
+            // Missing or cross-session parent is treated cleanly as an in-session root.
+            _ => roots.push(r),
+        }
+    }
+
+    let mut visited: HashSet<&str> = HashSet::with_capacity(rows.len());
+    let mut stack: Vec<(&RawOverheadSpanRow, bool)> =
+        roots.into_iter().map(|r| (r, false)).collect();
+    let mut sum: Option<f64> = None;
+
+    while let Some((node, has_overhead_ancestor)) = stack.pop() {
+        if !visited.insert(node.span_id.as_str()) {
+            continue;
+        }
+        if node.is_engram_overhead
+            && !has_overhead_ancestor
+            && let Some(d) = node.duration_ms
+        {
+            sum = Some(sum.unwrap_or(0.0) + d);
+        }
+        let child_has_anc = has_overhead_ancestor || node.is_engram_overhead;
+        if let Some(kids) = children.get(node.span_id.as_str()) {
+            for kid in kids {
+                stack.push((*kid, child_has_anc));
+            }
+        }
+    }
+    if let Some(t) = sum
+        && !t.is_finite()
+    {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Session '{session_id}' overhead duration overflowed to non-finite value"
+        )));
+    }
+    Ok(sum)
+}
+
+/// Arbitrary-depth, cycle-safe, delimiter-free effective Engram overhead for a single session.
+pub(crate) fn query_session_effective_overhead_ms(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<f64>, InsightsStoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT span_id, parent_span_id, is_engram_overhead, duration_ms
+         FROM insights_spans
+         WHERE session_id = ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![session_id], |r| {
+            Ok(RawOverheadSpanRow {
+                span_id: r.get(0)?,
+                parent_span_id: r.get(1)?,
+                is_engram_overhead: r.get::<_, i64>(2)? != 0,
+                duration_ms: r.get(3)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    compute_effective_overhead_ms(&rows, session_id)
+}
+
+/// Arbitrary-depth, cycle-safe, delimiter-free effective Engram overhead across completed sessions.
+pub(crate) fn query_completed_effective_overhead_ms(
+    conn: &Connection,
+    since: Option<&str>,
+) -> Result<Option<f64>, InsightsStoreError> {
+    use std::collections::BTreeMap;
+    let mut by_session: BTreeMap<String, Vec<RawOverheadSpanRow>> = BTreeMap::new();
+    match since {
+        Some(s_ts) => {
+            let mut stmt = conn.prepare(
+                "SELECT sp.session_id, sp.span_id, sp.parent_span_id, sp.is_engram_overhead, sp.duration_ms
+                 FROM insights_spans sp
+                 JOIN insights_sessions ses ON ses.session_id = sp.session_id
+                 WHERE ses.status = 'completed' AND ses.started_at >= ?1",
+            )?;
+            let rows = stmt.query_map(params![s_ts], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    RawOverheadSpanRow {
+                        span_id: r.get(1)?,
+                        parent_span_id: r.get(2)?,
+                        is_engram_overhead: r.get::<_, i64>(3)? != 0,
+                        duration_ms: r.get(4)?,
+                    },
+                ))
+            })?;
+            for item in rows {
+                let (sid, row) = item?;
+                by_session.entry(sid).or_default().push(row);
+            }
+        }
+        None => {
+            let mut stmt = conn.prepare(
+                "SELECT sp.session_id, sp.span_id, sp.parent_span_id, sp.is_engram_overhead, sp.duration_ms
+                 FROM insights_spans sp
+                 JOIN insights_sessions ses ON ses.session_id = sp.session_id
+                 WHERE ses.status = 'completed'",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    RawOverheadSpanRow {
+                        span_id: r.get(1)?,
+                        parent_span_id: r.get(2)?,
+                        is_engram_overhead: r.get::<_, i64>(3)? != 0,
+                        duration_ms: r.get(4)?,
+                    },
+                ))
+            })?;
+            for item in rows {
+                let (sid, row) = item?;
+                by_session.entry(sid).or_default().push(row);
+            }
+        }
+    }
+    let mut total: Option<f64> = None;
+    for (sid, rows) in &by_session {
+        if let Some(s_sum) = compute_effective_overhead_ms(rows, sid)? {
+            total = Some(total.unwrap_or(0.0) + s_sum);
+        }
+    }
+    if let Some(t) = total
+        && !t.is_finite()
+    {
+        return Err(InsightsStoreError::CorruptedDatabase(
+            "Aggregated overhead duration overflowed to non-finite value".into(),
+        ));
+    }
+    Ok(total)
+}
+
 /// Explicit storage error hierarchy preserving failure diagnostics without masking corruption.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InsightsStoreError {
@@ -1017,25 +1186,12 @@ impl InsightsStore {
     }
 
     /// Sum Engram overhead duration strictly on top-level `is_engram_overhead = 1` spans
-    /// (excluding child spans whose parent also has `is_engram_overhead = 1`) to prevent
-    /// nested-span double counting.
+    /// having NO `is_engram_overhead = 1` ancestor at any depth inside the same session.
     pub fn session_effective_overhead_ms(
         &self,
         session_id: &str,
     ) -> Result<f64, InsightsStoreError> {
-        let total: f64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(s.duration_ms), 0.0)
-             FROM insights_spans s
-             LEFT JOIN insights_spans p
-               ON s.parent_span_id = p.span_id AND p.session_id = s.session_id
-             WHERE s.session_id = ?1
-               AND s.is_engram_overhead = 1
-               AND s.duration_ms IS NOT NULL
-               AND (s.parent_span_id IS NULL OR COALESCE(p.is_engram_overhead, 0) = 0)",
-            params![session_id],
-            |r| r.get(0),
-        )?;
-        Ok(total)
+        Ok(query_session_effective_overhead_ms(&self.conn, session_id)?.unwrap_or(0.0))
     }
 
     /// Count distinct logical model requests and total network attempts (retries = attempts - logical).
@@ -1073,18 +1229,19 @@ impl InsightsStore {
         ))
     }
 
-    /// Count observed Engram MCP calls and errors for a session.
+    /// Count observed Engram MCP calls and errors for a session using canonical predicate.
     pub fn session_mcp_call_counts(
         &self,
         session_id: &str,
     ) -> Result<(u64, u64), InsightsStoreError> {
-        let (total, errors): (i64, i64) = self.conn.query_row(
+        let sql = format!(
             "SELECT COUNT(*), COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0)
              FROM insights_spans
-             WHERE session_id = ?1 AND span_kind = 'mcp_call' AND origin = 'engram_mcp'",
-            params![session_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+             WHERE session_id = ?1 AND {ENGRAM_MCP_CALL_SQL_PREDICATE}"
+        );
+        let (total, errors): (i64, i64) = self
+            .conn
+            .query_row(&sql, params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok((total as u64, errors as u64))
     }
 

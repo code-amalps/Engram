@@ -1,6 +1,6 @@
 # Engram Known Limitations Register
 
-**Applies To:** Published Engram `v1.6.1` (`63f84e70fad29c5f0d68a96871416188211f4883`) + `v1.6.2` release candidate prepared on `main` (`d1921521366e9398595b0cd2e9e6dbeed1529b3c`, pending tag/publication)  
+**Applies To:** Published Engram `v1.6.1` (`63f84e70fad29c5f0d68a96871416188211f4883`) + `v1.6.2` release candidate merged on `main` (PR #11 `7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa`, pending tag/publication)  
 **Historical Archive:** See [`governance/KNOWN_LIMITATIONS_REGISTER.md`](governance/KNOWN_LIMITATIONS_REGISTER.md) for the preserved `v1.5.4` preview register.  
 **Last Updated:** `2026-12-29`
 
@@ -46,4 +46,4 @@
 - **Windows installer UX & security hardening:** Closed in PR #7 (`0b59f3a6`).
 - **Opt-in local Efficiency Insights (Phases 1–5.1):** Merged in PR #9 (`daa82a05`): default-OFF `.engram/insights.db`, `insights`/`stats` CLI, canonical adapter (`SUPPORTED`), Claude Code adapter (`PARTIALLY_SUPPORTED`), trust-tier cost separation, privacy redaction, and mixed-format timestamp pagination.
 - **P1 integration closure (PR #10, merged `d1921521`):** Confirmed `engram_preflight_handshake`/`engram_postflight_audit` are MCP prompts (`prompts/get`) excluded from `REGISTERED_MCP_TOOLS`, added registry parity test (`test_p2_1_mcp_registry_matches_definitions_and_excludes_prompts`) and `purge_expired` atomic-rollback regression tests (`test_p5_1_purge_expired_atomic_rollback_on_corruption`), and aligned top-level docs/trackers (`6/6` post-merge CI jobs `success` in run `52481095726`).
-- **`v1.6.2` release preparation (`chore/v1.6.2-release-preparation`, awaiting PR & release gates):** Updated cumulative `CHANGELOG.md` (PRs #6–#10), synchronized `README.md` / `docs/INSTALLATION.md` / trackers / `ROADMAP.md`, aligned `LIM-A4` to the 6-task report, and added pinned CycloneDX 1.5 SBOM generation (`cargo-cyclonedx` `0.5.10`), `--locked` builds, and updated release notes in `.github/workflows/release.yml` (explicit owner-authorized `GUARD-CONST-001` / `GUARD-CONTRACT-002` change; tag/publication remain pending PR merge and separate release approval).
+- **`v1.6.2` release preparation (PR #11, merged `7f4fc7ae`, post-merge CI `52526812181` attempt `2` `6/6` `success`):** Updated cumulative `CHANGELOG.md` (PRs #6–#10), synchronized `README.md` / `docs/INSTALLATION.md` / trackers / `ROADMAP.md`, aligned `LIM-A4` to the 6-task report, and added pinned CycloneDX 1.5 SBOM generation (`cargo-cyclonedx` `0.5.10`), `--locked` builds, and updated release notes in `.github/workflows/release.yml` (explicit owner-ratified `GUARD-CONST-001` change via `#issuecomment-8185415594`, preserving run `52498120045`; tag/publication remain pending separate release approval).

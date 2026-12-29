@@ -21,14 +21,14 @@ on:
           - 'approved_without_attestation'
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
 
 jobs:
   build-binaries:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -66,23 +66,29 @@ jobs:
           sudo apt-get install -y musl-tools
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        env:
+          CARGO_BUILD_TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked
 
       - name: Smoke test built binary
         shell: bash
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
-          BIN="target/${{ matrix.target }}/release/${{ matrix.bin_name }}"
+          set -euo pipefail
+          BIN="target/${TARGET_TRIPLE}/release/${BIN_NAME}"
           echo "Smoke testing: $BIN"
           chmod +x "$BIN" || true
 
           # 1. Mach-O architecture and format verification for macOS binaries
-          if [[ "${{ matrix.target }}" == *"apple-darwin"* ]]; then
+          if [[ "${TARGET_TRIPLE}" == *"apple-darwin"* ]]; then
             echo "Inspecting Mach-O binary headers..."
             file "$BIN"
             lipo -info "$BIN"
-            if [[ "${{ matrix.target }}" == "x86_64-apple-darwin" ]]; then
+            if [[ "${TARGET_TRIPLE}" == "x86_64-apple-darwin" ]]; then
               file "$BIN" | grep -q "x86_64" || { echo "Error: Expected x86_64 Mach-O binary"; exit 1; }
-            elif [[ "${{ matrix.target }}" == "aarch64-apple-darwin" ]]; then
+            elif [[ "${TARGET_TRIPLE}" == "aarch64-apple-darwin" ]]; then
               file "$BIN" | grep -q "arm64" || { echo "Error: Expected arm64 Mach-O binary"; exit 1; }
             fi
           fi
@@ -106,9 +112,9 @@ jobs:
             ${EXEC_PREFIX}"$BIN" --root "$TMP_DIR" analyze
             ${EXEC_PREFIX}"$BIN" --root "$TMP_DIR" bench
             rm -rf "$TMP_DIR"
-            echo "Smoke test PASSED ✓"
+            echo "Smoke test PASSED"
           else
-            echo "Host architecture ($(uname -m)) cannot directly execute target (${{ matrix.target }})."
+            echo "Host architecture ($(uname -m)) cannot directly execute target (${TARGET_TRIPLE})."
             echo "Performing deep binary verification via otool and size inspection..."
             otool -hv "$BIN"
             otool -L "$BIN"
@@ -118,22 +124,26 @@ jobs:
               echo "Error: Binary size ($BIN_SIZE bytes) is suspiciously small (< 1MB)"
               exit 1
             fi
-            echo "Binary structure and linkage verification PASSED ✓"
+            echo "Binary structure and linkage verification PASSED"
           fi
 
       - name: Package archive (Windows ZIP)
         if: matrix.archive_format == 'zip'
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
-          $Tag = "${{ github.ref_name }}"
-          $ArchiveName = "engram-$Tag-${{ matrix.target }}.zip"
-          $StageDir = "dist_staging_${{ matrix.target }}"
+          $SafeTag = $env:RELEASE_TAG -replace '[\\/]', '-'
+          $ArchiveName = "engram-$SafeTag-$($env:TARGET_TRIPLE).zip"
+          $StageDir = "dist_staging_$($env:TARGET_TRIPLE)"
           New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
-          
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" -Destination $StageDir
+
+          Copy-Item "target/$($env:TARGET_TRIPLE)/release/$($env:BIN_NAME)" -Destination $StageDir
           Copy-Item "README.md" -Destination $StageDir
           Copy-Item "LICENSE" -Destination $StageDir
-          
+
           Compress-Archive -Path "$StageDir/*" -DestinationPath $ArchiveName -Force
           $Hash = (Get-FileHash -Path $ArchiveName -Algorithm SHA256).Hash.ToLower()
           "$Hash  $ArchiveName" | Out-File -FilePath "$ArchiveName.sha256" -Encoding ascii
@@ -142,18 +152,23 @@ jobs:
       - name: Package archive (Unix TAR.GZ)
         if: matrix.archive_format == 'tar.gz'
         shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET_TRIPLE: ${{ matrix.target }}
+          BIN_NAME: ${{ matrix.bin_name }}
         run: |
-          TAG="${{ github.ref_name }}"
-          ARCHIVE_NAME="engram-${TAG}-${{ matrix.target }}.tar.gz"
-          STAGE_DIR="dist_staging_${{ matrix.target }}"
+          set -euo pipefail
+          SAFE_TAG="$(printf '%s' "$RELEASE_TAG" | tr '/\\' '--')"
+          ARCHIVE_NAME="engram-${SAFE_TAG}-${TARGET_TRIPLE}.tar.gz"
+          STAGE_DIR="dist_staging_${TARGET_TRIPLE}"
           mkdir -p "$STAGE_DIR"
-          
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "$STAGE_DIR/"
+
+          cp "target/${TARGET_TRIPLE}/release/${BIN_NAME}" "$STAGE_DIR/"
           cp "README.md" "$STAGE_DIR/"
           cp "LICENSE" "$STAGE_DIR/"
-          
+
           tar -czf "$ARCHIVE_NAME" -C "$STAGE_DIR" .
-          
+
           if command -v sha256sum >/dev/null 2>&1; then
             sha256sum "$ARCHIVE_NAME" > "${ARCHIVE_NAME}.sha256"
           else
@@ -166,16 +181,23 @@ jobs:
         with:
           name: binary-${{ matrix.target }}
           path: |
-            engram-${{ github.ref_name }}-${{ matrix.target }}.*
+            engram-*-${{ matrix.target }}.*
 
   publish-release:
     name: Publish GitHub Release
     needs: build-binaries
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'workflow_dispatch' || inputs.dry_run == false)
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Download all binary artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -184,58 +206,304 @@ jobs:
           pattern: binary-*
           merge-multiple: true
 
-      - name: Generate unified SHA256SUMS and release-manifest.json
+      - name: Install pinned CycloneDX generator (cargo-cyclonedx 0.5.10)
+        shell: bash
         run: |
+          set -euo pipefail
+          # Pinned CycloneDX/cyclonedx-rust-cargo release tag cargo-cyclonedx-0.5.10 (commit 769fa7dc5d23ac39d58b3c198421f7bd48d2ef5f)
+          CDX_URL="https://github.com/CycloneDX/cyclonedx-rust-cargo/releases/download/cargo-cyclonedx-0.5.10/cargo-cyclonedx-x86_64-unknown-linux-musl.tar.xz"
+          CDX_SHA256="528be9dd99ae522c3ee14fb881fd0cbf51767e8f12b74248f437e6a66b1a3c1b"
+          CDX_STAGE="$RUNNER_TEMP/cdx-tool"
+          mkdir -p "$CDX_STAGE"
+
+          curl -fsSL "$CDX_URL" -o "$CDX_STAGE/cargo-cyclonedx.tar.xz"
+          echo "${CDX_SHA256}  $CDX_STAGE/cargo-cyclonedx.tar.xz" | sha256sum -c -
+          tar -xJf "$CDX_STAGE/cargo-cyclonedx.tar.xz" -C "$CDX_STAGE"
+
+          CDX_BIN="$(find "$CDX_STAGE" -type f -name 'cargo-cyclonedx' | head -n 1)"
+          test -n "$CDX_BIN"
+          chmod +x "$CDX_BIN"
+          "$CDX_BIN" cyclonedx --version
+          echo "CARGO_CYCLONEDX_BIN=$CDX_BIN" >> "$GITHUB_ENV"
+
+      - name: Generate and validate CycloneDX 1.5 JSON SBOM
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Enforce Cargo.lock integrity strictly before BOM extraction
+          cargo fetch --locked
+          cargo metadata --locked --format-version 1 > /dev/null
+
+          SBOM_PREFIX="engram-${RELEASE_TAG}-sbom.cdx"
+          SBOM_FILE="${SBOM_PREFIX}.json"
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export SOURCE_DATE_EPOCH
+
+          CARGO_NET_OFFLINE=true "$CARGO_CYCLONEDX_BIN" cyclonedx \
+            --format json \
+            --spec-version 1.5 \
+            --target all \
+            --override-filename "$SBOM_PREFIX"
+
+          test -f "$SBOM_FILE"
+
+          python3 - <<'PYEOF'
+          import hashlib
+          import json
+          import os
+          import tomllib
+
+          tag = os.environ["RELEASE_TAG"]
+          commit_sha = os.environ["RELEASE_SHA"]
+          repo = os.environ["GITHUB_REPO"]
+          sbom_file = f"engram-{tag}-sbom.cdx.json"
+
+          with open("Cargo.toml", "rb") as fp:
+              cargo_toml = tomllib.load(fp)
+          with open("Cargo.lock", "rb") as fp:
+              cargo_lock = tomllib.load(fp)
+          with open("Cargo.lock", "rb") as fp:
+              cargo_lock_sha256 = hashlib.sha256(fp.read()).hexdigest()
+
+          pkg_meta = cargo_toml["package"]
+          expected_name = pkg_meta["name"]
+          expected_version = pkg_meta["version"]
+          if tag != f"v{expected_version}":
+              raise SystemExit(
+                  f"Release tag '{tag}' does not match Cargo.toml version '{expected_version}'."
+              )
+
+          with open(sbom_file, "r", encoding="utf-8") as fp:
+              bom = json.load(fp)
+
+          if bom.get("bomFormat") != "CycloneDX":
+              raise SystemExit(f"Unexpected bomFormat: {bom.get('bomFormat')}")
+          if bom.get("specVersion") != "1.5":
+              raise SystemExit(f"Unexpected specVersion: {bom.get('specVersion')}")
+
+          meta = bom.setdefault("metadata", {})
+          root_comp = meta.get("component", {})
+          if root_comp.get("name") != expected_name or root_comp.get("version") != expected_version:
+              raise SystemExit(
+                  f"SBOM root component {root_comp.get('name')}@{root_comp.get('version')} "
+                  f"does not match Cargo.toml {expected_name}@{expected_version}."
+              )
+
+          # Canonicalize path+file://<checkout> bom-ref identifiers to path-independent refs
+          raw_root_ref = root_comp.get("bom-ref", "")
+          canonical_root_ref = f"pkg:cargo/{expected_name}@{expected_version}"
+
+          def normalize_ref(val: str) -> str:
+              if raw_root_ref and val.startswith(raw_root_ref):
+                  return canonical_root_ref + val[len(raw_root_ref):]
+              return val
+
+          if raw_root_ref:
+              root_comp["bom-ref"] = normalize_ref(raw_root_ref)
+              for sub in root_comp.get("components", []):
+                  if isinstance(sub, dict) and isinstance(sub.get("bom-ref"), str):
+                      sub["bom-ref"] = normalize_ref(sub["bom-ref"])
+              for dep in bom.get("dependencies", []):
+                  if isinstance(dep, dict):
+                      if isinstance(dep.get("ref"), str):
+                          dep["ref"] = normalize_ref(dep["ref"])
+                      if isinstance(dep.get("dependsOn"), list):
+                          dep["dependsOn"] = [
+                              normalize_ref(x) if isinstance(x, str) else x
+                              for x in dep["dependsOn"]
+                          ]
+
+          # Record exact repository VCS commit/tag provenance without altering dependency entries or licenses
+          ext_refs = root_comp.setdefault("externalReferences", [])
+          vcs_url = f"https://github.com/{repo}.git"
+          vcs_comment = f"commit={commit_sha}; tag={tag}"
+          updated_vcs = False
+          for ref in ext_refs:
+              if isinstance(ref, dict) and ref.get("type") == "vcs":
+                  ref["url"] = vcs_url
+                  ref["comment"] = vcs_comment
+                  updated_vcs = True
+                  break
+          if not updated_vcs:
+              ext_refs.append({"type": "vcs", "url": vcs_url, "comment": vcs_comment})
+
+          props = meta.setdefault("properties", [])
+          existing_prop_names = {p.get("name") for p in props if isinstance(p, dict)}
+          for name, value in [
+              ("source_commit", commit_sha),
+              ("tag", tag),
+              ("cargo_lock_sha256", cargo_lock_sha256),
+              ("sbom_generator", "CycloneDX/cyclonedx-rust-cargo@cargo-cyclonedx-0.5.10"),
+          ]:
+              if name not in existing_prop_names:
+                  props.append({"name": name, "value": value})
+
+          # Reconcile generated SBOM components and hashes 1:1 against Cargo.lock
+          lock_packages = cargo_lock.get("package", [])
+          lock_external = {}
+          for pkg in lock_packages:
+              if pkg.get("name") == expected_name:
+                  continue
+              key = (pkg["name"], pkg["version"])
+              if key in lock_external:
+                  raise SystemExit(f"Duplicate external package key in Cargo.lock: {key}")
+              lock_external[key] = pkg.get("checksum")
+
+          components = bom.get("components", [])
+          bom_refs = [c.get("bom-ref") for c in components]
+          if len(bom_refs) != len(set(bom_refs)) or any(not r for r in bom_refs):
+              raise SystemExit("SBOM contains duplicate or empty component bom-ref values.")
+
+          bom_external = {}
+          for comp in components:
+              key = (comp.get("name"), comp.get("version"))
+              if key in bom_external:
+                  raise SystemExit(f"Duplicate component key in SBOM: {key}")
+              sha = None
+              for h in comp.get("hashes", []):
+                  if h.get("alg") == "SHA-256":
+                      sha = h.get("content")
+              bom_external[key] = sha
+
+          missing = sorted(set(lock_external) - set(bom_external))
+          extra = sorted(set(bom_external) - set(lock_external))
+          mismatched = [
+              (k, lock_external[k], bom_external[k])
+              for k in sorted(set(lock_external) & set(bom_external))
+              if lock_external[k] and bom_external[k] != lock_external[k]
+          ]
+          if missing or extra or mismatched:
+              raise SystemExit(
+                  f"SBOM reconciliation against Cargo.lock failed: "
+                  f"missing={missing}, extra={extra}, hash_mismatches={mismatched}"
+              )
+
+          deps = bom.get("dependencies", [])
+          if len(deps) != len(lock_packages):
+              raise SystemExit(
+                  f"SBOM dependency graph count ({len(deps)}) != Cargo.lock package count ({len(lock_packages)})."
+              )
+
+          out_path = os.path.join("release_assets", sbom_file)
+          with open(out_path, "w", encoding="utf-8", newline="\n") as fp:
+              json.dump(bom, fp, indent=2)
+              fp.write("\n")
+
+          os.remove(sbom_file)
+
+          with open(out_path, "rb") as fp:
+              sbom_sha256 = hashlib.sha256(fp.read()).hexdigest()
+          with open(f"{out_path}.sha256", "w", encoding="ascii", newline="\n") as fp:
+              fp.write(f"{sbom_sha256}  {sbom_file}\n")
+
+          print(
+              f"Validated CycloneDX 1.5 SBOM: {out_path} "
+              f"(components={len(components)}, dependencies={len(deps)}, sha256={sbom_sha256})"
+          )
+          PYEOF
+
+      - name: Generate unified SHA256SUMS and release-manifest.json
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
           cd release_assets
           cat *.sha256 > SHA256SUMS
           rm -f *.sha256
-          echo "─── Unified SHA256SUMS ───"
+          echo "--- Unified SHA256SUMS ---"
           cat SHA256SUMS
           sha256sum -c SHA256SUMS
 
-          # Generate structured release manifest
-          python3 -c "
-          import json, os, glob, hashlib, datetime
+          python3 - <<'PYEOF'
+          import datetime
+          import glob
+          import hashlib
+          import json
+          import os
+
+          tag = os.environ["RELEASE_TAG"]
+          commit_sha = os.environ["RELEASE_SHA"]
+          repo = os.environ["GITHUB_REPO"]
+          sbom_file = f"engram-{tag}-sbom.cdx.json"
+
+          if not os.path.isfile(sbom_file):
+              raise SystemExit(f"Expected SBOM asset '{sbom_file}' missing in release_assets.")
+
+          with open(sbom_file, "r", encoding="utf-8") as fp:
+              sbom_doc = json.load(fp)
+          with open(sbom_file, "rb") as fp:
+              sbom_sha = hashlib.sha256(fp.read()).hexdigest()
 
           manifest = {
-              'version': '${{ github.ref_name }}'.lstrip('v'),
-              'tag': '${{ github.ref_name }}',
-              'commit_sha': '${{ github.sha }}',
-              'build_time': datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              'repository': '${{ github.repository }}',
-              'supported_targets': [
-                  'x86_64-pc-windows-msvc',
-                  'x86_64-unknown-linux-musl',
-                  'x86_64-apple-darwin',
-                  'aarch64-apple-darwin'
+              "version": tag.lstrip("v"),
+              "tag": tag,
+              "commit_sha": commit_sha,
+              "build_time": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "repository": repo,
+              "supported_targets": [
+                  "x86_64-pc-windows-msvc",
+                  "x86_64-unknown-linux-musl",
+                  "x86_64-apple-darwin",
+                  "aarch64-apple-darwin",
               ],
-              'unsupported_targets': [
-                  {'target': 'aarch64-unknown-linux-musl', 'reason': 'Scheduled for post-v1.4.0 cross-toolchain qualification'},
-                  {'target': 'aarch64-pc-windows-msvc', 'reason': 'Windows ARM64 requires dedicated MSVC cross-runner'}
+              "unsupported_targets": [
+                  {
+                      "target": "aarch64-unknown-linux-musl",
+                      "reason": "Linux ARM64 cross-toolchain CI target not yet configured; build from source via Cargo",
+                  },
+                  {
+                      "target": "aarch64-pc-windows-msvc",
+                      "reason": "Windows ARM64 requires dedicated MSVC cross-runner; build from source via Cargo",
+                  },
               ],
-              'artifacts': []
+              "sbom": {
+                  "filename": sbom_file,
+                  "format": "CycloneDX JSON",
+                  "spec_version": sbom_doc.get("specVersion"),
+                  "generator": "CycloneDX/cyclonedx-rust-cargo@cargo-cyclonedx-0.5.10",
+                  "component_count": len(sbom_doc.get("components", [])),
+                  "sha256": sbom_sha,
+                  "size_bytes": os.path.getsize(sbom_file),
+              },
+              "artifacts": [],
           }
 
-          for f in sorted(glob.glob('engram-*')):
-              if f.endswith('.zip') or f.endswith('.tar.gz'):
-                  with open(f, 'rb') as fp:
+          for f in sorted(glob.glob("engram-*")):
+              if f.endswith(".zip") or f.endswith(".tar.gz"):
+                  with open(f, "rb") as fp:
                       h = hashlib.sha256(fp.read()).hexdigest()
-                  manifest['artifacts'].append({
-                      'filename': f,
-                      'sha256': h,
-                      'size_bytes': os.path.getsize(f)
+                  manifest["artifacts"].append({
+                      "filename": f,
+                      "sha256": h,
+                      "size_bytes": os.path.getsize(f),
                   })
 
-          with open('release-manifest.json', 'w', encoding='utf-8') as out:
+          if len(manifest["artifacts"]) != 4:
+              raise SystemExit(f"Expected 4 target archives, found {len(manifest['artifacts'])}")
+
+          with open("release-manifest.json", "w", encoding="utf-8", newline="\n") as out:
               json.dump(manifest, out, indent=2)
-          print('Generated release-manifest.json ✓')
-          "
+              out.write("\n")
+          print("Generated release-manifest.json")
+          PYEOF
           cat release-manifest.json
 
       - name: Resolve and Validate Attestation Policy
         id: policy
+        shell: bash
+        env:
+          POLICY_INPUT: ${{ inputs.attestation_policy || vars.ATTESTATION_POLICY || 'required' }}
         run: |
-          POLICY="${{ inputs.attestation_policy || vars.ATTESTATION_POLICY || 'required' }}"
+          set -euo pipefail
+          POLICY="$POLICY_INPUT"
           echo "Resolved attestation policy: $POLICY"
           if [ "$POLICY" = "required" ]; then
             echo "run_attestation=true" >> "$GITHUB_OUTPUT"
@@ -258,54 +526,127 @@ jobs:
         run: |
           echo "Release published without Sigstore provenance attestations pursuant to explicit operator authorization for private repository." >> release_assets/ATTESTATION_DISCLOSURE.txt
 
+      - name: Build release notes from CHANGELOG.md
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+          GITHUB_REPO: ${{ github.repository }}
+          RUNNER_TEMP: ${{ runner.temp }}
+          RUN_ATTESTATION: ${{ steps.policy.outputs.run_attestation }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import os
+          import re
+
+          tag = os.environ["RELEASE_TAG"]
+          version = tag.lstrip("v")
+          sha = os.environ["RELEASE_SHA"]
+          repo = os.environ["GITHUB_REPO"]
+          run_attestation = os.environ.get("RUN_ATTESTATION", "true") == "true"
+          out_file = os.path.join(os.environ["RUNNER_TEMP"], "release-body.md")
+
+          with open("CHANGELOG.md", "r", encoding="utf-8") as fp:
+              changelog = fp.read()
+
+          header_re = re.compile(rf"^## \[{re.escape(version)}\].*$", re.MULTILINE)
+          m = header_re.search(changelog)
+          if not m:
+              raise SystemExit(f"No CHANGELOG.md section found for version '{version}'.")
+
+          rest = changelog[m.end():]
+          next_heading = re.search(r"^## \[", rest, re.MULTILINE)
+          section_body = (rest[:next_heading.start()] if next_heading else rest).strip()
+
+          # Strip any pre-release Candidate Status blockquote block cleanly when publishing the tagged release
+          cleaned_lines = []
+          skip_callout = False
+          for line in section_body.splitlines():
+              if line.lstrip().startswith("> **Candidate Status:**"):
+                  skip_callout = True
+                  continue
+              if skip_callout:
+                  if line.lstrip().startswith(">"):
+                      continue
+                  skip_callout = False
+              cleaned_lines.append(line)
+          notes_body = re.sub(r"\n+---\s*$", "", "\n".join(cleaned_lines).strip()).strip()
+
+          if run_attestation:
+              win_att_note = "*(Add `-VerifyAttestation` to require Sigstore provenance via GitHub CLI `gh`. Windows binaries and scripts are not Authenticode-signed; see `docs/WINDOWS_INSTALLATION.md` for inspect-first and manual archive options.)*"
+              att_section = [
+                  "- Verify Sigstore build provenance attestations via GitHub CLI (`gh`):",
+                  "  ```sh",
+                  f"  gh attestation verify engram-{tag}-x86_64-pc-windows-msvc.zip --repo {repo}",
+                  f"  gh attestation verify engram-{tag}-sbom.cdx.json --repo {repo}",
+                  "  ```",
+              ]
+          else:
+              win_att_note = "*(This release was published under `approved_without_attestation` without Sigstore provenance bundles; see `ATTESTATION_DISCLOSURE.txt`. Windows binaries and scripts are not Authenticode-signed.)*"
+              att_section = [
+                  "- **Sigstore attestation disclosure:** Provenance attestation was bypassed for this run under `approved_without_attestation` policy (`ATTESTATION_DISCLOSURE.txt` attached).",
+              ]
+
+          body_lines = [
+              f"# Engram {tag}",
+              "",
+              f"Local engineering memory, AST dependency intelligence, and deterministic Change Contracts for AI coding agents (`commit {sha[:8]}`).",
+              "",
+              "### Multi-Platform Release Assets",
+              f"- **Windows (`x86_64`):** `engram-{tag}-x86_64-pc-windows-msvc.zip`",
+              f"- **Linux (`x86_64` musl):** `engram-{tag}-x86_64-unknown-linux-musl.tar.gz`",
+              f"- **macOS Intel (`x86_64`):** `engram-{tag}-x86_64-apple-darwin.tar.gz`",
+              f"- **macOS Apple Silicon (`arm64`):** `engram-{tag}-aarch64-apple-darwin.tar.gz`",
+              f"- **CycloneDX 1.5 JSON SBOM:** `engram-{tag}-sbom.cdx.json` *(generated from locked `Cargo.lock` via `cargo-cyclonedx` `0.5.10`; inventories dependencies/licenses without claiming a security audit)*",
+              "- **Verification Manifests & Installers:** `SHA256SUMS`, `release-manifest.json`, `install.ps1`, `install.sh`",
+              "",
+              "---",
+              "",
+              f"### Installation (Pinned `{tag}`)",
+              "",
+              "**Windows (PowerShell 5.1 / 7+):**",
+              "```powershell",
+              f"& ([scriptblock]::Create((irm https://raw.githubusercontent.com/{repo}/main/install.ps1))) -Version {tag}",
+              "```",
+              win_att_note,
+              "",
+              "**Linux & macOS (`sh`):**",
+              "```sh",
+              f"curl -fsSL https://raw.githubusercontent.com/{repo}/main/install.sh | sh -s -- --tag {tag}",
+              "```",
+              "",
+              "---",
+              "",
+              f"### Release Notes (`CHANGELOG.md` `[{version}]`)",
+              "",
+              notes_body,
+              "",
+              "---",
+              "",
+              "### Integrity, SBOM & Provenance Verification",
+              "- Verify archive and SBOM SHA-256 checksums fail-closed using `SHA256SUMS`:",
+              "  - Unix: `sha256sum -c SHA256SUMS` (or `shasum -a 256 -c SHA256SUMS`)",
+              f"  - PowerShell: `Get-FileHash -Algorithm SHA256 engram-{tag}-x86_64-pc-windows-msvc.zip` and match against `SHA256SUMS`",
+              *att_section,
+              "",
+          ]
+          body = "\n".join(body_lines)
+          with open(out_file, "w", encoding="utf-8", newline="\n") as fp:
+              fp.write(body)
+          print(f"Wrote release notes to {out_file} ({len(body)} chars)")
+          PYEOF
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.ref_name }}
           name: Engram ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/release-body.md
+          fail_on_unmatched_files: true
           files: |
             release_assets/*
             install.ps1
             install.sh
-          body: |
-            # 🧠 Engram ${{ github.ref_name }}
-
-            Persistent engineering memory and change intelligence for AI coding agents.
-
-            ### 📦 Multi-Platform Standalone Binaries
-            - **Windows (x86_64):** `engram-${{ github.ref_name }}-x86_64-pc-windows-msvc.zip`
-            - **Linux (x86_64 musl):** `engram-${{ github.ref_name }}-x86_64-unknown-linux-musl.tar.gz`
-            - **macOS Intel (x86_64):** `engram-${{ github.ref_name }}-x86_64-apple-darwin.tar.gz`
-            - **macOS Apple Silicon (arm64):** `engram-${{ github.ref_name }}-aarch64-apple-darwin.tar.gz`
-
-            ---
-
-            ### 🚀 1-Click Installation
-
-            **Windows (PowerShell):**
-            ```powershell
-            iwr -useb https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1 | iex
-            ```
-
-            **Linux & macOS (Bash / Sh):**
-            ```bash
-            curl -fsSL https://raw.githubusercontent.com/code-amalps/Engram/main/install.sh | sh
-            ```
-
-            ---
-
-            ### 🚀 Highlights & Capabilities
-            - **7 Supported Languages:** Native Tree-sitter parsers for Rust, Go, TypeScript, JavaScript, Python, C#, and Java (Maven/Gradle).
-            - **Change Contracts & Change Guard:** Prevents AI coding agents from making unintended edits outside their task scope.
-            - **Stateful Automated Recovery (`engram recover`):** Bounded repair directives (max 2 attempts) without directly altering code.
-            - **Architectural Drift & Decay (`engram drift`):** Scoped staleness tracking commits touching governed code since explicit ratification.
-            - **Two-Tier Incremental Engine:** Authoritative content hash with fast-path hint (>6× warm analysis speedup).
-            - **Local Execution:** 100% local, zero outbound network telemetry, SQLite WAL storage.
-            - **MCP Server:** 1-click configuration for Cursor, Claude Desktop, and Windsurf (`engram setup cursor`).
-
-            ---
-
-            ### 🔒 Integrity & Verification
-            All binary archives are cryptographically verified with `SHA256SUMS` included in the release assets.
           draft: false
           prerelease: false

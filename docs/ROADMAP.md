@@ -1,10 +1,10 @@
 # Engram Roadmap
 
-**Current Published Release:** [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70fad29c5f0d68a96871416188211f4883`, `2026-12-23`)  
-**Current `main` Branch Version:** `1.6.2` (`untagged`, `unpublished`, HEAD `daa82a050bf83e302dd3c7643ef04f136a8b3b77`)  
-**Last Updated:** `2026-12-28`
+**Current Published Baseline:** [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70fad29c5f0d68a96871416188211f4883`, `2026-12-23`)  
+**Current `main` Head / `v1.6.2` Candidate Base:** `1.6.2` (`d1921521366e9398595b0cd2e9e6dbeed1529b3c`, PR #10 merged `2026-12-29`; release prep on `chore/v1.6.2-release-preparation`, tag/publication pending separate owner approval)  
+**Last Updated:** `2026-12-29`
 
-This roadmap strictly separates **published, verified capabilities**, **merged `v1.6.2` work on `main` (untagged/unpublished)**, and **planned / unverified future milestones**.
+This roadmap strictly separates **published, verified capabilities**, **`v1.6.2` release-candidate work merged on `main` (pending tag & publication gates)**, and **planned / unverified future milestones**.
 
 ---
 
@@ -20,7 +20,7 @@ This roadmap strictly separates **published, verified capabilities**, **merged `
 
 ---
 
-## Merged on `main` (`v1.6.2` — Untagged / Unpublished)
+## Merged on `main` for `v1.6.2` Candidate (`d1921521` — Pending Tag & Release Gates)
 
 - **Post-`v1.6.1` Limitation Closure & Docs Modernization (PR #6, merged `342a11f3`):** Pure-Rust `read_git_head()` + `revision_from_changed()` (dirty `validate` p50 `316.23 → 156.33 ms`, `-50.56%`), `all_tools_definitions()` `engram_get_context` schema parity, bare stdlib token filter (`startswith`), empty-manifest `ecosystem` UX, `MCP_INTEGRATION.md` parameter alignment, 25-case indirect-test reconstruction, and deterministic zero-cost efficiency harness.
 - **Windows Installer UX & Security Hardening (PR #7, merged `0b59f3a6`):** Fail-closed `SHA256SUMS`, optional `-VerifyAttestation`, zip traversal checks, staged smoke test, mutex locking, process-lock checks, and clear execution-policy docs (`docs/WINDOWS_INSTALLATION.md`).
@@ -33,7 +33,8 @@ This roadmap strictly separates **published, verified capabilities**, **merged `
   - Privacy boundaries: `deny_unknown_fields`, drops prompt/completion/source/tool inputs & outputs in memory, 64 KiB max event line, diagnostic redaction, CSV formula escaping, zero network calls.
   - Adapter statuses: `canonical` (`SUPPORTED`), `claude-code` (`PARTIALLY_SUPPORTED` — live `stream-json` unverified at `$0` spend), `cursor` / `github-copilot` / `openai-codex` (`NOT_VERIFIABLE`, not implemented), `windsurf` / `factory-droid` (`UNSUPPORTED`, not implemented).
   - Explicit limits: provider invoice-level cost verification unavailable offline (`is_complete_telemetry = false`); live provider-billed benchmarks remain `UNVERIFIED_AT_ZERO_SPEND`.
-- **P1 Integration Closure (working tree, uncommitted):** Verified `REGISTERED_MCP_TOOLS` strictly covers all `20` `tools/call` tools (19 exposed + `engram_prepare` alias) while prompts `engram_preflight_handshake` and `engram_postflight_audit` stay on `prompts/get`; added registry parity test and `purge_expired` atomic-rollback regression tests; aligned top-level docs/trackers.
+- **P1 Integration Closure (PR #10, merged `d1921521`):** Verified `REGISTERED_MCP_TOOLS` strictly covers all `20` `tools/call` tools (19 exposed + `engram_prepare` alias) while prompts `engram_preflight_handshake` and `engram_postflight_audit` stay on `prompts/get`; added registry parity test (`test_p2_1_mcp_registry_matches_definitions_and_excludes_prompts`) and `purge_expired` atomic-rollback regression tests (`test_p5_1_purge_expired_atomic_rollback_on_corruption`); `6/6` post-merge GitHub Actions CI jobs `success` (`52481095726`).
+- **`v1.6.2` Release Preparation (branch `chore/v1.6.2-release-preparation`, awaiting PR & release gates):** Synchronized cumulative PRs #6–#10 into `CHANGELOG.md`, updated `README.md`, `docs/INSTALLATION.md`, governance trackers, and `LIM-A4`, and updated `.github/workflows/release.yml` (owner-authorized `GUARD-CONST-001` / `GUARD-CONTRACT-002` change: `--locked` release builds, pinned `CycloneDX/cyclonedx-rust-cargo` `0.5.10` CycloneDX 1.5 JSON SBOM with path-independent `bom-ref`s, conditional attestation guidance, and current release notes). Tagging `v1.6.2` and publishing GitHub Release assets remain pending separate owner approval.
 
 ---
 

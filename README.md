@@ -3,12 +3,12 @@
 [![License: AGPL-3.0-or-later](https://img.shields.io/badge/License-AGPL--3.0--or--later-blue.svg)](LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built_with-Rust_2024_Edition-orange.svg)](https://www.rust-lang.org/)
 [![Protocol: MCP stdio](https://img.shields.io/badge/Protocol-MCP_stdio-purple.svg)](https://modelcontextprotocol.io/)
-[![Release: v1.6.1](https://img.shields.io/badge/Release-v1.6.1-green.svg)](https://github.com/code-amalps/Engram/releases/tag/v1.6.1)
-[![Platforms: 4](https://img.shields.io/badge/Platforms-Win_x64_%7C_Linux_musl_%7C_macOS_x64_%2F_ARM64-lightgrey.svg)](https://github.com/code-amalps/Engram/releases/tag/v1.6.1)
+[![Version: v1.6.2 (Candidate)](https://img.shields.io/badge/Version-v1.6.2_(Candidate)-blue.svg)](https://github.com/code-amalps/Engram/releases)
+[![Platforms: 4](https://img.shields.io/badge/Platforms-Win_x64_%7C_Linux_musl_%7C_macOS_x64_%2F_ARM64-lightgrey.svg)](https://github.com/code-amalps/Engram/releases)
 
-**Local engineering memory, AST dependency intelligence, and deterministic change-boundary governance for AI coding agents — with zero cloud dependencies and zero outbound telemetry.** *(Optional local-only Efficiency Insights tracking on `main` / unreleased `v1.6.2` is disabled by default.)*
+**Local engineering memory, AST dependency intelligence, and deterministic change-boundary governance for AI coding agents — with zero cloud dependencies and zero outbound telemetry.** *(Optional local-only Efficiency Insights tracking in `v1.6.2` is disabled by default.)*
 
-> **Branch status:** Published release is **`v1.6.1`** (`63f84e70`). The `main` branch is currently at **`v1.6.2`** (`untagged`, `unpublished`, commit `daa82a05`), adding hardened Windows installer UX, validation hot-path improvements, and opt-in local Efficiency Insights (Phases 1–5.1).
+> **Release status (`v1.6.2` candidate):** Release candidate prepared on verified `main` ([`d1921521`](https://github.com/code-amalps/Engram/commit/d1921521366e9398595b0cd2e9e6dbeed1529b3c), PRs #6–#10 merged), adding validation hot-path improvements, hardened Windows installer UX, opt-in local Efficiency Insights (Phases 1–5.1), MCP/storage closure tests, and release CycloneDX 1.5 SBOM automation. Official `v1.6.2` binary archives and `SHA256SUMS` are published on [GitHub Releases](https://github.com/code-amalps/Engram/releases) upon tag publication; until `v1.6.2` is published, [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70`) remains the most recent published archive.
 
 Engram is a standalone Rust CLI and Model Context Protocol (MCP) server over `stdio`. It parses repositories locally with Tree-sitter, maintains a persistent SQLite/WAL symbol and knowledge graph, compiles token-budgeted context, records durable architectural decisions, and validates edits against explicit Change Contracts before commit.
 
@@ -21,14 +21,14 @@ Engram is a standalone Rust CLI and Model Context Protocol (MCP) server over `st
 1. [Why Engram](#1-why-engram)
 2. [Architecture](#2-architecture)
 3. [Core Capabilities & Supported Languages](#3-core-capabilities--supported-languages)
-4. [Installation & Verified `v1.6.1` Checksums](#4-installation--verified-v161-checksums)
+4. [Installation & Release Checksums](#4-installation--release-checksums)
 5. [5-Minute Quickstart (Verified CLI Output)](#5-5-minute-quickstart-verified-cli-output)
 6. [CLI Reference](#6-cli-reference)
 7. [MCP Server Integration](#7-mcp-server-integration)
 8. [Scoped Symbol Queries & Ambiguity Contract](#8-scoped-symbol-queries--ambiguity-contract)
 9. [Change Contracts, Constitution & Change Guard](#9-change-contracts-constitution--change-guard)
 10. [Engineering Memory & Local Cache Layout](#10-engineering-memory--local-cache-layout)
-11. [Opt-In Local Efficiency Insights (`main` / Unreleased `v1.6.2`)](#11-opt-in-local-efficiency-insights-main--unreleased-v162)
+11. [Opt-In Local Efficiency Insights](#11-opt-in-local-efficiency-insights)
 12. [Evaluation Evidence & Benchmarks](#12-evaluation-evidence--benchmarks)
 13. [Known Limitations](#13-known-limitations)
 14. [Roadmap (Shipped vs Planned)](#14-roadmap-shipped-vs-planned)
@@ -117,20 +117,22 @@ Key subsystems:
 
 ---
 
-## 4. Installation & Verified `v1.6.1` Checksums
+## 4. Installation & Release Checksums
 
-Published release: **https://github.com/code-amalps/Engram/releases/tag/v1.6.1** (`publishedAt: 2026-12-23T15:31:13Z`, release commit `63f84e70fad29c5f0d68a96871416188211f4883`, `dirty: false`, built with `rustc 1.100.1`).
+Releases and prebuilt archives are distributed on **[GitHub Releases](https://github.com/code-amalps/Engram/releases)**:
+- **`v1.6.2` release candidate** (branch `main` at `d1921521366e9398595b0cd2e9e6dbeed1529b3c`): prepared for publication; official release archives, CycloneDX 1.5 JSON SBOM (`engram-v1.6.2-sbom.cdx.json`), and `SHA256SUMS` are generated only when the `v1.6.2` tag workflow runs.
+- **Most recent published release prior to `v1.6.2`:** [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`publishedAt: 2026-12-23T15:31:13Z`, release commit `63f84e70fad29c5f0d68a96871416188211f4883`, `dirty: false`, built with `rustc 1.100.1`). Previous stable release: [`v1.6.0`](https://github.com/code-amalps/Engram/releases/tag/v1.6.0) (`8418b1c566db0527daba2d7adc6e9da3bd748a81`).
 
 ### Windows (PowerShell)
 
 Installs to `%LOCALAPPDATA%\Programs\Engram\bin\engram.exe`, verifies `SHA256SUMS` integrity fail-closed (optional `-VerifyAttestation` adds Sigstore publisher provenance via `gh`), checks archives for path traversal, runs a staged smoke test, detects `PATH` conflicts, and updates User `PATH` (works on Windows PowerShell 5.1; PowerShell 7 untested locally; never changes execution policies):
 
 ```powershell
-# Quick install (latest stable)
+# Quick install (latest published release)
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1)))
 
-# Pinned version (e.g. v1.6.1)
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1))) -Version v1.6.1
+# Pinned version (use -Version v1.6.2 once published, or pin an earlier tag such as v1.6.1)
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1))) -Version v1.6.2
 
 # Custom installation directory
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/code-amalps/Engram/main/install.ps1))) -InstallDir "$env:USERPROFILE\tools\engram"
@@ -145,7 +147,11 @@ See [`docs/WINDOWS_INSTALLATION.md`](docs/WINDOWS_INSTALLATION.md) for inspect-f
 Installs to `/usr/local/bin` (if writable) or `~/.local/bin`, verifies `SHA256SUMS` fail-closed:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/code-amalps/Engram/main/install.sh | sh -s -- --tag v1.6.1
+# Install latest published release
+curl -fsSL https://raw.githubusercontent.com/code-amalps/Engram/main/install.sh | sh
+
+# Or pin a specific release tag (use v1.6.2 once published, or an earlier tag such as v1.6.1)
+curl -fsSL https://raw.githubusercontent.com/code-amalps/Engram/main/install.sh | sh -s -- --tag v1.6.2
 ```
 
 Supported flags: `--tag|--version <ver>`, `--dir|--install-dir <path>`, `--token|--auth <token>`, `--repo <owner/name>`.
@@ -156,7 +162,21 @@ Supported flags: `--tag|--version <ver>`, `--dir|--install-dir <path>`, `--token
 cargo build --release --locked
 ```
 
-### Verified `v1.6.1` Release Assets
+### `v1.6.2` Release Assets & Verification Policy
+
+Once `v1.6.2` is tagged and published by [`.github/workflows/release.yml`](.github/workflows/release.yml), the release publishes these verified assets from a clean CI checkout:
+- `engram-v1.6.2-x86_64-pc-windows-msvc.zip`
+- `engram-v1.6.2-x86_64-unknown-linux-musl.tar.gz`
+- `engram-v1.6.2-aarch64-apple-darwin.tar.gz`
+- `engram-v1.6.2-x86_64-apple-darwin.tar.gz`
+- `engram-v1.6.2-sbom.cdx.json` *(CycloneDX 1.5 JSON SBOM reconciled against locked `Cargo.lock`)*
+- `SHA256SUMS`, `release-manifest.json`, `install.ps1`, `install.sh`
+
+> **Checksum policy:** Official `v1.6.2` SHA-256 digests are generated exclusively during clean tag publication and distributed in the release's `SHA256SUMS` and `release-manifest.json` assets. Pre-release documentation intentionally does **not** fabricate checksums or copy local developer build hashes. Always verify downloaded assets against the published release `SHA256SUMS` and Sigstore provenance (`gh attestation verify <asset> --repo code-amalps/Engram`).
+
+### Historical Baseline: Verified `v1.6.1` Release Assets (`63f84e70`)
+
+Until `v1.6.2` is published, the active published asset digests are those of [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1):
 
 | Asset | Bytes | SHA-256 | Provenance |
 |---|---:|---|---|
@@ -361,7 +381,7 @@ Install an optional local pre-commit guard with `engram guard install --dry-run`
   - `.engram/config.yaml` — detected languages, default budget (`1200`), half-life (`200` commits)
   - `.engram/memory.yaml` — durable ADRs (agent-proposed entries stay `PROVISIONAL` until human ratification)
   - `.engramignore` — categorized ignore patterns (`SECRET:`, `VENDORED:`, `BUILD:`, `GENERATED:`), skipped with `--no-engramignore`
-  - `.engram/insights.db` *(optional, unreleased `v1.6.2` on `main`)* — isolated SQLite WAL database for opt-in local Efficiency Insights; **disabled by default** and never created by read-only `insights status` / `stats` commands
+  - `.engram/insights.db` *(optional, introduced in `v1.6.2`)* — isolated SQLite WAL database for opt-in local Efficiency Insights; **disabled by default** and never created by read-only `insights status` / `stats` commands
 - **Local derived SQLite/WAL cache (outside repo working tree):**
   - Windows: `%LOCALAPPDATA%\Engram\cache\<project_id>\`
   - Linux / macOS: `$XDG_CACHE_HOME/engram/<project_id>/` (default `~/.cache/engram/<project_id>/`)
@@ -369,9 +389,9 @@ Install an optional local pre-commit guard with `engram guard install --dry-run`
 
 ---
 
-## 11. Opt-In Local Efficiency Insights (`main` / Unreleased `v1.6.2`)
+## 11. Opt-In Local Efficiency Insights
 
-Merged into `main` via PR #9 (`daa82a05`), Efficiency Insights is an **optional, strictly local-first** observability module stored in `.engram/insights.db` (separate from `derived_symbols.db` and `knowledge_graph.db`).
+Introduced across PR #9 (`daa82a05`) and PR #10 (`d1921521`) for `v1.6.2`, Efficiency Insights is an **optional, strictly local-first** observability module stored in `.engram/insights.db` (separate from `derived_symbols.db` and `knowledge_graph.db`).
 
 - **Default state:** **Disabled by default** (`ENGRAM_INSIGHTS=0` overrides config). Read-only commands (`engram insights status`, `engram stats`, `engram stats export`) **never create** `.engram/insights.db`.
 - **Lifecycle commands:**
@@ -468,7 +488,7 @@ Full tracked register: [`docs/KNOWN_LIMITATIONS_REGISTER.md`](docs/KNOWN_LIMITAT
 
 See [`docs/ROADMAP.md`](docs/ROADMAP.md) for full milestones:
 - **Published (`v1.6.0`–`v1.6.1`):** 7-language AST/KG engine, scoped resolution & ambiguity parity, Python helper-call constants, explicit `init` mutation contract, lean 5-tool MCP surface, 4-platform Sigstore-attested releases, Node 24 SHA-pinned CI.
-- **Merged on `main` (`v1.6.2`, untagged/unpublished):** Post-`v1.6.1` validation latency & MCP schema parity (PR #6), hardened Windows installer UX (PR #7), `v1.6.2` version bump (PR #8), and opt-in local Efficiency Insights Phases 1–5.1 (PR #9).
+- **Prepared for `v1.6.2` (merged on `main` at `d1921521`, pending release tag):** Post-`v1.6.1` validation latency & MCP schema parity (PR #6), hardened Windows installer UX (PR #7), `1.6.2` version bump (PR #8), opt-in local Efficiency Insights Phases 1–5.1 (PR #9), P1 MCP registry & purge-rollback closure (PR #10), and CycloneDX 1.5 JSON SBOM release automation.
 - **Planned / Proposed:** Live Claude Code `stream-json` trace verification, disabled-path config caching & large-DB query scaling, in-process Git status backend, optional live provider-billed benchmark, compact single-call MCP mode, opt-in coverage-assisted indirect-test attribution, large TS cold-analyze profiling, Linux/Windows ARM64 release targets.
 
 ---
@@ -479,7 +499,7 @@ See [`docs/ROADMAP.md`](docs/ROADMAP.md) for full milestones:
 - **Workspace containment:** MCP file/target inputs reject null bytes, `..` traversal, external absolute paths, and symlink/junction escapes (`validate_workspace_path`).
 - **Subprocess safety:** External commands use argument arrays (never shell string interpolation).
 - **Installer integrity:** `install.ps1` enforces HTTPS GitHub origins, checks zip entries against path traversal, verifies `SHA256SUMS` fail-closed (integrity, not publisher identity; optional `-VerifyAttestation` runs `gh attestation verify`), holds a per-directory mutex, and aborts if the target `engram.exe` is running on Windows. `install.sh` verifies `SHA256SUMS` fail-closed.
-- **Deterministic build identity:** Inspect exact commit, dirty flag, `rustc` version, target triple, linker hash, and fingerprint via `engram --version` or `engram --build-info --json`.
+- **Deterministic build & SBOM provenance:** Inspect exact commit, dirty flag, `rustc` version, target triple, linker hash, and fingerprint via `engram --version` or `engram --build-info --json`. Official `v1.6.2+` release tags also generate a locked CycloneDX 1.5 JSON SBOM (`engram-<tag>-sbom.cdx.json`) via pinned `cargo-cyclonedx` `0.5.10`, attach `SHA256SUMS` + `release-manifest.json`, and generate Sigstore build provenance attestations (an SBOM inventories dependencies/licenses and does not constitute a complete security audit).
 - **Report security issues:** Open a private security advisory on GitHub (`code-amalps/Engram`).
 
 ---

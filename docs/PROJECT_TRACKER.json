@@ -6,8 +6,8 @@
   "release_tag": "v1.6.1",
   "release_url": "https://github.com/code-amalps/Engram/releases/tag/v1.6.1",
   "main_branch_version": "1.6.2",
-  "main_branch_release_state": "UNTAGGED_UNPUBLISHED",
-  "main_head_commit": "daa82a050bf83e302dd3c7643ef04f136a8b3b77",
+  "main_branch_release_state": "RELEASE_CANDIDATE_NOT_TAGGED",
+  "main_head_commit": "d1921521366e9398595b0cd2e9e6dbeed1529b3c",
   "prior_release_v1_6_0_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
@@ -30,8 +30,8 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "P1_INTEGRATION_CLOSURE (main v1.6.2 untagged/unpublished)",
-  "maintenance_verdict": "P1_INTEGRATION_CLOSURE_IN_PROGRESS",
+  "current_phase": "V162_RELEASE_PREPARATION (chore/v1.6.2-release-preparation from main@d1921521)",
+  "maintenance_verdict": "P1_INTEGRATION_CLOSURE_VERIFIED_PR10_MERGED",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -63,12 +63,13 @@
     "r12_7_key_id": "ed25519-e40f729db30d589d",
     "r13_p9_status": "PASSED_ONCE_EXACT_MATCH_DISCLOSED_ENGRAMIGNORE",
     "r13_rem_status": "PASSED_19_OF_19_TARGETED",
-    "target_version": "1.6.0",
+    "target_version": "1.6.2",
     "cp3_authorization_status": "CONSUMED_SINGLE_SHOT_p9-cp3-20261222-001",
     "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
-    "release_status": "ENGRAM_V1_6_STABLE_RELEASED"
+    "prior_v1_6_0_release_status": "ENGRAM_V1_6_STABLE_RELEASED",
+    "release_status": "V1_6_2_RELEASE_PREP_IN_PROGRESS_NOT_PUBLISHED"
   },
-  "last_verified_date": "2026-12-28",
+  "last_verified_date": "2026-12-29",
   "work_items": [
     {
       "id": "P0-01",
@@ -993,7 +994,9 @@
       "phase": "P1-Closure",
       "description": "Verify MCP tools/call allowlist vs prompts/get prompts, add registry parity & purge_expired atomic-rollback regression tests, and align README/ROADMAP/PROJECT_TRACKER/KNOWN_LIMITATIONS_REGISTER with merged v1.6.2 state.",
       "priority": "P1",
-      "status": "IN_PROGRESS",
+      "status": "VERIFIED",
+      "related_commit": "d1921521366e9398595b0cd2e9e6dbeed1529b3c",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/10",
       "affected_files": [
         "src/mcp.rs",
         "tests/insights_phase2_1_test.rs",
@@ -1004,7 +1007,29 @@
         "docs/PROJECT_TRACKER.json",
         "docs/KNOWN_LIMITATIONS_REGISTER.md"
       ],
-      "next_action": "Complete verification suite and independent audit; do not commit/tag/publish v1.6.2."
+      "test_results": "Post-merge main@d1921521: fmt=0; clippy=0; build=0; guard=0 (563 advisory, 0 blocking); 992 passed / 0 failed / 1 filtered (8/8 Insights suites = 66/66); installer_safety_test 31/31; CLI smoke PASS; CI run 52481095726 6/6 jobs success.",
+      "next_action": "Merged via PR #10 (d1921521366e9398595b0cd2e9e6dbeed1529b3c); proceed with v1.6.2 release preparation."
+    },
+    {
+      "id": "V162-RELEASE-PREP",
+      "phase": "v1.6.2-RelPrep",
+      "description": "Prepare v1.6.2 release documentation, governance trackers, and owner-authorized CycloneDX 1.5 SBOM + release template updates on chore/v1.6.2-release-preparation.",
+      "priority": "P1",
+      "status": "IN_PROGRESS",
+      "branch": "chore/v1.6.2-release-preparation",
+      "base_commit": "d1921521366e9398595b0cd2e9e6dbeed1529b3c",
+      "affected_files": [
+        "CHANGELOG.md",
+        "README.md",
+        "docs/INSTALLATION.md",
+        "docs/ROADMAP.md",
+        "docs/PROJECT_TRACKER.md",
+        "docs/PROJECT_TRACKER.json",
+        "docs/KNOWN_LIMITATIONS_REGISTER.md",
+        ".github/workflows/release.yml"
+      ],
+      "governance_authorization": "Owner explicitly authorized modifying .github/workflows/release.yml (GUARD-CONST-001 / GUARD-CONTRACT-002) for release template accuracy and pinned CycloneDX 1.5 SBOM automation; tagging/publication remain unauthorized.",
+      "next_action": "Complete local checks and independent audit; await separate owner authorization to commit, push, open PR, merge, and tag v1.6.2."
     }
   ]
 }

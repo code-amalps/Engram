@@ -1,10 +1,10 @@
 # Engram Roadmap
 
 **Current Published Release:** [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70fad29c5f0d68a96871416188211f4883`, `2026-12-23`)  
-**Active Development Branch:** `feat/post-v161-closure`  
-**Last Updated:** `2026-12-23`
+**Current `main` Branch Version:** `1.6.2` (`untagged`, `unpublished`, HEAD `daa82a050bf83e302dd3c7643ef04f136a8b3b77`)  
+**Last Updated:** `2026-12-28`
 
-This roadmap strictly separates **shipped, verified capabilities**, **post-`v1.6.1` work in verification**, and **planned / unverified future milestones**.
+This roadmap strictly separates **published, verified capabilities**, **merged `v1.6.2` work on `main` (untagged/unpublished)**, and **planned / unverified future milestones**.
 
 ---
 
@@ -20,12 +20,20 @@ This roadmap strictly separates **shipped, verified capabilities**, **post-`v1.6
 
 ---
 
-## Completed on `feat/post-v161-closure` (Awaiting PR / Release Decision)
+## Merged on `main` (`v1.6.2` — Untagged / Unpublished)
 
-- **Validation Hot-Path Optimization (`src/storage.rs`, `src/git.rs`, `src/guard.rs`):** Pure-Rust `read_git_head()` (`.git` dir, `gitdir:` worktrees, `commondir`, loose refs, `packed-refs`, detached HEAD) and `revision_from_changed()` eliminating redundant `git.exe` spawns on dirty `validate()` paths. *(Measured paired A/B recorded in `docs/PROJECT_TRACKER.md` and `engram-eval/reports/post_v161_closure_report.md`.)*
-- **Usability & MCP Schema Parity:** Aligned `all_tools_definitions()` `engram_get_context` parameters with `core_tools_definitions()`, filtered bare stdlib tokens (`startswith`) from `preflight` `predicted_impact_paths`, added helpful empty-manifest output to `engram ecosystem`, and corrected parameter-name drift in [`MCP_INTEGRATION.md`](MCP_INTEGRATION.md).
-- **Deterministic Agent-Level Efficiency Harness:** Repeatable zero-cost local script (`engram-eval/tools/agent_efficiency_harness.py`) tracking all 10 metrics with `tiktoken` (`o200k_base` / `cl100k_base`) plus optional `--provider-telemetry` JSONL ingestion schema.
-- **25-Case Indirect-Test Reconstruction & Documentation Modernization:** Root README rewritten against verified `v1.6.1` facts; top-level [`KNOWN_LIMITATIONS_REGISTER.md`](KNOWN_LIMITATIONS_REGISTER.md) and this roadmap published.
+- **Post-`v1.6.1` Limitation Closure & Docs Modernization (PR #6, merged `342a11f3`):** Pure-Rust `read_git_head()` + `revision_from_changed()` (dirty `validate` p50 `316.23 → 156.33 ms`, `-50.56%`), `all_tools_definitions()` `engram_get_context` schema parity, bare stdlib token filter (`startswith`), empty-manifest `ecosystem` UX, `MCP_INTEGRATION.md` parameter alignment, 25-case indirect-test reconstruction, and deterministic zero-cost efficiency harness.
+- **Windows Installer UX & Security Hardening (PR #7, merged `0b59f3a6`):** Fail-closed `SHA256SUMS`, optional `-VerifyAttestation`, zip traversal checks, staged smoke test, mutex locking, process-lock checks, and clear execution-policy docs (`docs/WINDOWS_INSTALLATION.md`).
+- **`v1.6.2` Version Bump & Changelog Prep (PR #8, merged `c5c630be`):** Updated `Cargo.toml` / `Cargo.lock` to `1.6.2` and `CHANGELOG.md` (untagged; release publication requires separate owner authorization).
+- **Efficiency Insights Phases 1–5.1 (PR #9, merged `daa82a05`):**
+  - Opt-in local SQLite WAL store (`.engram/insights.db`), **disabled by default** (`ENGRAM_INSIGHTS=0` override; read-only commands never create the DB).
+  - Lifecycle & reporting CLI: `engram insights enable/disable/status/purge` (`--confirm`), `insights adapters` / `insights adapter status|enable|disable|ingest|purge`, and `engram stats [session|compare|explain|agent|efficiency|export]` (`--since`).
+  - Evidence & trust levels: `PROVIDER_VERIFIED`, `RUNTIME_MEASURED`, `LOCALLY_TOKENIZED`, `COUNTERFACTUAL_BENCHMARK`, `EXTERNALLY_ASSERTED_STRUCTURALLY_VALIDATED_OFFLINE`.
+  - Cost trust-tier separation (`estimated`, `provider_reported`, `externally_asserted`; mixed legacy `session_summary_costs_by_currency` marked `is_estimate = true` and `MIXED_SESSION_SUMMARY_COSTS_NOT_INVOICE_VERIFIED`).
+  - Privacy boundaries: `deny_unknown_fields`, drops prompt/completion/source/tool inputs & outputs in memory, 64 KiB max event line, diagnostic redaction, CSV formula escaping, zero network calls.
+  - Adapter statuses: `canonical` (`SUPPORTED`), `claude-code` (`PARTIALLY_SUPPORTED` — live `stream-json` unverified at `$0` spend), `cursor` / `github-copilot` / `openai-codex` (`NOT_VERIFIABLE`, not implemented), `windsurf` / `factory-droid` (`UNSUPPORTED`, not implemented).
+  - Explicit limits: provider invoice-level cost verification unavailable offline (`is_complete_telemetry = false`); live provider-billed benchmarks remain `UNVERIFIED_AT_ZERO_SPEND`.
+- **P1 Integration Closure (working tree, uncommitted):** Verified `REGISTERED_MCP_TOOLS` strictly covers all `20` `tools/call` tools (19 exposed + `engram_prepare` alias) while prompts `engram_preflight_handshake` and `engram_postflight_audit` stay on `prompts/get`; added registry parity test and `purge_expired` atomic-rollback regression tests; aligned top-level docs/trackers.
 
 ---
 
@@ -33,8 +41,11 @@ This roadmap strictly separates **shipped, verified capabilities**, **post-`v1.6
 
 | Priority | Target | Goal | Key Prerequisite / Gate |
 |---|---|---|---|
+| **P1** | **Disabled-path `InsightsConfig::load` caching & large-DB scaling** | Avoid repeated `.engram/config.yaml` reads when disabled; remove N+1 cost validation and bound reads on large local DBs. | Cache invalidation on `(path, mtime, len)` + synthetic 10k-event benchmark. |
+| **P1** | **Live Claude Code `stream-json` trace verification** | Verify real `claude --output-format stream-json --include-hook-events` payloads to move `claude-code` beyond `PARTIALLY_SUPPORTED`. | Owner-authorized live capture or user-supplied sanitized trace. |
 | **P1** | **In-process Git status backend or persistent validation daemon** | Reduce dirty `validate` latency well below the Windows `git.exe` subprocess floor (`71–119 ms`). Proposed revised targets: `<= 15 ms` **in-process** (MCP / library API), `<= 90 ms` CLI clean / `<= 120 ms` CLI dirty (small repos, Windows x64). | Must match `git status --porcelain=v1 -z -uall` across CRLF, `.gitignore` negations, staged vs unstaged, submodules, and renames without stale results. |
 | **P1** | **Live Provider-Billed Agent Benchmark (Optional)** | Verify actual commercial API input/output/cached tokens, turn counts, and tool-call savings across real coding tasks. | Explicit owner budget authorization; ingest results via `agent_efficiency_harness.py --provider-telemetry`. |
+| **P2** | **Second verified coding-agent adapter** | Support `openai-codex` / `cursor` / `github-copilot` once stable local telemetry contracts exist. | Official local JSONL/hook contract available offline. |
 | **P2** | **Compact Single-Call MCP Payload Mode** | Reduce fixed JSON-RPC overhead on small single-file tasks (`LIM-A4`). | Keep `omission_manifest` completeness and `100%` acceptance parity. |
 | **P2** | **Coverage- or Trace-Assisted Indirect-Test Attribution** | Improve indirect-test recall beyond static depth=2 limits (`LIM-A1`) without sacrificing `1.0000` direct-test strict precision. | Opt-in coverage input (e.g. LCOV / Cobertura / `cargo tarpaulin`) rather than loosening static hub suppression. |
 | **P2** | **Large TS Monorepo Cold-Analyze Speedup** | Bring `hono`-scale cold analyze (`~91 s`) under `30 s` without degrading barrel/re-export resolution (`LIM-A6`). | Profile `knowledge_graph` closure on non-holdout `zod`. |

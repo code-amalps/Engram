@@ -264,7 +264,8 @@ fn test_p5_1_mixed_format_session_pagination_and_since() {
     );
 
     // `purge_expired` deletes only truly expired rows without mis-purging mixed formats
-    // (including `insights_recorder_diagnostics.recorded_at` and rollback on corruption).
+    // (including `insights_recorder_diagnostics.recorded_at`). Atomic rollback on
+    // corruption is verified separately in `test_p5_1_purge_expired_atomic_rollback_on_corruption`.
     let diag_conn = Connection::open(&db_path).unwrap();
     diag_conn
         .execute(
@@ -342,6 +343,137 @@ fn test_p5_1_mixed_format_session_pagination_and_since() {
         )
         .unwrap();
     assert_eq!(diag_left, 1);
+}
+
+#[test]
+fn test_p5_1_purge_expired_atomic_rollback_on_corruption() {
+    use engram::insights::store::InsightsStoreError;
+
+    let now = Utc.with_ymd_and_hms(2026, 12, 29, 0, 0, 0).unwrap();
+
+    // Case A: Corrupt `insights_recorder_diagnostics.recorded_at` AFTER valid expired
+    // session deletion has already executed inside the IMMEDIATE transaction.
+    // Must return `CorruptedDatabase` and roll back the expired session + cascading span.
+    let repo_diag = TempRepo::new("purge_rollback_diag");
+    let db_diag = repo_diag.path().join(".engram/insights.db");
+    let mut store = InsightsStore::open(repo_diag.path()).unwrap();
+    drop(store);
+    {
+        let conn = Connection::open(&db_diag).unwrap();
+        conn.execute(
+            "INSERT INTO insights_sessions VALUES ('expired_s','repo','r','cli','standalone',NULL,'completed',NULL,'2020-01-01T00:00:00Z',NULL,NULL,0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO insights_sessions VALUES ('fresh_s','repo','r','cli','standalone',NULL,'completed',NULL,'2026-12-28T12:00:00Z',NULL,NULL,0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO insights_spans (span_id, session_id, parent_span_id, span_kind, logical_request_id, attempt_number, tool_name, origin, status, error_code, started_at, ended_at, duration_ms, is_engram_overhead, payload_bytes, evidence_level, source_kind, idempotency_key, metadata_json)
+             VALUES ('sp_exp','expired_s',NULL,'mcp_call',NULL,NULL,'engram_get_context','engram_mcp','ok',NULL,'2020-01-01T00:00:00Z',NULL,1.0,1,10,'RUNTIME_MEASURED','local',NULL,NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO insights_recorder_diagnostics (recorded_at, session_id, error_kind, detail)
+             VALUES ('2020-01-01T00:00:00Z', NULL, 'old', 'old'),
+                    ('NOT_AN_RFC3339_TIMESTAMP', NULL, 'corrupt', 'corrupt')",
+            [],
+        )
+        .unwrap();
+    }
+
+    store = InsightsStore::open(repo_diag.path()).unwrap();
+    let err = store.purge_expired(90, now).unwrap_err();
+    match err {
+        InsightsStoreError::CorruptedDatabase(msg) => {
+            assert!(
+                msg.contains("recorded_at"),
+                "expected recorded_at context, got: {msg}"
+            );
+        }
+        other => panic!("expected CorruptedDatabase, got {other:?}"),
+    }
+    drop(store);
+
+    let verify_diag = Connection::open(&db_diag).unwrap();
+    let sessions_after: i64 = verify_diag
+        .query_row("SELECT COUNT(*) FROM insights_sessions", [], |r| r.get(0))
+        .unwrap();
+    let spans_after: i64 = verify_diag
+        .query_row("SELECT COUNT(*) FROM insights_spans", [], |r| r.get(0))
+        .unwrap();
+    let diags_after: i64 = verify_diag
+        .query_row(
+            "SELECT COUNT(*) FROM insights_recorder_diagnostics",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        sessions_after, 2,
+        "expired session deletion must be rolled back"
+    );
+    assert_eq!(
+        spans_after, 1,
+        "cascading span deletion must be rolled back"
+    );
+    assert_eq!(diags_after, 2, "diagnostics rows must remain intact");
+
+    // Case B: Corrupt `insights_sessions.started_at` alongside valid expired rows.
+    // Must return `CorruptedDatabase` and leave both tables unchanged.
+    let repo_ses = TempRepo::new("purge_rollback_ses");
+    let db_ses = repo_ses.path().join(".engram/insights.db");
+    let mut store_ses = InsightsStore::open(repo_ses.path()).unwrap();
+    drop(store_ses);
+    {
+        let conn = Connection::open(&db_ses).unwrap();
+        conn.execute(
+            "INSERT INTO insights_sessions VALUES ('expired_ok','repo','r','cli','standalone',NULL,'completed',NULL,'2020-01-01T00:00:00Z',NULL,NULL,0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO insights_sessions VALUES ('corrupt_ses','repo','r','cli','standalone',NULL,'completed',NULL,'BAD_TIMESTAMP',NULL,NULL,0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO insights_recorder_diagnostics (recorded_at, session_id, error_kind, detail)
+             VALUES ('2020-01-01T00:00:00Z', NULL, 'old', 'old')",
+            [],
+        )
+        .unwrap();
+    }
+
+    store_ses = InsightsStore::open(repo_ses.path()).unwrap();
+    let err_ses = store_ses.purge_expired(90, now).unwrap_err();
+    match err_ses {
+        InsightsStoreError::CorruptedDatabase(msg) => {
+            assert!(
+                msg.contains("started_at"),
+                "expected started_at context, got: {msg}"
+            );
+        }
+        other => panic!("expected CorruptedDatabase, got {other:?}"),
+    }
+    drop(store_ses);
+
+    let verify_ses = Connection::open(&db_ses).unwrap();
+    let ses_after_b: i64 = verify_ses
+        .query_row("SELECT COUNT(*) FROM insights_sessions", [], |r| r.get(0))
+        .unwrap();
+    let diag_after_b: i64 = verify_ses
+        .query_row(
+            "SELECT COUNT(*) FROM insights_recorder_diagnostics",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ses_after_b, 2);
+    assert_eq!(diag_after_b, 1);
 }
 
 #[test]

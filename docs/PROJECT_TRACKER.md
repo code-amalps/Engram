@@ -11,7 +11,7 @@
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
 **Current Phase:** `V162_TRACKER_CONSISTENCY_MERGED_POST_MERGE_CI_INFRA_BLOCKED (PR #11 merged at 7f4fc7ae; PR #12 merged at 11e982ed; post-merge CI 52567987557 attempt 2: 5/6 success, macOS Intel cancelled twice before execution on hosted-runner capacity; v1.6.2 candidate not tagged or published)`  
 **Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help)` | `R14 = PASSED (914/914, 1 filtered)` | `R15 = PASSED_OFFLINE (provider metrics UNVERIFIED_AT_ZERO_SPEND)` | `R16 = RELEASED (v1.6.0)` | `v1.6.1 = RELEASED` | `PR #9 Efficiency Insights = MERGED (daa82a05)` | `PR #10 P1-Closure = MERGED (d1921521)` | `PR #11 Release Prep = MERGED (7f4fc7ae, CI 52526812181 attempt 2 6/6)` | `PR #12 Tracker Sync = MERGED (11e982ed; post-merge CI 52567987557 attempt 2: 5/6 success, macOS Intel infra-cancelled 162653012253/163187136397)` | `v1.6.2 Release = NOT_TAGGED_NOT_PUBLISHED (release readiness blocked pending Intel CI resolution and separate owner decision)`
-**Last Verified Date:** `2026-12-29`  
+**Last Verified Date:** `2026-12-30`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
 ---

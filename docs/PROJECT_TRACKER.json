@@ -81,9 +81,7 @@
       "acceptance_criteria": "Branches, commits, 11 tests/**/.engram dirs, R11.0-C/R11.1 artifacts, and holdout seals audited read-only.",
       "tests_required": [],
       "test_results": "Verified via git status/log/rev-list and file hashes.",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_2_phase0_state_report.md"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_2_phase0_state_report.md"],
       "related_commit": "b748d24c3eb7bf677aeba7537035140498060182",
       "blockers": [],
       "next_action": "None"
@@ -94,18 +92,12 @@
       "description": "Establish canonical Markdown and JSON project tracker under docs/PROJECT_TRACKER.*.",
       "priority": "P0",
       "status": "VERIFIED",
-      "affected_files": [
-        "docs/PROJECT_TRACKER.md",
-        "docs/PROJECT_TRACKER.json"
-      ],
+      "affected_files": ["docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json"],
       "root_cause_ref": "Programme Section 5",
       "acceptance_criteria": "Both tracker files valid, consistent, covering P0-P9 with complete metadata.",
       "tests_required": [],
       "test_results": "Created and validated JSON schema.",
-      "evidence_paths": [
-        "docs/PROJECT_TRACKER.md",
-        "docs/PROJECT_TRACKER.json"
-      ],
+      "evidence_paths": ["docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json"],
       "related_commit": null,
       "blockers": [],
       "next_action": "Begin P1 implementation (P1-01, P1-02)"
@@ -116,24 +108,12 @@
       "description": "Fix dotted symbol inspection guard (mcp.rs, impact.rs) and Go receiver method suffix lookup.",
       "priority": "P1",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/mcp.rs",
-        "src/impact.rs",
-        "tests/r11_x_p1_symbol_lookup_test.rs"
-      ],
+      "affected_files": ["src/mcp.rs", "src/impact.rs", "tests/r11_x_p1_symbol_lookup_test.rs"],
       "root_cause_ref": "RC-2, RC-8",
       "acceptance_criteria": "Go methods (cobra_04..06) and valid dotted symbols (coerce.string/Command.Method) resolve accurately; '..' traversal rejected; ambiguous methods stay explicit.",
-      "tests_required": [
-        "tests/r11_x_p1_symbol_lookup_test.rs",
-        "tests/impact_test.rs",
-        "tests/r10_5_mcp_response_efficiency_test.rs",
-        "tests/mcp_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p1_symbol_lookup_test.rs", "tests/impact_test.rs", "tests/r10_5_mcp_response_efficiency_test.rs", "tests/mcp_test.rs"],
       "test_results": "52/52 passed across r11_x_p1_symbol_lookup_test (3/3), impact_test (24/24), r10_3 (7/7), r10_5 (17/17), mcp_test (1/1).",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_mcp_reliability_analysis.md",
-        "tests/r11_x_p1_symbol_lookup_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_mcp_reliability_analysis.md", "tests/r11_x_p1_symbol_lookup_test.rs"],
       "related_commit": "3c83fc3fb600b51fd3cfaf166afff8ecd68e2802",
       "blockers": [],
       "next_action": "None"
@@ -144,23 +124,12 @@
       "description": "Support Python constructor-call and class-dict module constants in ast_deps.rs and unify kg_nodes fallback lookup in impact.rs and mcp.rs.",
       "priority": "P1",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/ast_deps.rs",
-        "src/impact.rs",
-        "src/mcp.rs",
-        "tests/r11_x_p1_symbol_lookup_test.rs"
-      ],
+      "affected_files": ["src/ast_deps.rs", "src/impact.rs", "src/mcp.rs", "tests/r11_x_p1_symbol_lookup_test.rs"],
       "root_cause_ref": "RC-6",
       "acceptance_criteria": "DEFAULT_LIMITS (hpx_06) and SUPPORTED_DECODERS (hpx_07) resolve cleanly in both graph impact and engram_inspect_symbol.",
-      "tests_required": [
-        "tests/r11_x_p1_symbol_lookup_test.rs",
-        "tests/r10_3_test_impact_and_python_constants_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p1_symbol_lookup_test.rs", "tests/r10_3_test_impact_and_python_constants_test.rs"],
       "test_results": "r11_x_p1_symbol_lookup_test (3/3) and r10_3_test_impact_and_python_constants_test (7/7) passed.",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_language_defect_analysis.md",
-        "tests/r11_x_p1_symbol_lookup_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_language_defect_analysis.md", "tests/r11_x_p1_symbol_lookup_test.rs"],
       "related_commit": "3c83fc3fb600b51fd3cfaf166afff8ecd68e2802",
       "blockers": [],
       "next_action": "None"
@@ -171,26 +140,12 @@
       "description": "Wire classify_test_impact into KnowledgeGraphIndex::impact and recognize test-file-owned Function/Method nodes.",
       "priority": "P2",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/knowledge_graph.rs",
-        "src/ast_deps.rs",
-        "src/main.rs",
-        "tests/r10_3_test_impact_and_python_constants_test.rs",
-        "tests/r11_x_p2_test_impact_test.rs"
-      ],
+      "affected_files": ["src/knowledge_graph.rs", "src/ast_deps.rs", "src/main.rs", "tests/r10_3_test_impact_and_python_constants_test.rs", "tests/r11_x_p2_test_impact_test.rs"],
       "root_cause_ref": "RC-5",
       "acceptance_criteria": "Direct-test precision >= 0.55 & recall >= 0.65; indirect-test P/R >= 0.40 without destroying recall.",
-      "tests_required": [
-        "tests/r11_x_p2_test_impact_test.rs",
-        "tests/r10_3_test_impact_and_python_constants_test.rs",
-        "tests/golden_test.rs",
-        "tests/impact_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p2_test_impact_test.rs", "tests/r10_3_test_impact_and_python_constants_test.rs", "tests/golden_test.rs", "tests/impact_test.rs"],
       "test_results": "38/38 passed: r11_x_p2_test_impact_test (2/2), r10_3 (7/7), golden_test (5/5), impact_test (24/24).",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_test_impact_analysis.md",
-        "tests/r11_x_p2_test_impact_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_test_impact_analysis.md", "tests/r11_x_p2_test_impact_test.rs"],
       "related_commit": "a980f49fa390d959a1ce644cea8f3bb25616519f",
       "blockers": [],
       "next_action": "None"
@@ -201,22 +156,12 @@
       "description": "Add Go call_expression, selector_expression, receiver-type, alias, and same-package call resolution.",
       "priority": "P3",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/go_parser.rs",
-        "src/knowledge_graph.rs",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "affected_files": ["src/go_parser.rs", "src/knowledge_graph.rs", "tests/r11_x_p3_language_extraction_test.rs"],
       "root_cause_ref": "RC-1",
       "acceptance_criteria": "Go emits non-zero CALLS edges; Cobra caller recall >= 0.65 and strict direct-test recall >= 0.55.",
-      "tests_required": [
-        "tests/r11_x_p3_language_extraction_test.rs",
-        "tests/go_dependency_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p3_language_extraction_test.rs", "tests/go_dependency_test.rs"],
       "test_results": "56/56 passed across r11_x_p3 (3/3), go_dependency_test (9/9), ast_extraction_test (13/13), impact_test (24/24), r10_3 (7/7).",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_language_defect_analysis.md",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_language_defect_analysis.md", "tests/r11_x_p3_language_extraction_test.rs"],
       "related_commit": "da21d8c09da060be8ca43e8f751a733c91aa5e05",
       "blockers": [],
       "next_action": "None"
@@ -227,21 +172,12 @@
       "description": "Add JS CommonJS exports (exports.*, module.exports.*, module.exports = fn/{...}, app.*) and arrow/function expression extraction.",
       "priority": "P3",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/analyzer.rs",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "affected_files": ["src/analyzer.rs", "tests/r11_x_p3_language_extraction_test.rs"],
       "root_cause_ref": "RC-3",
       "acceptance_criteria": "Express inspect_symbol >= 9/10 without arbitrary property bloat.",
-      "tests_required": [
-        "tests/r11_x_p3_language_extraction_test.rs",
-        "tests/ast_extraction_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p3_language_extraction_test.rs", "tests/ast_extraction_test.rs"],
       "test_results": "r11_x_p3_language_extraction_test (3/3) and ast_extraction_test (13/13) passed.",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_language_defect_analysis.md",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_language_defect_analysis.md", "tests/r11_x_p3_language_extraction_test.rs"],
       "related_commit": "da21d8c09da060be8ca43e8f751a733c91aa5e05",
       "blockers": [],
       "next_action": "None"
@@ -252,22 +188,12 @@
       "description": "Preserve TS member qualifiers, extract import * / export * / export * as barrels, and index export const declarations.",
       "priority": "P3",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/ast_deps.rs",
-        "src/analyzer.rs",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "affected_files": ["src/ast_deps.rs", "src/analyzer.rs", "tests/r11_x_p3_language_extraction_test.rs"],
       "root_cause_ref": "RC-3, RC-4",
       "acceptance_criteria": "globalRegistry indexed; Zod namespace/star re-exports extracted; member qualifiers preserved safely.",
-      "tests_required": [
-        "tests/r11_x_p3_language_extraction_test.rs",
-        "tests/impact_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p3_language_extraction_test.rs", "tests/impact_test.rs"],
       "test_results": "r11_x_p3_language_extraction_test (3/3) and impact_test (24/24) passed.",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_language_defect_analysis.md",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_language_defect_analysis.md", "tests/r11_x_p3_language_extraction_test.rs"],
       "related_commit": "da21d8c09da060be8ca43e8f751a733c91aa5e05",
       "blockers": [],
       "next_action": "None"
@@ -278,21 +204,12 @@
       "description": "Disambiguate TS/Rust multi-candidate edges using syntactic kind + explicit imports/barrels while preserving true ambiguity.",
       "priority": "P4",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/knowledge_graph.rs",
-        "tests/r11_x_p4_graph_ownership_test.rs"
-      ],
+      "affected_files": ["src/knowledge_graph.rs", "tests/r11_x_p4_graph_ownership_test.rs"],
       "root_cause_ref": "RC-4",
       "acceptance_criteria": "Zod ambiguous edge ratio <= 0.12; Zod caller recall >= 0.55 and precision >= 0.45.",
-      "tests_required": [
-        "tests/r11_x_p4_graph_ownership_test.rs",
-        "tests/r11_x_p3_language_extraction_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p4_graph_ownership_test.rs", "tests/r11_x_p3_language_extraction_test.rs"],
       "test_results": "37/37 passed across r11_x_p4 (3/3), r11_x_p3 (3/3), impact_test (24/24), r10_3 (7/7).",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_remediation_plan.md",
-        "tests/r11_x_p4_graph_ownership_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_remediation_plan.md", "tests/r11_x_p4_graph_ownership_test.rs"],
       "related_commit": "280031830195c10acd7c61d9ea824c42f7b6bbf5",
       "blockers": [],
       "next_action": "None"
@@ -303,24 +220,12 @@
       "description": "Resolve workspace Cargo.toml crates, package.json package names, and C# internal namespaces cleanly (0 false externals).",
       "priority": "P4",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/ast_deps.rs",
-        "src/analyzer.rs",
-        "src/impact.rs",
-        "src/knowledge_graph.rs",
-        "tests/r11_x_p4_graph_ownership_test.rs"
-      ],
+      "affected_files": ["src/ast_deps.rs", "src/analyzer.rs", "src/impact.rs", "src/knowledge_graph.rs", "tests/r11_x_p4_graph_ownership_test.rs"],
       "root_cause_ref": "RC-7",
       "acceptance_criteria": "0 false external classifications across clap, express, and TokenGate.",
-      "tests_required": [
-        "tests/r11_x_p4_graph_ownership_test.rs",
-        "tests/impact_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p4_graph_ownership_test.rs", "tests/impact_test.rs"],
       "test_results": "r11_x_p4_graph_ownership_test (3/3) and impact_test (24/24) passed.",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_language_defect_analysis.md",
-        "tests/r11_x_p4_graph_ownership_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_language_defect_analysis.md", "tests/r11_x_p4_graph_ownership_test.rs"],
       "related_commit": "280031830195c10acd7c61d9ea824c42f7b6bbf5",
       "blockers": [],
       "next_action": "None"
@@ -331,28 +236,12 @@
       "description": "Separate unresolved outgoing calls from impact_cone.caller_entities, align engram_get_context ranking parity, and optimize TS analyze/query latency.",
       "priority": "P5",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/impact.rs",
-        "src/compiler.rs",
-        "src/knowledge_graph.rs",
-        "src/analyzer.rs",
-        "tests/r11_x_p5_retrieval_perf_test.rs"
-      ],
+      "affected_files": ["src/impact.rs", "src/compiler.rs", "src/knowledge_graph.rs", "src/analyzer.rs", "tests/r11_x_p5_retrieval_perf_test.rs"],
       "root_cause_ref": "RC-9",
       "acceptance_criteria": "Primary MRR >= 0.80 at 1200 budget; Zod analyze <= 120s and warm context <= 5s; no R@5/Python/Rust regression.",
-      "tests_required": [
-        "tests/r11_x_p5_retrieval_perf_test.rs",
-        "tests/context_budget_test.rs",
-        "tests/golden_test.rs",
-        "tests/impact_test.rs",
-        "tests/r10_2_python_alias_resolution_test.rs",
-        "tests/r10_5_mcp_response_efficiency_test.rs"
-      ],
+      "tests_required": ["tests/r11_x_p5_retrieval_perf_test.rs", "tests/context_budget_test.rs", "tests/golden_test.rs", "tests/impact_test.rs", "tests/r10_2_python_alias_resolution_test.rs", "tests/r10_5_mcp_response_efficiency_test.rs"],
       "test_results": "75/75 passed across r11_x_p5 (3/3 in 10.86s), context_budget_test (20/20), golden_test (5/5), impact_test (24/24), r10_2 (6/6), r10_5 (17/17).",
-      "evidence_paths": [
-        "../engram-eval/reports/r11_1_mcp_reliability_analysis.md",
-        "tests/r11_x_p5_retrieval_perf_test.rs"
-      ],
+      "evidence_paths": ["../engram-eval/reports/r11_1_mcp_reliability_analysis.md", "tests/r11_x_p5_retrieval_perf_test.rs"],
       "related_commit": "c3fd255856d1796d57af34f14f9c629710c3ad80",
       "blockers": [],
       "next_action": "None"
@@ -378,11 +267,7 @@
       ],
       "root_cause_ref": "Programme Section 11",
       "acceptance_criteria": "Full cargo test, fmt, clippy, release build, and R11.2 50+10 validation executed with zero holdout access; structural GT/benchmark precision ceilings transparently documented.",
-      "tests_required": [
-        "full cargo test suite",
-        "tests/r11_x_p6_validation_regression_test.rs",
-        "R11.2 validation suite"
-      ],
+      "tests_required": ["full cargo test suite", "tests/r11_x_p6_validation_regression_test.rs", "R11.2 validation suite"],
       "test_results": "cargo fmt --check=0; clippy=0; cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark passed 896/896 across 84 suites (0 failed, 1 skipped); R11.2 (bin 0E102745...): httpx 9/9, cobra 8/8, TokenGate 5/5, express 8/9, clap 5/6, zod 8/11; Any-Hit R@5 0.98, MRR 0.945, Direct Caller R 0.7231, Direct Test Strict R 0.7292, Indirect Test P/R 0.6667/0.40, False External 0, Inspect OK 49/50 (100% excl zod_07).",
       "evidence_paths": [
         "../engram-eval/reports/r11_2_acceptance_gate_report.json",
@@ -400,21 +285,12 @@
       "description": "Update README.md and affected docs to accurately match verified Engram capabilities, supported languages, MCP tools, evidence, and limits.",
       "priority": "P7",
       "status": "VERIFIED",
-      "affected_files": [
-        "README.md",
-        "docs/PROJECT_TRACKER.md",
-        "docs/PROJECT_TRACKER.json"
-      ],
+      "affected_files": ["README.md", "docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json"],
       "root_cause_ref": "Programme Section 13",
       "acceptance_criteria": "Zero unsupported claims, zero provider token claims from local tokenizers, matches tracker and R11.2 validation.",
-      "tests_required": [
-        "markdown link and anchor verification"
-      ],
+      "tests_required": ["markdown link and anchor verification"],
       "test_results": "All relative file links and heading anchors verified; metrics and caveats match R11.2 and post-edit test outputs.",
-      "evidence_paths": [
-        "README.md",
-        "docs/PROJECT_TRACKER.md"
-      ],
+      "evidence_paths": ["README.md", "docs/PROJECT_TRACKER.md"],
       "related_commit": "d8e024ec240c400731364ad6c6ecfc22fd70b6e4",
       "blockers": [],
       "next_action": "Execute P8 (main-branch integration)"
@@ -425,20 +301,12 @@
       "description": "Push verified feature branch, merge safely with main, verify remote/head/tree/docs on main without force-push or history rewrite.",
       "priority": "P8",
       "status": "VERIFIED",
-      "affected_files": [
-        "../engram-eval/reports/engram_master_delivery_final_report.md",
-        "docs/PROJECT_TRACKER.md",
-        "docs/PROJECT_TRACKER.json"
-      ],
+      "affected_files": ["../engram-eval/reports/engram_master_delivery_final_report.md", "docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json"],
       "root_cause_ref": "Programme Section 14",
       "acceptance_criteria": "All P1-P7 gates documented; clean push and merge to main; working tree preserves user dirty files.",
-      "tests_required": [
-        "post-merge verification"
-      ],
+      "tests_required": ["post-merge verification"],
       "test_results": "Post-merge main verification passed: cargo fmt --check=0, 141/141 targeted suites (lib 29, bin 40, golden 5, impact 24, phase10_1 10, query_router 15, r11_x_p1..p6 18), cargo build --release --locked (0FDDE778...), engram-eval integrity verified, pushed main to origin.",
-      "evidence_paths": [
-        "../engram-eval/reports/engram_master_delivery_final_report.md"
-      ],
+      "evidence_paths": ["../engram-eval/reports/engram_master_delivery_final_report.md"],
       "related_commit": "cae01be",
       "blockers": [],
       "next_action": "Await separate owner authorization for P9 sealed holdout confirmatory evaluation"
@@ -460,11 +328,7 @@
       ],
       "root_cause_ref": "R11.3-D1, R11.3-D3, R11.3-D4, R11.3-D5",
       "acceptance_criteria": "10/12 proposed release-readiness gates pass; clap 6/6, cobra 8/8, httpx 9/9, TokenGate 5/5 pass; remaining frozen-GT precision ceilings adjudicated without suppressing valid edges; no push/merge/holdout access.",
-      "tests_required": [
-        "tests/r11_3_precision_closure_test.rs",
-        "full cargo test suite",
-        "R11.3 validation suite"
-      ],
+      "tests_required": ["tests/r11_3_precision_closure_test.rs", "full cargo test suite", "R11.3 validation suite"],
       "test_results": "fmt=0, clippy=0, cargo test --locked -- --skip test_rigorous_30_run_live_stdio_benchmark passed 899/899 across 85 suites (0 failed, 1 skipped); R11.3 (bin DE5C5840...): Any-Hit R@5 0.98, MRR 0.945, Direct Caller P/R 0.4466/0.7077, Direct Test Strict P/R 0.4500/0.7500, clap 6/6, cobra 8/8, httpx 9/9, TokenGate 5/5, express 8/9, zod GT+contention ceilings.",
       "evidence_paths": [
         "../engram-eval/reports/r11_3_precision_analysis.md",
@@ -495,10 +359,7 @@
       ],
       "root_cause_ref": "S1-S4 (r11_0_c_score.py), R11.5-D1 (TS v3/v4/mini symbol collisions), R11.5-D2 (TS constant edge attribution)",
       "acceptance_criteria": "Exact R11.3 reproduction (0 diffs); 100% of 44 strict-test FPs and 57 caller FPs audited; View A & View B separated; 0 mutations to frozen GT or r11_0_c_score.py; all regression gates pass.",
-      "tests_required": [
-        "../engram-eval/tools/test_r11_4_scorer.py",
-        "full cargo test suite"
-      ],
+      "tests_required": ["../engram-eval/tools/test_r11_4_scorer.py", "full cargo test suite"],
       "test_results": "9/9 Python R11.4 scorer tests (8 synthetic fixtures) passed; View A (46/103=0.4466 callers, 36/80=0.4500 strict tests) vs View B1 scorer fix only (44/86=0.5116 callers) vs View B2 adjudicated (56/60=0.9333 callers / 56/84=0.6667 conservative, 63/68=0.9265 strict tests / 63/80=0.7875 conservative); 9 real TS collision FPs + 2 TS constant FNs queued for R11.5.",
       "evidence_paths": [
         "../engram-eval/reports/r11_4_baseline_integrity.json",
@@ -530,12 +391,7 @@
       ],
       "root_cause_ref": "R11.5-D1",
       "acceptance_criteria": "v3 vs v4 and classic vs mini symbol collisions prevented; path::Symbol, variant/module.Symbol, and --file supported; ambiguous bare queries explicit; top-level toJSONSchema over method preserved; call_path preserved.",
-      "tests_required": [
-        "tests/r11_5_typescript_resolution_test.rs",
-        "tests/r10_2_python_alias_resolution_test.rs",
-        "tests/impact_test.rs",
-        "full cargo test suite"
-      ],
+      "tests_required": ["tests/r11_5_typescript_resolution_test.rs", "tests/r10_2_python_alias_resolution_test.rs", "tests/impact_test.rs", "full cargo test suite"],
       "test_results": "5/5 r11_5_typescript_resolution_test; 6/6 r10_2; 904/904 across 86 suites (1 skipped); scoped Zod CLI checks eliminate zod_08/zod_09/zod_10 cross-variant FPs.",
       "evidence_paths": [
         "../engram-eval/reports/r11_5_scoped_zod_verification.json",
@@ -563,11 +419,7 @@
       ],
       "root_cause_ref": "R11.5-D2",
       "acceptance_criteria": "from-json-schema.ts and to-json-schema.ts produce REFERENCES edges to CONSTANT::globalRegistry without unused-import or shadowing false positives.",
-      "tests_required": [
-        "tests/r11_5_typescript_resolution_test.rs",
-        "tests/inspect_symbol_budget_test.rs",
-        "full cargo test suite"
-      ],
+      "tests_required": ["tests/r11_5_typescript_resolution_test.rs", "tests/inspect_symbol_budget_test.rs", "full cargo test suite"],
       "test_results": "5/5 r11_5_typescript_resolution_test; 13/13 inspect_symbol_budget_test; 904/904 across 86 suites; zod_05 scoped verification returns both from-json-schema.ts and to-json-schema.ts.",
       "evidence_paths": [
         "../engram-eval/reports/r11_5_scoped_zod_verification.json",
@@ -973,18 +825,10 @@
       "description": "Execute sealed holdout confirmatory validation (psf/requests, honojs/hono, tokio-rs/bytes, go-chi/chi, fastify/fastify).",
       "priority": "P9",
       "status": "VERIFIED",
-      "affected_files": [
-        "src/ast_deps.rs",
-        "src/main.rs",
-        "tests/r13_remediation_test.rs",
-        "tests/build_identity_isolation_test.rs"
-      ],
+      "affected_files": ["src/ast_deps.rs", "src/main.rs", "tests/r13_remediation_test.rs", "tests/build_identity_isolation_test.rs"],
       "root_cause_ref": "Programme Section 12, R11.8 P9 Spec & R12.0 CP-2 Freeze",
       "acceptance_criteria": "One-shot Ed25519-authorized P9 execution, independent reproduction, remediation, main integration, product acceptance, and clean v1.6.0 release.",
-      "tests_required": [
-        "tests/r13_remediation_test.rs",
-        "full cargo test suite"
-      ],
+      "tests_required": ["tests/r13_remediation_test.rs", "full cargo test suite"],
       "test_results": "P9 executed once (exact_match: true; R@5=1.00, MRR=0.98, B1 strict test P=1.0000, 0 false ext, 0 trunc); clean v1.6.0 Cargo suite 914/914 passed (1 filtered); GitHub Release v1.6.0 published across 4 platforms with Sigstore attestations (run 51104846265 attempt 3).",
       "evidence_paths": [
         "../engram-eval/reports/r13_p9_final_report.md",
@@ -1016,12 +860,7 @@
       ],
       "root_cause_ref": "v1.6.0 Final Completion Report Maintenance Items A-F",
       "acceptance_criteria": "0 Clippy warnings under -D warnings, isolated live-stdio bench passed, explicit init mutation contract, Node 24 SHA-pinned workflows, honest evidence-backed status for B and C, v1.6.0 tag untouched.",
-      "tests_required": [
-        "cargo fmt --all -- --check",
-        "cargo clippy --locked --all-targets --all-features -- -D warnings",
-        "full cargo test suite",
-        "isolated engage_bench_test"
-      ],
+      "tests_required": ["cargo fmt --all -- --check", "cargo clippy --locked --all-targets --all-features -- -D warnings", "full cargo test suite", "isolated engage_bench_test"],
       "test_results": "fmt=0; clippy -D warnings=0 (478->0 warnings); 920 passed/0 failed/0 ignored (820 rest + 99 empirical_live_test single-threaded + 1 bench_test rerun); isolated live-stdio 5/5 (150 paired runs, raw hash unchanged); validate_real_task paired median 786.94->217.17 ms (-72.4%).",
       "evidence_paths": [
         "../engram-eval/reports/v1_6_1_maintenance_closure_report.md",
@@ -1193,7 +1032,8 @@
       "governance_authorization": "Owner explicitly authorized modifying .github/workflows/release.yml (GUARD-CONST-001 via PR #11 comment #issuecomment-8185415594, preserving run 52498120045 unbypassed) for release template accuracy and pinned CycloneDX 1.5 SBOM automation; tagging/publication remain separately gated.",
       "test_results": "PR #11 (9e6d7c36): Cross-Platform CI run 52498120134 attempt 2 6/6 success; merged 7f4fc7ae; post-merge main CI run 52526812181 attempt 2 6/6 success.",
       "next_action": "Merged via PR #11 (7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa); await separate owner authorization to tag and publish v1.6.2."
-    },
+    }
+  ,
     {
       "id": "V162-TRACKER-CONSISTENCY",
       "phase": "v1.6.2-TrackerSync",
@@ -1207,12 +1047,7 @@
       "head_tree": "f6f85474fb0e31d514f3d928683e3a04196b113e",
       "base_commit": "7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa",
       "merged_at": "2026-12-29T16:50:26Z",
-      "affected_files": [
-        "docs/PROJECT_TRACKER.md",
-        "docs/PROJECT_TRACKER.json",
-        "docs/ROADMAP.md",
-        "docs/KNOWN_LIMITATIONS_REGISTER.md"
-      ],
+      "affected_files": ["docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json", "docs/ROADMAP.md", "docs/KNOWN_LIMITATIONS_REGISTER.md"],
       "governance_authorization": "PR #12 Change Guard run 52548431180 passed (0 findings). Owner recorded an explicit ARM64 capacity waiver on PR #12 (#issuecomment-8192848147) after three hosted-runner acquisition cancellations before merge.",
       "test_results": "PR #12 pre-merge CI run 52548431185 passed 5/6 jobs including macOS Intel on identical tree f6f85474; macOS ARM64 was capacity-cancelled and explicitly waived. Post-merge run 52567987557 attempt 2 ended failure: five jobs passed and macOS Intel was cancelled twice before execution due to hosted-runner acquisition failure.",
       "post_merge_ci_status": "INFRASTRUCTURE_BLOCKED",

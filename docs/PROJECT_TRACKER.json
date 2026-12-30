@@ -7,7 +7,6 @@
   "release_url": "https://github.com/code-amalps/Engram/releases/tag/v1.6.1",
   "main_branch_version": "1.6.2",
   "main_branch_release_state": "RELEASE_CANDIDATE_NOT_TAGGED",
-  "main_head_commit": "7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa",
   "prior_release_v1_6_0_commit": "8418b1c566db0527daba2d7adc6e9da3bd748a81",
   "production_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
   "main_branch_baseline_commit": "7e991563e4bae56bf72934ee384ab42e271b004a",
@@ -30,8 +29,8 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "V162_RELEASE_PREPARATION_MERGED (PR #11 merged at 7f4fc7ae; v1.6.2 candidate not tagged or published)",
-  "maintenance_verdict": "V162_RELEASE_PREP_MERGED_POST_MERGE_CI_VERIFIED",
+  "current_phase": "V162_TRACKER_CONSISTENCY_MERGED_POST_MERGE_CI_INFRA_BLOCKED (PR #11 merged at 7f4fc7ae; PR #12 merged at 11e982ed; post-merge CI run 52567987557 attempt 2: 5/6 success, macOS Intel cancelled twice before execution on hosted-runner capacity; v1.6.2 candidate not tagged or published)",
+  "maintenance_verdict": "V162_POST_PR12_CI_INFRA_BLOCKED_ON_MACOS_INTEL",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -67,9 +66,9 @@
     "cp3_authorization_status": "CONSUMED_SINGLE_SHOT_p9-cp3-20261222-001",
     "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
     "prior_v1_6_0_release_status": "ENGRAM_V1_6_STABLE_RELEASED",
-    "release_status": "V1_6_2_RELEASE_PREP_MERGED_NOT_TAGGED_OR_PUBLISHED"
+    "release_status": "V1_6_2_CANDIDATE_MERGED_POST_PR12_CI_MACOS_INTEL_INFRA_BLOCKED_NOT_TAGGED_OR_PUBLISHED"
   },
-  "last_verified_date": "2026-12-29",
+  "last_verified_date": "2026-12-30",
   "work_items": [
     {
       "id": "P0-01",
@@ -1034,5 +1033,45 @@
       "test_results": "PR #11 (9e6d7c36): Cross-Platform CI run 52498120134 attempt 2 6/6 success; merged 7f4fc7ae; post-merge main CI run 52526812181 attempt 2 6/6 success.",
       "next_action": "Merged via PR #11 (7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa); await separate owner authorization to tag and publish v1.6.2."
     }
-  ]
+  ,
+    {
+      "id": "V162-TRACKER-CONSISTENCY",
+      "phase": "v1.6.2-TrackerSync",
+      "description": "Synchronize v1.6.2 tracker, roadmap, and limitations docs for PR #11 release prep (PR #12) and record post-merge CI run 52567987557 evidence.",
+      "priority": "P1",
+      "status": "MERGED",
+      "related_commit": "11e982edadd676bde00ee63364465655ffb27b4c",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/12",
+      "branch": "docs/v1.6.2-tracker-consistency",
+      "head_commit": "8d88fbe6be09ae3a4d671e33e536e479db0a0fce",
+      "head_tree": "f6f85474fb0e31d514f3d928683e3a04196b113e",
+      "base_commit": "7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa",
+      "merged_at": "2026-12-29T16:50:26Z",
+      "affected_files": ["docs/PROJECT_TRACKER.md", "docs/PROJECT_TRACKER.json", "docs/ROADMAP.md", "docs/KNOWN_LIMITATIONS_REGISTER.md"],
+      "governance_authorization": "PR #12 Change Guard run 52548431180 passed (0 findings). Owner recorded an explicit ARM64 capacity waiver on PR #12 (#issuecomment-8192848147) after three hosted-runner acquisition cancellations before merge.",
+      "test_results": "PR #12 pre-merge CI run 52548431185 passed 5/6 jobs including macOS Intel on identical tree f6f85474; macOS ARM64 was capacity-cancelled and explicitly waived. Post-merge run 52567987557 attempt 2 ended failure: five jobs passed and macOS Intel was cancelled twice before execution due to hosted-runner acquisition failure.",
+      "post_merge_ci_status": "INFRASTRUCTURE_BLOCKED",
+      "release_readiness": "BLOCKED",
+      "post_merge_ci_run_52567987557": {
+        "head_sha": "11e982edadd676bde00ee63364465655ffb27b4c",
+        "attempt_tested": 2,
+        "overall_conclusion": "failure",
+        "execution_failures": 0,
+        "infrastructure_cancellations": 1,
+        "lint_format": "success (job 163187219047)",
+        "linux_musl": "success (job 163187139744)",
+        "linux_glibc": "success (job 163187138878)",
+        "windows_msvc": "success (job 163187226873)",
+        "macos_arm64": "success (job 163187199637)",
+        "macos_intel_attempt_1": "cancelled_before_steps_hosted_runner_acquisition_failure (job 162653012253)",
+        "macos_intel_attempt_2": "cancelled_before_steps_hosted_runner_acquisition_failure (job 163187136397)",
+        "identical_tree_prior_macos_intel_pass": "job 162639503451 on tree f6f85474fb0e31d514f3d928683e3a04196b113e (PR #12 run 52548431185 attempt 3)",
+        "cross_platform_verification_note": "Not a complete 6/6 post-merge pass; macOS Intel remained unexecuted on 11e982ed due to hosted-runner acquisition limits."
+      },
+      "next_action": "PR #12 is merged. Post-merge macOS Intel verification remains infrastructure-blocked after two hosted-runner acquisition cancellations; preserve the limitation and reassess release readiness separately. Do not claim complete post-merge cross-platform verification."
+    }
+  ],
+  "verified_pr11_merge_commit": "7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa",
+  "verified_pr12_merge_commit": "11e982edadd676bde00ee63364465655ffb27b4c",
+  "verified_main_baseline_tree": "f6f85474fb0e31d514f3d928683e3a04196b113e"
 }

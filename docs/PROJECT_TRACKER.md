@@ -2,16 +2,16 @@
 
 **Project:** Engram (`engram` CLI + MCP stdio server)  
 **Mission:** Local-first, Rust-native, AST-grounded codebase understanding, dependency/impact analysis, and deterministic change contracts for AI coding agents ("Engram analyzes and decides; the AI agent executes").  
-**Development Branch:** `main` (PR #11 merged at `2026-12-29T13:05:21Z`, commit `7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa`; version `1.6.2` release candidate not tagged/not published)  
+**Verified `main` Milestones (through `2026-12-30`):** PR #11 merged `2026-12-29T13:05:21Z` (`7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa`); PR #12 merged `2026-12-29T16:50:26Z` (`11e982edadd676bde00ee63364465655ffb27b4c`, tree `f6f85474fb0e31d514f3d928683e3a04196b113e`; live Git `origin/main` is authoritative); version `1.6.2` release candidate remains untagged and unpublished  
 **Production Release (`v1.6.1`, most recent published):** `https://github.com/code-amalps/Engram/releases/tag/v1.6.1` (tag `v1.6.1` `77c62acf...` -> commit `63f84e70fad29c5f0d68a96871416188211f4883`; `4/4` platforms built, smoke-tested, checksummed, Sigstore-attested in run `51349438628` attempt `5`; Windows `engram.exe` `7ffdc23d...`, `dirty: false`, `rustc 1.100.1`; `v1.6.0` preserved immutable at `8418b1c5...`)  
 **Frozen P9 Evaluation Candidate Binary (NOT Shipped):** `C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7` (`target/release/engram.exe`, `engram 1.5.5`, `commit: a110ca26...`, `dirty: true`)  
 **Prior R11.6 Verified Release Binary:** `576FDD5410223B36D1713E1653029B63BEFD3C43532AF572489DDB4532F06F09` (`r11-6-query-contract@a110ca26`)  
 **Prior R11.5 Verified Release Binary:** `6F1814828270FC80EC4417D13DEF7E5E0F9EC3DC88C98AD86A81B9AA5F2AC06C` (`r11-5-typescript-resolution@db603283`)  
 **Prior R11.3 Verified Release Binary:** `DE5C5840CA1BC6F36DC32887C6A1CB37C3B9F88D657FE040C3CE63C4DEA8CAE3` (`r11-3-precision-closure@5e04b24`)  
 **Frozen Comparison Binary:** `4267DD4A3B9BCAF69C1B365468F27297E411B011B2A4B5355F185F81ECE6FA32` (`target/release/engram.exe`, R10.5 baseline)  
-**Current Phase:** `V162_RELEASE_PREPARATION_MERGED (PR #11 merged at 7f4fc7ae; v1.6.2 candidate not tagged or published)`  
-**Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help)` | `R14 = PASSED (914/914, 1 filtered)` | `R15 = PASSED_OFFLINE (provider metrics UNVERIFIED_AT_ZERO_SPEND)` | `R16 = RELEASED (v1.6.0)` | `v1.6.1 = RELEASED` | `PR #9 Efficiency Insights = MERGED (daa82a05)` | `PR #10 P1-Closure = MERGED (d1921521)` | `PR #11 Release Prep = MERGED (7f4fc7ae)` | `v1.6.2 Release = NOT_TAGGED_NOT_PUBLISHED`  
-**Last Verified Date:** `2026-12-29`  
+**Current Phase:** `V162_TRACKER_CONSISTENCY_MERGED_POST_MERGE_CI_INFRA_BLOCKED (PR #11 merged at 7f4fc7ae; PR #12 merged at 11e982ed; post-merge CI 52567987557 attempt 2: 5/6 success, macOS Intel cancelled twice before execution on hosted-runner capacity; v1.6.2 candidate not tagged or published)`  
+**Governance Statuses:** `R13 P9 = PASSED_ONCE_EXACT_MATCH (R@5=1.00, MRR=0.98, B1 Strict Test P=1.0000, B1 Callers 0.8493P/0.8857R VC, 0 false ext, 0 trunc)` | `R13-Rem = PASSED (req_07 const + mcp --help)` | `R14 = PASSED (914/914, 1 filtered)` | `R15 = PASSED_OFFLINE (provider metrics UNVERIFIED_AT_ZERO_SPEND)` | `R16 = RELEASED (v1.6.0)` | `v1.6.1 = RELEASED` | `PR #9 Efficiency Insights = MERGED (daa82a05)` | `PR #10 P1-Closure = MERGED (d1921521)` | `PR #11 Release Prep = MERGED (7f4fc7ae, CI 52526812181 attempt 2 6/6)` | `PR #12 Tracker Sync = MERGED (11e982ed; post-merge CI 52567987557 attempt 2: 5/6 success, macOS Intel infra-cancelled 162653012253/163187136397)` | `v1.6.2 Release = NOT_TAGGED_NOT_PUBLISHED (release readiness blocked pending Intel CI resolution and separate owner decision)`
+**Last Verified Date:** `2026-12-30`  
 **Machine-Readable Mirror:** [`docs/PROJECT_TRACKER.json`](PROJECT_TRACKER.json)
 
 ---
@@ -56,7 +56,7 @@
 | **v1.6.2-Prep** | Version Bump & Changelog Preparation | `VERIFIED` *(PR #8 merged, untagged)* | Merged to `main` via PR #8 (`c5c630be`): `Cargo.toml`/`Cargo.lock` `1.6.2` and `CHANGELOG.md`; tag and release NOT published |
 | **Efficiency Insights** | Opt-In Local Telemetry & Agent Reporting (Phases 1–5.1) | `VERIFIED` *(PR #9 merged)* | Merged to `main` via PR #9 (`daa82a05`, 40 files, `0` dep changes): default-OFF `.engram/insights.db`, `insights`/`stats` CLI, 5 evidence levels, trust-tier cost separation, `canonical` (`SUPPORTED`), `claude-code` (`PARTIALLY_SUPPORTED`), privacy redaction, mixed-format timestamp pagination (`990/990`, `1` filtered) |
 | **P1-Closure** | Post-PR-#9 Integration Closure | `VERIFIED` *(PR #10 merged)* | Merged to `main` via PR #10 (`d1921521`): verified `engram_preflight_handshake`/`engram_postflight_audit` are MCP prompts (`prompts/get`), added registry parity + `purge_expired` atomic-rollback tests, `6/6` CI green (`52481095726`) |
-| **v1.6.2-RelPrep** | Documentation, Governance & SBOM Release Prep | `VERIFIED` *(PR #11 merged, untagged)* | Merged to `main` via PR #11 (`7f4fc7ae`, head `9e6d7c36`; owner-ratified `GUARD-CONST-001` `#issuecomment-8185415594`); synchronized `CHANGELOG.md`, docs, `LIM-A4`, and `.github/workflows/release.yml` (`cargo-cyclonedx` `0.5.10` SBOM + `--locked`); post-merge CI `52526812181` attempt `2` `6/6` `success`; awaiting separate owner release/tag authorization |
+| **v1.6.2-RelPrep** | Documentation, Governance & SBOM Release Prep | `VERIFIED` *(PR #11 merged, historical milestone; untagged)* | Merged to `main` via PR #11 (`7f4fc7ae`, head `9e6d7c36`); release workflow/SBOM preparation; post-merge CI `52526812181` attempt `2` `6/6` success; followed on `main` by PR #12 (`11e982ed`) |
 
 ---
 
@@ -239,3 +239,5 @@
 - *Rejected:* Suppressing or deleting `AMBIGUOUS` edges globally to inflate caller precision (`0/13` recall remains broken; use role + import disambiguation instead).
 - *Rejected:* Dumping all `hop <= 2` test files into `exercised_tests` (caused `4.69%` precision on Zod/Clap; keep `Direct` distinct from `Indirect`/`SharedIntegration`).
 - *Preserved:* Disputed task `zod_07` (`memoize` vs `memoizer()` at `memoizer.ts:468`) remains untouched in frozen `r11_0_b_validation_tasks.json` (`N=50` with sensitivity `N=49`).
+
+- **`V162-TRACKER-CONSISTENCY`** (`MERGED` | P1, PR #12 `11e982ed`): Tracker correction is integrated on `main`. Its post-merge CI status is separately `INFRASTRUCTURE_BLOCKED`: five jobs passed, while macOS Intel was cancelled twice before execution due to hosted-runner acquisition failure. Release readiness remains `BLOCKED`; this does not mean PR #12 failed to merge.

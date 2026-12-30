@@ -1,7 +1,7 @@
 # Engram Roadmap
 
 **Current Published Baseline:** [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70fad29c5f0d68a96871416188211f4883`, `2026-12-23`)  
-**Current `main` Head / `v1.6.2` Candidate Base:** `1.6.2` (`7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa`, PR #11 merged `2026-12-29T13:05:21Z`, post-merge CI `52526812181` attempt `2` `6/6` `success`; tag/publication pending separate owner approval)  
+**Verified `v1.6.2` Candidate Milestones on `main`:** PR #11 release prep (`7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa`, merged `2026-12-29T13:05:21Z`, post-merge CI `52526812181` attempt `2` `6/6` `success`) + PR #12 tracker sync (`11e982edadd676bde00ee63364465655ffb27b4c`, merged `2026-12-29T16:50:26Z`, tree `f6f85474fb0e31d514f3d928683e3a04196b113e`; post-merge CI `52567987557` attempt `2`: `5/6` jobs `success`, `macOS Intel` cancelled twice before execution on hosted-runner capacity [`162653012253`, `163187136397`]; `v1.6.2` remains untagged, unpublished, and release readiness blocked pending Intel CI resolution and separate owner approval; live Git `origin/main` is authoritative)  
 **Last Updated:** `2026-12-29`
 
 This roadmap strictly separates **published, verified capabilities**, **`v1.6.2` release-candidate work merged on `main` (pending tag & publication gates)**, and **planned / unverified future milestones**.
@@ -20,7 +20,7 @@ This roadmap strictly separates **published, verified capabilities**, **`v1.6.2`
 
 ---
 
-## Merged on `main` for `v1.6.2` Candidate (through `7f4fc7ae` — Pending Tag & Release Gates)
+## Merged on `main` for `v1.6.2` Candidate (through PR #12 `11e982ed` — Post-Merge CI Infra-Blocked on macOS Intel; Untagged & Unpublished)
 
 - **Post-`v1.6.1` Limitation Closure & Docs Modernization (PR #6, merged `342a11f3`):** Pure-Rust `read_git_head()` + `revision_from_changed()` (dirty `validate` p50 `316.23 → 156.33 ms`, `-50.56%`), `all_tools_definitions()` `engram_get_context` schema parity, bare stdlib token filter (`startswith`), empty-manifest `ecosystem` UX, `MCP_INTEGRATION.md` parameter alignment, 25-case indirect-test reconstruction, and deterministic zero-cost efficiency harness.
 - **Windows Installer UX & Security Hardening (PR #7, merged `0b59f3a6`):** Fail-closed `SHA256SUMS`, optional `-VerifyAttestation`, zip traversal checks, staged smoke test, mutex locking, process-lock checks, and clear execution-policy docs (`docs/WINDOWS_INSTALLATION.md`).
@@ -52,3 +52,5 @@ This roadmap strictly separates **published, verified capabilities**, **`v1.6.2`
 | **P2** | **Large TS Monorepo Cold-Analyze Speedup** | Bring `hono`-scale cold analyze (`~91 s`) under `30 s` without degrading barrel/re-export resolution (`LIM-A6`). | Profile `knowledge_graph` closure on non-holdout `zod`. |
 | **P3** | **Additional Release Targets (Linux ARM64, Windows ARM64)** | Expand prebuilt binary coverage beyond the current 4 certified targets (`LIM-A9`). | CI runner availability and smoke-test parity. |
 | **P3** | **GitHub Branch Protection & Dedicated `macos-15-intel` Runner** | Enforce required CI/Guard status checks on `main` and remove intermittent `macos-latest` Intel queue cancellations. | Owner repository settings / workflow ratification PR. |
+
+- **Tracker Consistency Sync & Post-Merge CI Evidence (PR #12, merged `11e982ed`):** The tracker/roadmap/limitations correction is merged. Post-merge CI run `52567987557` attempt 2 has five successful jobs; macOS Intel was cancelled twice before execution because a hosted runner could not be acquired. This is an infrastructure blockage, not a test failure, but post-merge cross-platform verification remains incomplete. `v1.6.2` remains untagged and unpublished.

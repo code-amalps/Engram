@@ -8,7 +8,7 @@ use engram::flywheel::{PreflightOptions, preflight_task};
 use engram::guard::{analyze_task, validate};
 use engram::knowledge_graph::{KnowledgeGraphIndex, open_graph_db, sync_knowledge_graph};
 use engram::mcp::{all_tools_definitions, core_tools_definitions};
-use engram::storage::{git_changed, read_git_head, revision_from_changed};
+use engram::storage::{read_git_head, revision_from_changed, try_git_changed};
 
 struct TempRepo {
     root: PathBuf,
@@ -146,7 +146,7 @@ fn test_revision_from_changed_invalidation_recovery_and_in_process_validate() {
         "src/auth.py",
         "def verify(tok: str) -> bool:\n    return tok.startswith('v1_')\n",
     );
-    let dirty1 = git_changed(repo.path());
+    let dirty1 = try_git_changed(repo.path()).unwrap();
     assert!(dirty1.contains(&"src/auth.py".to_string()));
     let rev1 = revision_from_changed(repo.path(), &dirty1);
     assert!(rev1.starts_with(&format!("{head}+dirty:")));
@@ -179,7 +179,7 @@ fn test_revision_from_changed_invalidation_recovery_and_in_process_validate() {
         "src/auth.py",
         "def verify(tok: str) -> bool:\n    return tok.startswith('dirty_check_')\n",
     );
-    let dirty_actual = git_changed(repo.path());
+    let dirty_actual = try_git_changed(repo.path()).unwrap();
     let expected_dirty_rev = revision_from_changed(repo.path(), &dirty_actual);
     let dirty_out = validate(repo.path(), &task_id).unwrap();
     assert_eq!(dirty_out["valid"], true);

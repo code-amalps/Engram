@@ -794,44 +794,130 @@ pub fn config_hash(root: &Path) -> String {
     hash(&config)
 }
 
-pub fn git_changed(root: &Path) -> Vec<String> {
-    let output = Command::new("git")
-        .args(["status", "--porcelain=v1", "-z", "-uall"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| o.stdout)
-        .unwrap_or_default();
-
+/// Parse NUL-delimited `git status --porcelain=v1 -z -uall` output into repository-relative paths.
+///
+/// Handles two-record rename (`R`) and copy (`C`) entries (where the source path follows as the
+/// next NUL-delimited record without an `XY ` status prefix), preserves spaces/Unicode/short old
+/// paths/quotes verbatim, skips malformed or truncated records safely, and filters `.engram/` and
+/// `.git/` internal paths.
+pub fn parse_porcelain_z_paths(stdout: &[u8]) -> Vec<String> {
     let mut changed = Vec::new();
-    for entry in output.split(|&b| b == 0) {
-        if entry.len() < 3 {
+    let mut records = stdout.split(|&b| b == 0);
+    while let Some(entry) = records.next() {
+        if entry.is_empty() {
             continue;
         }
-        // In porcelain v1, first 2 bytes are status (e.g. ' M', 'M ', '??'), followed by space
-        let path_bytes = if entry[2] == b' ' {
-            &entry[3..]
-        } else {
-            &entry[2..]
-        };
-        let path = String::from_utf8_lossy(path_bytes)
-            .trim()
-            .trim_matches('"')
-            .replace('\\', "/");
-        let clean = path.trim_start_matches("./").trim_end_matches('/');
-        if clean == ".engram"
-            || clean.starts_with(".engram/")
-            || clean == ".git"
-            || clean.starts_with(".git/")
-        {
+        if entry.len() < 4 || entry[2] != b' ' {
             continue;
         }
-        if !path.is_empty() {
+        let is_rename_or_copy = matches!(entry[0], b'R' | b'C') || matches!(entry[1], b'R' | b'C');
+
+        let mut push_path = |raw: &[u8]| {
+            let path = String::from_utf8_lossy(raw).replace('\\', "/");
+            let clean = path.trim_start_matches("./").trim_end_matches('/');
+            if clean.is_empty()
+                || clean == ".engram"
+                || clean.starts_with(".engram/")
+                || clean == ".git"
+                || clean.starts_with(".git/")
+            {
+                return;
+            }
             changed.push(path);
+        };
+
+        push_path(&entry[3..]);
+        if is_rename_or_copy
+            && let Some(old_entry) = records.next()
+            && !old_entry.is_empty()
+        {
+            push_path(old_entry);
         }
     }
     changed
+}
+
+fn try_git_changed_with_bin(
+    root: &Path,
+    git_bin: &str,
+) -> std::result::Result<Vec<String>, crate::git::GitStateError> {
+    if !root.is_dir() {
+        return Err(crate::git::GitStateError::CommandFailed(
+            None,
+            format!("Invalid repository path: {}", root.display()),
+        ));
+    }
+    let output = Command::new(git_bin)
+        .args(["status", "--porcelain=v1", "-z", "-uall"])
+        .current_dir(root)
+        .output()
+        .map_err(|e| crate::git::GitStateError::SpawnFailed(e.to_string()))?;
+
+    if !output.status.success() {
+        return Err(crate::git::GitStateError::CommandFailed(
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        ));
+    }
+
+    Ok(parse_porcelain_z_paths(&output.stdout))
+}
+
+/// Inspect working-tree and staged changes via `git status --porcelain=v1 -z -uall`,
+/// preserving spawn, invalid-path, and non-zero exit failures as explicit errors.
+pub fn try_git_changed(root: &Path) -> std::result::Result<Vec<String>, crate::git::GitStateError> {
+    try_git_changed_with_bin(root, "git")
+}
+
+/// Return `true` only when `err` reflects an genuinely absent Git repository (no `.git` entry in
+/// `root` or any ancestor, no `GIT_DIR` / `GIT_WORK_TREE` override, and Git exited 128 reporting
+/// "not a git repository"), distinguishing non-Git directories from real Git failures.
+pub(crate) fn is_absent_git_repo_error(root: &Path, err: &crate::git::GitStateError) -> bool {
+    if !root.is_dir() || env::var_os("GIT_DIR").is_some() || env::var_os("GIT_WORK_TREE").is_some()
+    {
+        return false;
+    }
+    if root.ancestors().any(|d| d.join(".git").exists()) {
+        return false;
+    }
+    matches!(
+        err,
+        crate::git::GitStateError::CommandFailed(Some(128), stderr)
+            if stderr.to_ascii_lowercase().contains("not a git repository")
+    )
+}
+
+#[cfg(test)]
+mod git_changed_tests {
+    use super::*;
+
+    #[test]
+    fn test_try_git_changed_missing_git_executable_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("engram_missing_git_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let res = try_git_changed_with_bin(&dir, "definitely-not-a-real-git-binary-engram-test");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(
+            res,
+            Err(crate::git::GitStateError::SpawnFailed(_))
+        ));
+    }
+
+    #[test]
+    fn test_try_git_changed_invalid_repo_path_fails_closed() {
+        let missing = std::env::temp_dir().join(format!(
+            "engram_nonexistent_repo_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let err = try_git_changed(&missing).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::git::GitStateError::CommandFailed(None, _)
+        ));
+        assert!(!is_absent_git_repo_error(&missing, &err));
+    }
 }
 
 // ---------------------------------------------------------------------------

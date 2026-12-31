@@ -15,7 +15,7 @@ use crate::contract::{
 use crate::impact::compute_impact_cone;
 use crate::memory::{MemoryCandidate, query_scoped_memories, record_task_candidate};
 use crate::model::{RuleSeverity, RuleViolation};
-use crate::storage::{db, git_changed, revision, root_path};
+use crate::storage::{db, revision, root_path, try_git_changed};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreflightOptions {
@@ -728,7 +728,7 @@ pub fn postflight_check(root: &Path, opts: &PostflightOptions) -> Result<Postfli
             .filter(|l| !l.is_empty())
             .collect()
     } else {
-        git_changed(&root)
+        try_git_changed(&root).map_err(|err| anyhow!("GIT_STATUS_FAILED: {err}"))?
     };
 
     // 3. Elastic Contract Evaluation
@@ -1248,7 +1248,29 @@ pub fn validate_local_postflight(
             .filter(|l| !l.is_empty())
             .collect()
     } else {
-        git_changed(&root)
+        match try_git_changed(&root) {
+            Ok(files) => files,
+            Err(err) => {
+                return Ok(LocalPostflightReport {
+                    contract_id: contract.contract_id.clone(),
+                    baseline_commit: contract.provenance.baseline_commit.clone(),
+                    current_head,
+                    verdict: LocalPostflightVerdict::IndeterminateGitUnavailable,
+                    scope_status: LocalScopeStatus::Compliant,
+                    evidence_status: LocalEvidenceStatus::MissingValidationEvidence,
+                    staleness_status: LocalStalenessStatus::GitUnavailable,
+                    changed_files: vec![],
+                    expected_files: contract.boundary.expected_files.clone(),
+                    unexpected_files: vec![],
+                    boundary_violations: vec![],
+                    constitution_violations: vec![],
+                    summary: format!(
+                        "INDETERMINATE: Git status inspection failed ({err}). Cannot establish diff."
+                    ),
+                    exit_code: 2,
+                });
+            }
+        }
     };
 
     // 5. Elastic Contract Diff Evaluation

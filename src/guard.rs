@@ -12,13 +12,24 @@ use crate::constitution::evaluate_rules;
 use crate::contract::{
     FileValidationCategory, get_active_contract, get_contract, validate_contract_diff,
 };
-use crate::storage::{db, git_changed, hash, now, revision, revision_from_changed, root_path};
+use crate::storage::{
+    db, hash, is_absent_git_repo_error, now, revision, revision_from_changed, root_path,
+    try_git_changed,
+};
+
+fn changed_files_for_guard(root: &Path) -> Result<Vec<String>> {
+    match try_git_changed(root) {
+        Ok(files) => Ok(files),
+        Err(err) if is_absent_git_repo_error(root, &err) => Ok(Vec::new()),
+        Err(err) => Err(anyhow!("GIT_STATUS_FAILED: {err}")),
+    }
+}
 
 pub fn analyze_task(root: &Path, task: &str, budget: usize) -> Result<(String, ContextResult)> {
     let root = root_path(root)?;
     let mut ctx = context(&root, task, budget)?;
     let id = format!("task_{}", Uuid::new_v4().simple());
-    let baseline = serde_json::to_string(&git_changed(&root))?;
+    let baseline = serde_json::to_string(&changed_files_for_guard(&root)?)?;
 
     // Evidence-aware Gap Detection
     let task_lower = task.to_ascii_lowercase();
@@ -239,7 +250,7 @@ pub fn impact_with_scope(
         .unwrap_or(json!({"expected_files": []}));
 
     let base: Vec<String> = serde_json::from_str(&baseline)?;
-    let actual = git_changed(&root);
+    let actual = changed_files_for_guard(&root)?;
     let added: Vec<String> = actual.into_iter().filter(|f| !base.contains(f)).collect();
 
     let expected_files = expected
@@ -504,7 +515,7 @@ pub fn validate(root: &Path, id: &str) -> Result<Value> {
             .optional()?;
         match task_row {
             Some((c_json, baseline)) => {
-                let actual_git = git_changed(&root);
+                let actual_git = changed_files_for_guard(&root)?;
                 let base: Vec<String> = serde_json::from_str(&baseline).unwrap_or_default();
                 let added: Vec<String> = actual_git
                     .iter()
@@ -533,7 +544,7 @@ pub fn validate(root: &Path, id: &str) -> Result<Value> {
                 (imp, files)
             }
             None => {
-                let files = git_changed(&root);
+                let files = changed_files_for_guard(&root)?;
                 let imp = json!({
                     "actual": {
                         "files": files
@@ -546,7 +557,7 @@ pub fn validate(root: &Path, id: &str) -> Result<Value> {
         let imp = match impact(&root, id) {
             Ok(v) => v,
             Err(_) => {
-                let files = git_changed(&root);
+                let files = changed_files_for_guard(&root)?;
                 json!({
                     "actual": {
                         "files": files
@@ -554,14 +565,13 @@ pub fn validate(root: &Path, id: &str) -> Result<Value> {
                 })
             }
         };
-        let files = imp["actual"]["files"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_else(|| git_changed(&root));
+        let files = match imp["actual"]["files"].as_array() {
+            Some(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            None => changed_files_for_guard(&root)?,
+        };
         (imp, files)
     };
 

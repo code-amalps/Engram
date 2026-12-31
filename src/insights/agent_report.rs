@@ -33,7 +33,7 @@ use crate::insights::report::{
 use crate::insights::schema::{ProviderKind, SessionStatus};
 use crate::insights::store::{
     ENGRAM_MCP_CALL_SQL_PREDICATE, InsightsStore, InsightsStoreError, PersistOutcome,
-    insights_db_path, query_session_effective_overhead_ms,
+    insights_db_path, query_session_effective_overhead_ms, sql_prepare, sql_query_row,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -231,7 +231,8 @@ pub struct EfficiencyReport {
 }
 
 fn has_agent_events_table(conn: &Connection) -> Result<bool, InsightsStoreError> {
-    let cnt: i64 = conn.query_row(
+    let cnt: i64 = sql_query_row(
+        conn,
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_agent_events'",
         [],
         |r| r.get(0),
@@ -240,7 +241,8 @@ fn has_agent_events_table(conn: &Connection) -> Result<bool, InsightsStoreError>
 }
 
 fn has_ingest_runs_table(conn: &Connection) -> Result<bool, InsightsStoreError> {
-    let cnt: i64 = conn.query_row(
+    let cnt: i64 = sql_query_row(
+        conn,
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_agent_ingest_runs'",
         [],
         |r| r.get(0),
@@ -359,6 +361,7 @@ pub fn set_adapter_enabled(
     let out =
         serde_yaml::to_string(&doc).map_err(|e| InsightsStoreError::Validation(e.to_string()))?;
     atomic_write_bytes(&yaml_path, out.as_bytes(), true)?;
+    crate::insights::config::InsightsConfig::invalidate_cache(root);
 
     let rep = list_adapters(root, Some(&id))?;
     rep.adapters
@@ -391,7 +394,8 @@ pub fn list_adapters(
         match open_readonly(root) {
             Ok(Some(conn)) => {
                 if has_agent_events_table(&conn)? {
-                    let mut stmt = conn.prepare(
+                    let mut stmt = sql_prepare(
+                        &conn,
                         "SELECT source_adapter, COUNT(*) FROM insights_agent_events GROUP BY source_adapter",
                     )?;
                     let rows =
@@ -402,7 +406,8 @@ pub fn list_adapters(
                     }
                 }
                 if has_ingest_runs_table(&conn)? {
-                    let mut stmt = conn.prepare(
+                    let mut stmt = sql_prepare(
+                        &conn,
                         "SELECT adapter_id,
                                 COALESCE(SUM(accepted_count),0),
                                 COALESCE(SUM(duplicate_count),0),
@@ -424,16 +429,16 @@ pub fn list_adapters(
                     })?;
                     for row in rows {
                         let (aid, a, d, ig, rej, last_at) = row?;
-                        let last_err: Option<String> = conn
-                            .query_row(
-                                "SELECT last_error_code FROM insights_agent_ingest_runs
-                                 WHERE adapter_id = ?1 AND last_error_code IS NOT NULL
-                                 ORDER BY id DESC LIMIT 1",
-                                params![aid],
-                                |r| r.get(0),
-                            )
-                            .optional()?
-                            .flatten();
+                        let last_err: Option<String> = sql_query_row(
+                            &conn,
+                            "SELECT last_error_code FROM insights_agent_ingest_runs
+                             WHERE adapter_id = ?1 AND last_error_code IS NOT NULL
+                             ORDER BY id DESC LIMIT 1",
+                            params![aid],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .flatten();
                         ingest_stats.insert(
                             aid,
                             (
@@ -771,7 +776,7 @@ fn load_validated_agent_events_sql(
     sql: &str,
     binds: Vec<String>,
 ) -> Result<Vec<AgentTelemetryEvent>, InsightsStoreError> {
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = sql_prepare(conn, sql)?;
     let param_vals: Vec<rusqlite::types::Value> = binds
         .into_iter()
         .map(rusqlite::types::Value::Text)
@@ -1761,8 +1766,7 @@ pub fn build_agent_stats_report(
         let mcp_sql = format!(
             "SELECT COUNT(*) FROM insights_spans WHERE session_id = ?1 AND {ENGRAM_MCP_CALL_SQL_PREDICATE}"
         );
-        let s_mcp: u64 = conn
-            .query_row(&mcp_sql, params![sid], |r| r.get::<_, i64>(0))
+        let s_mcp: u64 = sql_query_row(&conn, &mcp_sql, params![sid], |r| r.get::<_, i64>(0))
             .map(|c| c.max(0) as u64)?;
         if s_mcp > 0 {
             server_mcp_total = Some(server_mcp_total.unwrap_or(0) + s_mcp);
@@ -1781,7 +1785,8 @@ pub fn build_agent_stats_report(
                     ))
                 })?
                 .with_timezone(&Utc);
-            let mut stmt = conn.prepare(
+            let mut stmt = sql_prepare(
+                &conn,
                 "SELECT recorded_at, duplicate_count, rejected_count FROM insights_agent_ingest_runs",
             )?;
             let mut dup_sum = 0u64;
@@ -1815,7 +1820,8 @@ pub fn build_agent_stats_report(
             recon.rejected_lines_logged = rej_sum;
             recon.duplicate_events_scope = "SINCE_FILTERED_INGEST_RUNS".to_string();
         } else {
-            let (dup_sum, rej_sum): (i64, i64) = conn.query_row(
+            let (dup_sum, rej_sum): (i64, i64) = sql_query_row(
+                &conn,
                 "SELECT COALESCE(SUM(duplicate_count), 0), COALESCE(SUM(rejected_count), 0)
                  FROM insights_agent_ingest_runs",
                 [],

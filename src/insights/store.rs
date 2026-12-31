@@ -23,9 +23,60 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::Cell;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+thread_local! {
+    static SQL_QUERY_COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Increment the per-thread SQLite statement execution counter used by reader scaling checks.
+#[inline]
+pub(crate) fn note_sql_query() {
+    SQL_QUERY_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+#[inline]
+pub(crate) fn sql_prepare<'c>(
+    conn: &'c Connection,
+    sql: &str,
+) -> rusqlite::Result<rusqlite::Statement<'c>> {
+    note_sql_query();
+    conn.prepare(sql)
+}
+
+#[inline]
+pub(crate) fn sql_query_row<T, P, F>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+    f: F,
+) -> rusqlite::Result<T>
+where
+    P: rusqlite::Params,
+    F: FnOnce(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+{
+    note_sql_query();
+    conn.query_row(sql, params, f)
+}
+
+#[inline]
+pub(crate) fn sql_unchecked_tx(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    note_sql_query();
+    conn.unchecked_transaction()
+}
+
+#[doc(hidden)]
+pub fn reset_insights_sql_query_count() {
+    SQL_QUERY_COUNT.with(|c| c.set(0));
+}
+
+#[doc(hidden)]
+pub fn insights_sql_query_count() -> u64 {
+    SQL_QUERY_COUNT.with(|c| c.get())
+}
 
 pub const CURRENT_INSIGHTS_SCHEMA_VERSION: u32 = 2;
 pub const INSIGHTS_DB_FILENAME: &str = "insights.db";
@@ -42,17 +93,17 @@ pub(crate) fn canonical_session_timestamp(dt: DateTime<Utc>) -> String {
 /// shared across `store.rs`, `report.rs`, summary, session detail, compare, and export).
 pub const ENGRAM_MCP_CALL_SQL_PREDICATE: &str = "span_kind = 'mcp_call' AND origin = 'engram_mcp'";
 
-struct RawOverheadSpanRow {
-    span_id: String,
-    parent_span_id: Option<String>,
-    is_engram_overhead: bool,
-    duration_ms: Option<f64>,
+pub(crate) struct RawOverheadSpanRow {
+    pub(crate) span_id: String,
+    pub(crate) parent_span_id: Option<String>,
+    pub(crate) is_engram_overhead: bool,
+    pub(crate) duration_ms: Option<f64>,
 }
 
 /// Pure, cycle-safe, arbitrary-depth iterative walk over one session's spans.
 /// Uses exact `HashSet<String>` identity (no delimiter collisions, no depth cap).
 /// Returns `None` if no timed root overhead span exists, `Some(sum)` otherwise.
-fn compute_effective_overhead_ms(
+pub(crate) fn compute_effective_overhead_ms(
     rows: &[RawOverheadSpanRow],
     session_id: &str,
 ) -> Result<Option<f64>, InsightsStoreError> {
@@ -118,7 +169,8 @@ pub(crate) fn query_session_effective_overhead_ms(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<f64>, InsightsStoreError> {
-    let mut stmt = conn.prepare(
+    let mut stmt = sql_prepare(
+        conn,
         "SELECT span_id, parent_span_id, is_engram_overhead, duration_ms
          FROM insights_spans
          WHERE session_id = ?1",
@@ -157,7 +209,8 @@ pub(crate) fn query_completed_effective_overhead_ms(
     let mut by_session: BTreeMap<String, Vec<RawOverheadSpanRow>> = BTreeMap::new();
     match since_dt {
         Some(sdt) => {
-            let mut stmt = conn.prepare(
+            let mut stmt = sql_prepare(
+                conn,
                 "SELECT sp.session_id, ses.started_at, sp.span_id, sp.parent_span_id, sp.is_engram_overhead, sp.duration_ms
                  FROM insights_spans sp
                  JOIN insights_sessions ses ON ses.session_id = sp.session_id
@@ -190,7 +243,8 @@ pub(crate) fn query_completed_effective_overhead_ms(
             }
         }
         None => {
-            let mut stmt = conn.prepare(
+            let mut stmt = sql_prepare(
+                conn,
                 "SELECT sp.session_id, sp.span_id, sp.parent_span_id, sp.is_engram_overhead, sp.duration_ms
                  FROM insights_spans sp
                  JOIN insights_sessions ses ON ses.session_id = sp.session_id
@@ -1791,65 +1845,78 @@ impl InsightsStore {
     }
 }
 
-fn load_token_usage_from_conn(
-    conn: &Connection,
+pub(crate) struct RawTokenMeasurementRecord {
+    pub(crate) evidence_level: String,
+    pub(crate) provider: Option<String>,
+    pub(crate) model_id: Option<String>,
+    pub(crate) response_id: Option<String>,
+    pub(crate) tokenizer_id: Option<String>,
+    pub(crate) tokenizer_version: Option<String>,
+    pub(crate) tokenizer_is_exact: Option<i64>,
+    pub(crate) uncached_input_tokens: Option<i64>,
+    pub(crate) cache_read_input_tokens: Option<i64>,
+    pub(crate) cache_write_input_tokens: Option<i64>,
+    pub(crate) output_tokens: Option<i64>,
+    pub(crate) provider_reported_total_input_tokens: Option<i64>,
+    pub(crate) derived_total_input_tokens: Option<i64>,
+    pub(crate) provider_reported_total_tokens: Option<i64>,
+    pub(crate) measured_at: String,
+    pub(crate) usage_sha256: String,
+}
+
+pub(crate) struct RawCostBreakdownRecordRef<'a> {
+    pub(crate) currency: &'a str,
+    pub(crate) usage_sha256: &'a str,
+    pub(crate) pricing_sha256: &'a str,
+    pub(crate) invoice_evidence_json: Option<&'a str>,
+    pub(crate) provider_reported_cost_micros: Option<i64>,
+    pub(crate) provider_billed_cost_micros: Option<i64>,
+    pub(crate) input_cost_micros: Option<i64>,
+    pub(crate) cache_read_cost_micros: Option<i64>,
+    pub(crate) cache_write_cost_micros: Option<i64>,
+    pub(crate) output_cost_micros: Option<i64>,
+    pub(crate) estimated_total_cost_micros: Option<i64>,
+    pub(crate) estimated_unavailable_reason: Option<&'a str>,
+    pub(crate) cost_evidence: &'a str,
+    pub(crate) is_estimate: i64,
+    pub(crate) invoice_verified: i64,
+    pub(crate) input_usage_evidence_level: &'a str,
+    pub(crate) measured_at: &'a str,
+}
+
+pub(crate) struct RawCostBreakdownRecord {
+    pub(crate) currency: String,
+    pub(crate) pricing_snapshot_json: String,
+    pub(crate) usage_sha256: String,
+    pub(crate) pricing_sha256: String,
+    pub(crate) invoice_evidence_json: Option<String>,
+    pub(crate) provider_reported_cost_micros: Option<i64>,
+    pub(crate) provider_billed_cost_micros: Option<i64>,
+    pub(crate) input_cost_micros: Option<i64>,
+    pub(crate) cache_read_cost_micros: Option<i64>,
+    pub(crate) cache_write_cost_micros: Option<i64>,
+    pub(crate) output_cost_micros: Option<i64>,
+    pub(crate) estimated_total_cost_micros: Option<i64>,
+    pub(crate) estimated_unavailable_reason: Option<String>,
+    pub(crate) cost_evidence: String,
+    pub(crate) is_estimate: i64,
+    pub(crate) invoice_verified: i64,
+    pub(crate) input_usage_evidence_level: String,
+    pub(crate) measured_at: String,
+}
+
+pub(crate) fn validate_token_usage_row_parts(
     measurement_id: &str,
+    raw: RawTokenMeasurementRecord,
 ) -> Result<CanonicalTokenUsage, InsightsStoreError> {
-    let row_tuple = conn
-        .query_row(
-            "SELECT evidence_level, provider, model_id, response_id, tokenizer_id, tokenizer_version,
-                    tokenizer_is_exact, uncached_input_tokens, cache_read_input_tokens,
-                    cache_write_input_tokens, output_tokens,
-                    provider_reported_total_input_tokens, derived_total_input_tokens,
-                    provider_reported_total_tokens, measured_at, usage_sha256
-             FROM insights_token_measurements WHERE measurement_id = ?1",
-            params![measurement_id],
-            |r| {
-                let ev_str: String = r.get(0)?;
-                let provider = r.get::<_, Option<String>>(1)?.map(|p| match p.as_str() {
-                    "anthropic" => ProviderKind::Anthropic,
-                    "openai" => ProviderKind::OpenAi,
-                    other => ProviderKind::Other(other.to_string()),
-                });
-                Ok((
-                    ev_str,
-                    provider,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
-                    r.get::<_, Option<i64>>(6)?,
-                    r.get::<_, String>(15)?,
-                    r.get::<_, String>(14)?,
-                    (
-                        r.get::<_, Option<i64>>(7)?,
-                        r.get::<_, Option<i64>>(8)?,
-                        r.get::<_, Option<i64>>(9)?,
-                        r.get::<_, Option<i64>>(10)?,
-                        r.get::<_, Option<i64>>(11)?,
-                        r.get::<_, Option<i64>>(12)?,
-                        r.get::<_, Option<i64>>(13)?,
-                    ),
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| InsightsStoreError::NotFound(format!("Measurement '{measurement_id}'")))?;
-    let (
-        ev_str,
-        provider,
-        model_id,
-        response_id,
-        tokenizer_id,
-        tokenizer_version,
-        tok_exact_raw,
-        stored_sha,
-        measured_str,
-        raw_nums,
-    ) = row_tuple;
-    let evidence_level = parse_evidence_level(&ev_str)
+    let provider = raw.provider.map(|p| match p.as_str() {
+        "anthropic" => ProviderKind::Anthropic,
+        "openai" => ProviderKind::OpenAi,
+        other => ProviderKind::Other(other.to_string()),
+    });
+    let evidence_level = parse_evidence_level(&raw.evidence_level)
         .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
-    let tokenizer_is_exact = match tok_exact_raw {
+    let tokenizer_is_exact = match raw.tokenizer_is_exact {
         None => None,
         Some(0) => Some(false),
         Some(1) => Some(true),
@@ -1861,48 +1928,48 @@ fn load_token_usage_from_conn(
     };
     let usage = CanonicalTokenUsage {
         provider,
-        model_id,
-        response_id,
+        model_id: raw.model_id,
+        response_id: raw.response_id,
         evidence_level,
-        tokenizer_id,
-        tokenizer_version,
+        tokenizer_id: raw.tokenizer_id,
+        tokenizer_version: raw.tokenizer_version,
         tokenizer_is_exact,
-        uncached_input_tokens: raw_nums
-            .0
+        uncached_input_tokens: raw
+            .uncached_input_tokens
             .map(|n| from_sql_u64(n, "uncached_input_tokens"))
             .transpose()?,
-        cache_read_input_tokens: raw_nums
-            .1
+        cache_read_input_tokens: raw
+            .cache_read_input_tokens
             .map(|n| from_sql_u64(n, "cache_read_input_tokens"))
             .transpose()?,
-        cache_write_input_tokens: raw_nums
-            .2
+        cache_write_input_tokens: raw
+            .cache_write_input_tokens
             .map(|n| from_sql_u64(n, "cache_write_input_tokens"))
             .transpose()?,
-        output_tokens: raw_nums
-            .3
+        output_tokens: raw
+            .output_tokens
             .map(|n| from_sql_u64(n, "output_tokens"))
             .transpose()?,
-        provider_reported_total_input_tokens: raw_nums
-            .4
+        provider_reported_total_input_tokens: raw
+            .provider_reported_total_input_tokens
             .map(|n| from_sql_u64(n, "provider_reported_total_input_tokens"))
             .transpose()?,
-        derived_total_input_tokens: raw_nums
-            .5
+        derived_total_input_tokens: raw
+            .derived_total_input_tokens
             .map(|n| from_sql_u64(n, "derived_total_input_tokens"))
             .transpose()?,
-        provider_reported_total_tokens: raw_nums
-            .6
+        provider_reported_total_tokens: raw
+            .provider_reported_total_tokens
             .map(|n| from_sql_u64(n, "provider_reported_total_tokens"))
             .transpose()?,
         raw_usage_metadata: None,
         measured_at: Some(parse_rfc3339_strict(
-            &measured_str,
+            &raw.measured_at,
             "insights_token_measurements.measured_at",
         )?),
     };
     usage.validate()?;
-    if canonical_usage_sha256(&usage) != stored_sha {
+    if canonical_usage_sha256(&usage) != raw.usage_sha256 {
         return Err(InsightsStoreError::CorruptedDatabase(format!(
             "usage_sha256 mismatch reloading measurement '{measurement_id}'"
         )));
@@ -1910,114 +1977,76 @@ fn load_token_usage_from_conn(
     Ok(usage)
 }
 
-fn load_cost_breakdown_from_conn(
-    conn: &Connection,
+pub(crate) fn validate_cost_breakdown_row_parts_with_pricing(
     cost_id: &str,
+    raw: &RawCostBreakdownRecordRef<'_>,
     usage: &CanonicalTokenUsage,
+    pricing: &PricingSnapshot,
 ) -> Result<CostBreakdown, InsightsStoreError> {
-    let row = conn
-        .query_row(
-            "SELECT currency, pricing_snapshot_json, usage_sha256, pricing_sha256,
-                    invoice_evidence_json, provider_reported_cost_micros,
-                    provider_billed_cost_micros,
-                    input_cost_micros, cache_read_cost_micros,
-                    cache_write_cost_micros, output_cost_micros,
-                    estimated_total_cost_micros, estimated_unavailable_reason,
-                    cost_evidence, is_estimate,
-                    invoice_verified, input_usage_evidence_level, measured_at
-             FROM insights_cost_records WHERE cost_id = ?1",
-            params![cost_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<i64>>(5)?,
-                    r.get::<_, Option<i64>>(6)?,
-                    r.get::<_, Option<i64>>(7)?,
-                    r.get::<_, Option<i64>>(8)?,
-                    r.get::<_, Option<i64>>(9)?,
-                    r.get::<_, Option<i64>>(10)?,
-                    r.get::<_, Option<i64>>(11)?,
-                    r.get::<_, Option<String>>(12)?,
-                    r.get::<_, String>(13)?,
-                    r.get::<_, i64>(14)?,
-                    r.get::<_, i64>(15)?,
-                    r.get::<_, String>(16)?,
-                    r.get::<_, String>(17)?,
-                ))
-            },
-        )
-        .optional()?
-        .ok_or_else(|| InsightsStoreError::NotFound(format!("Cost record '{cost_id}'")))?;
-    if row.5.is_some() {
+    if raw.provider_reported_cost_micros.is_some() {
         return Err(InsightsStoreError::CorruptedDatabase(format!(
             "Stored cost record '{cost_id}' contains provider_reported_cost_micros without provenance columns"
         )));
     }
-    let pricing: PricingSnapshot = serde_json::from_str(&row.1)
-        .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
     let measured_at = Some(parse_rfc3339_strict(
-        &row.17,
+        raw.measured_at,
         "insights_cost_records.measured_at",
     )?);
     let mut rebuilt =
-        crate::insights::accounting::calculate_cost_breakdown(usage, &pricing, measured_at);
+        crate::insights::accounting::calculate_cost_breakdown(usage, pricing, measured_at);
     let expected_unavail = rebuilt
         .estimated_total_cost
         .value
         .unavailable_reason()
         .map(|r| r.to_string());
-    if rebuilt.currency != row.0
-        || rebuilt.usage_sha256.as_deref() != Some(row.2.as_str())
-        || rebuilt.pricing_sha256.as_deref() != Some(row.3.as_str())
+    if rebuilt.currency != raw.currency
+        || rebuilt.usage_sha256.as_deref() != Some(raw.usage_sha256)
+        || rebuilt.pricing_sha256.as_deref() != Some(raw.pricing_sha256)
         || rebuilt
             .input_cost_micros
             .as_option()
             .map(|m| to_sql_u64(m.0, "input_cost_micros"))
             .transpose()?
-            != row.7
+            != raw.input_cost_micros
         || rebuilt
             .cache_read_cost_micros
             .as_option()
             .map(|m| to_sql_u64(m.0, "cache_read_cost_micros"))
             .transpose()?
-            != row.8
+            != raw.cache_read_cost_micros
         || rebuilt
             .cache_write_cost_micros
             .as_option()
             .map(|m| to_sql_u64(m.0, "cache_write_cost_micros"))
             .transpose()?
-            != row.9
+            != raw.cache_write_cost_micros
         || rebuilt
             .output_cost_micros
             .as_option()
             .map(|m| to_sql_u64(m.0, "output_cost_micros"))
             .transpose()?
-            != row.10
+            != raw.output_cost_micros
         || rebuilt
             .estimated_total_cost
             .value
             .as_option()
             .map(|m| to_sql_u64(m.0, "estimated_total_cost_micros"))
             .transpose()?
-            != row.11
-        || expected_unavail != row.12
-        || row.13 != "PRICING_TABLE_ESTIMATE"
-        || row.14 != 1
-        || row.15 != 0
-        || row.16 != usage.evidence_level.as_str()
+            != raw.estimated_total_cost_micros
+        || expected_unavail.as_deref() != raw.estimated_unavailable_reason
+        || raw.cost_evidence != "PRICING_TABLE_ESTIMATE"
+        || raw.is_estimate != 1
+        || raw.invoice_verified != 0
+        || raw.input_usage_evidence_level != usage.evidence_level.as_str()
     {
         return Err(InsightsStoreError::CorruptedDatabase(format!(
             "Stored cost record '{cost_id}' does not match deterministic recalculation/provenance"
         )));
     }
-    match (row.4, row.6) {
+    match (raw.invoice_evidence_json, raw.provider_billed_cost_micros) {
         (Some(inv_j), Some(b_m)) => {
             let billed_u64 = from_sql_u64(b_m, "provider_billed_cost_micros")?;
-            let evidence: InvoiceVerificationEvidence = serde_json::from_str(&inv_j)
+            let evidence: InvoiceVerificationEvidence = serde_json::from_str(inv_j)
                 .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
             let src = MeasurementSource::invoice_verified_billing(
                 evidence.provider.as_str(),
@@ -2041,6 +2070,124 @@ fn load_cost_breakdown_from_conn(
     }
     rebuilt.validate_against(usage)?;
     Ok(rebuilt)
+}
+
+pub(crate) fn validate_cost_breakdown_row_parts(
+    cost_id: &str,
+    raw: RawCostBreakdownRecord,
+    usage: &CanonicalTokenUsage,
+) -> Result<CostBreakdown, InsightsStoreError> {
+    if raw.provider_reported_cost_micros.is_some() {
+        return Err(InsightsStoreError::CorruptedDatabase(format!(
+            "Stored cost record '{cost_id}' contains provider_reported_cost_micros without provenance columns"
+        )));
+    }
+    let pricing: PricingSnapshot = serde_json::from_str(&raw.pricing_snapshot_json)
+        .map_err(|e| InsightsStoreError::CorruptedDatabase(e.to_string()))?;
+    let raw_ref = RawCostBreakdownRecordRef {
+        currency: &raw.currency,
+        usage_sha256: &raw.usage_sha256,
+        pricing_sha256: &raw.pricing_sha256,
+        invoice_evidence_json: raw.invoice_evidence_json.as_deref(),
+        provider_reported_cost_micros: raw.provider_reported_cost_micros,
+        provider_billed_cost_micros: raw.provider_billed_cost_micros,
+        input_cost_micros: raw.input_cost_micros,
+        cache_read_cost_micros: raw.cache_read_cost_micros,
+        cache_write_cost_micros: raw.cache_write_cost_micros,
+        output_cost_micros: raw.output_cost_micros,
+        estimated_total_cost_micros: raw.estimated_total_cost_micros,
+        estimated_unavailable_reason: raw.estimated_unavailable_reason.as_deref(),
+        cost_evidence: &raw.cost_evidence,
+        is_estimate: raw.is_estimate,
+        invoice_verified: raw.invoice_verified,
+        input_usage_evidence_level: &raw.input_usage_evidence_level,
+        measured_at: &raw.measured_at,
+    };
+    validate_cost_breakdown_row_parts_with_pricing(cost_id, &raw_ref, usage, &pricing)
+}
+
+fn load_token_usage_from_conn(
+    conn: &Connection,
+    measurement_id: &str,
+) -> Result<CanonicalTokenUsage, InsightsStoreError> {
+    let raw = sql_query_row(
+        conn,
+        "SELECT evidence_level, provider, model_id, response_id, tokenizer_id, tokenizer_version,
+                tokenizer_is_exact, uncached_input_tokens, cache_read_input_tokens,
+                cache_write_input_tokens, output_tokens,
+                provider_reported_total_input_tokens, derived_total_input_tokens,
+                provider_reported_total_tokens, measured_at, usage_sha256
+         FROM insights_token_measurements WHERE measurement_id = ?1",
+        params![measurement_id],
+        |r| {
+            Ok(RawTokenMeasurementRecord {
+                evidence_level: r.get(0)?,
+                provider: r.get(1)?,
+                model_id: r.get(2)?,
+                response_id: r.get(3)?,
+                tokenizer_id: r.get(4)?,
+                tokenizer_version: r.get(5)?,
+                tokenizer_is_exact: r.get(6)?,
+                uncached_input_tokens: r.get(7)?,
+                cache_read_input_tokens: r.get(8)?,
+                cache_write_input_tokens: r.get(9)?,
+                output_tokens: r.get(10)?,
+                provider_reported_total_input_tokens: r.get(11)?,
+                derived_total_input_tokens: r.get(12)?,
+                provider_reported_total_tokens: r.get(13)?,
+                measured_at: r.get(14)?,
+                usage_sha256: r.get(15)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| InsightsStoreError::NotFound(format!("Measurement '{measurement_id}'")))?;
+    validate_token_usage_row_parts(measurement_id, raw)
+}
+
+fn load_cost_breakdown_from_conn(
+    conn: &Connection,
+    cost_id: &str,
+    usage: &CanonicalTokenUsage,
+) -> Result<CostBreakdown, InsightsStoreError> {
+    let raw = sql_query_row(
+        conn,
+        "SELECT currency, pricing_snapshot_json, usage_sha256, pricing_sha256,
+                invoice_evidence_json, provider_reported_cost_micros,
+                provider_billed_cost_micros,
+                input_cost_micros, cache_read_cost_micros,
+                cache_write_cost_micros, output_cost_micros,
+                estimated_total_cost_micros, estimated_unavailable_reason,
+                cost_evidence, is_estimate,
+                invoice_verified, input_usage_evidence_level, measured_at
+         FROM insights_cost_records WHERE cost_id = ?1",
+        params![cost_id],
+        |r| {
+            Ok(RawCostBreakdownRecord {
+                currency: r.get(0)?,
+                pricing_snapshot_json: r.get(1)?,
+                usage_sha256: r.get(2)?,
+                pricing_sha256: r.get(3)?,
+                invoice_evidence_json: r.get(4)?,
+                provider_reported_cost_micros: r.get(5)?,
+                provider_billed_cost_micros: r.get(6)?,
+                input_cost_micros: r.get(7)?,
+                cache_read_cost_micros: r.get(8)?,
+                cache_write_cost_micros: r.get(9)?,
+                output_cost_micros: r.get(10)?,
+                estimated_total_cost_micros: r.get(11)?,
+                estimated_unavailable_reason: r.get(12)?,
+                cost_evidence: r.get(13)?,
+                is_estimate: r.get(14)?,
+                invoice_verified: r.get(15)?,
+                input_usage_evidence_level: r.get(16)?,
+                measured_at: r.get(17)?,
+            })
+        },
+    )
+    .optional()?
+    .ok_or_else(|| InsightsStoreError::NotFound(format!("Cost record '{cost_id}'")))?;
+    validate_cost_breakdown_row_parts(cost_id, raw, usage)
 }
 
 fn parse_evidence_level(s: &str) -> Result<EvidenceLevel, InsightsError> {

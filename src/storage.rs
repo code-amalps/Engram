@@ -794,47 +794,154 @@ pub fn config_hash(root: &Path) -> String {
     hash(&config)
 }
 
+fn normalize_porcelain_path(raw: &[u8]) -> std::result::Result<String, crate::git::GitStateError> {
+    let s = std::str::from_utf8(raw).map_err(|_| crate::git::GitStateError::InvalidUtf8)?;
+    Ok(s.replace('\\', "/"))
+}
+
+fn is_filtered_git_path(path: &str) -> bool {
+    let clean = path.trim_start_matches("./").trim_end_matches('/');
+    clean.is_empty()
+        || clean == ".engram"
+        || clean.starts_with(".engram/")
+        || clean == ".git"
+        || clean.starts_with(".git/")
+}
+
 /// Parse NUL-delimited `git status --porcelain=v1 -z -uall` output into repository-relative paths.
 ///
 /// Handles two-record rename (`R`) and copy (`C`) entries (where the source path follows as the
 /// next NUL-delimited record without an `XY ` status prefix), preserves spaces/Unicode/short old
-/// paths/quotes verbatim, skips malformed or truncated records safely, and filters `.engram/` and
-/// `.git/` internal paths.
-pub fn parse_porcelain_z_paths(stdout: &[u8]) -> Vec<String> {
+/// paths/quotes verbatim, rejects invalid UTF-8 and malformed/truncated records fail-closed, and
+/// filters `.engram/` and `.git/` internal paths.
+pub fn parse_porcelain_z_paths(
+    stdout: &[u8],
+) -> std::result::Result<Vec<String>, crate::git::GitStateError> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !stdout.ends_with(&[0]) {
+        return Err(crate::git::GitStateError::CommandFailed(
+            None,
+            "Truncated porcelain -z output (missing terminating NUL)".to_string(),
+        ));
+    }
+
     let mut changed = Vec::new();
-    let mut records = stdout.split(|&b| b == 0);
+    let mut records = stdout.split(|&b| b == 0).peekable();
     while let Some(entry) = records.next() {
         if entry.is_empty() {
-            continue;
+            if records.peek().is_none() {
+                break;
+            }
+            return Err(crate::git::GitStateError::CommandFailed(
+                None,
+                "Malformed porcelain -z output (unexpected empty record)".to_string(),
+            ));
         }
         if entry.len() < 4 || entry[2] != b' ' {
-            continue;
+            return Err(crate::git::GitStateError::CommandFailed(
+                None,
+                format!(
+                    "Malformed porcelain -z record (length {} bytes)",
+                    entry.len()
+                ),
+            ));
         }
         let is_rename_or_copy = matches!(entry[0], b'R' | b'C') || matches!(entry[1], b'R' | b'C');
 
-        let mut push_path = |raw: &[u8]| {
-            let path = String::from_utf8_lossy(raw).replace('\\', "/");
-            let clean = path.trim_start_matches("./").trim_end_matches('/');
-            if clean.is_empty()
-                || clean == ".engram"
-                || clean.starts_with(".engram/")
-                || clean == ".git"
-                || clean.starts_with(".git/")
-            {
-                return;
-            }
+        let path = normalize_porcelain_path(&entry[3..])?;
+        if !is_filtered_git_path(&path) {
             changed.push(path);
-        };
+        }
 
-        push_path(&entry[3..]);
-        if is_rename_or_copy
-            && let Some(old_entry) = records.next()
-            && !old_entry.is_empty()
-        {
-            push_path(old_entry);
+        if is_rename_or_copy {
+            // In porcelain v1 `-z`, rename/copy entries emit the source path as the next
+            // NUL-terminated record with NO `XY ` status prefix.
+            match records.next() {
+                Some(old_entry) if !old_entry.is_empty() => {
+                    // Reject truncation if this old_entry was the final element with no trailing NUL
+                    // (already prevented above by `stdout.ends_with(&[0])`).
+                    let old_path = normalize_porcelain_path(old_entry)?;
+                    if !is_filtered_git_path(&old_path) {
+                        changed.push(old_path);
+                    }
+                }
+                _ => {
+                    return Err(crate::git::GitStateError::CommandFailed(
+                        None,
+                        "Truncated porcelain -z rename/copy entry (missing old path)".to_string(),
+                    ));
+                }
+            }
         }
     }
-    changed
+    Ok(changed)
+}
+
+/// Parse NUL-delimited `git diff --name-only -z` output strictly (no C-quoting, rejects invalid
+/// UTF-8, mid-stream empty records, and truncated output).
+pub fn parse_nul_paths(
+    stdout: &[u8],
+) -> std::result::Result<Vec<String>, crate::git::GitStateError> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !stdout.ends_with(&[0]) {
+        return Err(crate::git::GitStateError::CommandFailed(
+            None,
+            "Truncated NUL-delimited git diff output (missing terminating NUL)".to_string(),
+        ));
+    }
+
+    let mut paths = Vec::new();
+    let mut records = stdout.split(|&b| b == 0).peekable();
+    while let Some(entry) = records.next() {
+        if entry.is_empty() {
+            if records.peek().is_none() {
+                break;
+            }
+            return Err(crate::git::GitStateError::CommandFailed(
+                None,
+                "Malformed NUL-delimited git diff output (unexpected empty record)".to_string(),
+            ));
+        }
+        let path = normalize_porcelain_path(entry)?;
+        if !path.is_empty() {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// Run `git diff --name-only -z <args...>` with stable `LC_ALL=C` locale and fail closed on
+/// invalid repository paths, spawn failures, non-zero exit codes, invalid UTF-8, or truncation.
+pub fn try_git_diff_name_only_z(
+    root: &Path,
+    args: &[&str],
+) -> std::result::Result<Vec<String>, crate::git::GitStateError> {
+    if !root.is_dir() {
+        return Err(crate::git::GitStateError::CommandFailed(
+            None,
+            format!("Invalid repository path: {}", root.display()),
+        ));
+    }
+    let output = Command::new("git")
+        .env("LC_ALL", "C")
+        .args(["diff", "--name-only", "-z"])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| crate::git::GitStateError::SpawnFailed(e.to_string()))?;
+
+    if !output.status.success() {
+        return Err(crate::git::GitStateError::CommandFailed(
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        ));
+    }
+
+    parse_nul_paths(&output.stdout)
 }
 
 fn try_git_changed_with_bin(
@@ -848,6 +955,7 @@ fn try_git_changed_with_bin(
         ));
     }
     let output = Command::new(git_bin)
+        .env("LC_ALL", "C")
         .args(["status", "--porcelain=v1", "-z", "-uall"])
         .current_dir(root)
         .output()
@@ -860,24 +968,35 @@ fn try_git_changed_with_bin(
         ));
     }
 
-    Ok(parse_porcelain_z_paths(&output.stdout))
+    parse_porcelain_z_paths(&output.stdout)
 }
 
 /// Inspect working-tree and staged changes via `git status --porcelain=v1 -z -uall`,
-/// preserving spawn, invalid-path, and non-zero exit failures as explicit errors.
+/// preserving spawn, invalid-path, non-zero exit, invalid UTF-8, and truncation failures as
+/// explicit errors.
 pub fn try_git_changed(root: &Path) -> std::result::Result<Vec<String>, crate::git::GitStateError> {
     try_git_changed_with_bin(root, "git")
 }
 
-/// Return `true` only when `err` reflects an genuinely absent Git repository (no `.git` entry in
-/// `root` or any ancestor, no `GIT_DIR` / `GIT_WORK_TREE` override, and Git exited 128 reporting
-/// "not a git repository"), distinguishing non-Git directories from real Git failures.
+/// Return `true` only when `err` reflects a genuinely absent Git repository (no `.git` entry —
+/// including broken symlinks or inaccessible entries — in `root` or any ancestor, no
+/// `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` override, and Git exited 128 reporting
+/// "not a git repository" under `LC_ALL=C`).
 pub(crate) fn is_absent_git_repo_error(root: &Path, err: &crate::git::GitStateError) -> bool {
-    if !root.is_dir() || env::var_os("GIT_DIR").is_some() || env::var_os("GIT_WORK_TREE").is_some()
+    if !root.is_dir()
+        || env::var_os("GIT_DIR").is_some()
+        || env::var_os("GIT_WORK_TREE").is_some()
+        || env::var_os("GIT_COMMON_DIR").is_some()
     {
         return false;
     }
-    if root.ancestors().any(|d| d.join(".git").exists()) {
+    if root
+        .ancestors()
+        .any(|d| match fs::symlink_metadata(d.join(".git")) {
+            Ok(_) => true,
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        })
+    {
         return false;
     }
     matches!(
@@ -917,6 +1036,31 @@ mod git_changed_tests {
             crate::git::GitStateError::CommandFailed(None, _)
         ));
         assert!(!is_absent_git_repo_error(&missing, &err));
+    }
+
+    #[test]
+    fn test_is_absent_git_repo_error_respects_git_env_overrides() {
+        let dir = std::env::temp_dir().join(format!(
+            "engram_env_override_test_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let fake_err = crate::git::GitStateError::CommandFailed(
+            Some(128),
+            "fatal: not a git repository (or any of the parent directories): .git\n".to_string(),
+        );
+        assert!(is_absent_git_repo_error(&dir, &fake_err));
+
+        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+            // SAFETY: Single-threaded test module check; restore immediately after assertion.
+            unsafe { env::set_var(var, dir.join("missing")) };
+            let absent = is_absent_git_repo_error(&dir, &fake_err);
+            unsafe { env::remove_var(var) };
+            assert!(!absent, "{var} override must prevent absent-repo fallback");
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

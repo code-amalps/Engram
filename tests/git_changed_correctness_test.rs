@@ -7,7 +7,7 @@ use engram::contract::{
 };
 use engram::flywheel::{
     LocalPostflightOptions, LocalPostflightVerdict, LocalStalenessStatus, PostflightOptions,
-    postflight_check, validate_local_postflight,
+    PostflightVerdict, postflight_check, validate_local_postflight,
 };
 use engram::git::GitStateError;
 use engram::guard::{analyze_task, impact, validate};
@@ -16,7 +16,10 @@ use engram::mcp::mcp_call_raw;
 use engram::recovery::{
     RecoveryStatus, create_recovery_session, get_recovery_session, recover_contract, save_session,
 };
-use engram::storage::{db, parse_porcelain_z_paths, read_git_head, try_git_changed};
+use engram::storage::{
+    db, parse_nul_paths, parse_porcelain_z_paths, read_git_head, try_git_changed,
+    try_git_diff_name_only_z,
+};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,7 +129,7 @@ fn test_parse_porcelain_z_rename_and_copy_two_record_layouts() {
         "?? untracked.rs\0",
     );
     assert_eq!(
-        parse_porcelain_z_paths(raw.as_bytes()),
+        parse_porcelain_z_paths(raw.as_bytes()).unwrap(),
         vec![
             "new_module.rs",
             "old_module.rs",
@@ -153,7 +156,7 @@ fn test_parse_porcelain_z_spaces_unicode_short_paths_and_quotes() {
         "?? \u{65e5}\u{672c}\u{8a9e}.txt\0",
     );
     assert_eq!(
-        parse_porcelain_z_paths(raw.as_bytes()),
+        parse_porcelain_z_paths(raw.as_bytes()).unwrap(),
         vec![
             "dir with space/caf\u{00e9}_new (v2).txt",
             "dir with space/caf\u{00e9}_old.txt",
@@ -179,7 +182,7 @@ fn test_parse_porcelain_z_forbidden_dirs_and_internal_filtering() {
         " M .git/HEAD\0",
     );
     assert_eq!(
-        parse_porcelain_z_paths(raw.as_bytes()),
+        parse_porcelain_z_paths(raw.as_bytes()).unwrap(),
         vec![
             "src/api.rs",
             "secrets/api.rs",
@@ -191,29 +194,36 @@ fn test_parse_porcelain_z_forbidden_dirs_and_internal_filtering() {
 }
 
 #[test]
-fn test_parse_porcelain_z_malformed_and_truncated_records() {
+fn test_parse_porcelain_z_malformed_truncated_and_invalid_utf8() {
+    assert!(parse_porcelain_z_paths(b"bad\0XYno_space.rs\0 M ok.rs\0").is_err());
+    assert!(parse_porcelain_z_paths(b"R  new_only.rs").is_err());
+    assert!(parse_porcelain_z_paths(b"R  new_only.rs\0").is_err());
+    assert!(parse_porcelain_z_paths(b"R  new.rs\0\0 M ok.rs\0").is_err());
+    assert!(parse_porcelain_z_paths(b"R  new.rs\0ab").is_err());
+    assert!(parse_porcelain_z_paths(b" M a.rs\0\0 M b.rs\0").is_err());
+    assert!(matches!(
+        parse_porcelain_z_paths(b" M \xff\xfe.rs\0"),
+        Err(GitStateError::InvalidUtf8)
+    ));
+    assert!(matches!(
+        parse_porcelain_z_paths(b"R  new.rs\0\xff\xfe.rs\0"),
+        Err(GitStateError::InvalidUtf8)
+    ));
+    assert!(parse_porcelain_z_paths(b"").unwrap().is_empty());
+    assert!(parse_porcelain_z_paths(b"\0").is_err());
+    assert!(parse_porcelain_z_paths(b"\0\0").is_err());
+
+    assert!(matches!(
+        parse_nul_paths(b"ok.rs\0\xff.rs\0"),
+        Err(GitStateError::InvalidUtf8)
+    ));
+    assert!(parse_nul_paths(b"truncated.rs").is_err());
+    assert!(parse_nul_paths(b"a.rs\0\0b.rs\0").is_err());
     assert_eq!(
-        parse_porcelain_z_paths(b"bad\0XYno_space.rs\0 M ok.rs\0"),
-        vec!["ok.rs"]
+        parse_nul_paths(b"caf\xc3\xa9.txt\0with space.rs\0").unwrap(),
+        vec!["caf\u{00e9}.txt", "with space.rs"]
     );
-    assert_eq!(
-        parse_porcelain_z_paths(b"R  new_only.rs"),
-        vec!["new_only.rs"]
-    );
-    assert_eq!(
-        parse_porcelain_z_paths(b"R  new_only.rs\0"),
-        vec!["new_only.rs"]
-    );
-    assert_eq!(
-        parse_porcelain_z_paths(b"R  new.rs\0\0 M ok.rs\0"),
-        vec!["new.rs", "ok.rs"]
-    );
-    assert_eq!(
-        parse_porcelain_z_paths(b"R  new.rs\0ab"),
-        vec!["new.rs", "ab"]
-    );
-    assert!(parse_porcelain_z_paths(b"").is_empty());
-    assert!(parse_porcelain_z_paths(b"\0\0").is_empty());
+    assert!(parse_nul_paths(b"").unwrap().is_empty());
 }
 
 #[test]
@@ -432,4 +442,225 @@ fn test_incremental_analyze_forces_rehash_on_git_status_failure() {
         )
         .unwrap();
     assert_ne!(new_hash, old_hash);
+}
+
+#[test]
+fn test_postflight_diff_failures_and_non_ascii_staged_paths() {
+    let repo = TempDir::new("postflight_diff_fail");
+    repo.init_repo();
+    let baseline = read_git_head(repo.path()).unwrap();
+    let mut contract = make_contract("ctr_diff_fail", &baseline);
+    contract.boundary.forbidden_boundaries = vec!["secrets/**".to_string()];
+    save_contract(repo.path(), &contract).unwrap();
+
+    // 1. Invalid base_commit in postflight_check must fail closed (never Pass).
+    assert!(
+        postflight_check(
+            repo.path(),
+            &PostflightOptions {
+                contract_id: Some(contract.contract_id.clone()),
+                strict: false,
+                staged: false,
+                base_commit: Some("nonexistent_base_sha_xyz".to_string()),
+                ci_mode: false,
+            }
+        )
+        .is_err()
+    );
+
+    // 2. Non-ASCII staged file under forbidden boundary must be decoded unquoted & blocked.
+    let non_ascii_path = "secrets/caf\u{00e9} (v1).txt";
+    repo.write(non_ascii_path, "secret data\n");
+    repo.git(&["add", non_ascii_path]);
+    assert_eq!(
+        try_git_diff_name_only_z(repo.path(), &["--cached"]).unwrap(),
+        vec![non_ascii_path]
+    );
+    let blocked = postflight_check(
+        repo.path(),
+        &PostflightOptions {
+            contract_id: Some(contract.contract_id.clone()),
+            strict: false,
+            staged: true,
+            base_commit: None,
+            ci_mode: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(blocked.verdict, PostflightVerdict::BlockedBoundaryViolation);
+    assert_eq!(blocked.exit_code, 1);
+
+    // 3. Corrupt index with staged=true must fail closed in both postflight_check and
+    //    validate_local_postflight (even while HEAD remains valid).
+    repo.corrupt_index();
+    assert!(
+        postflight_check(
+            repo.path(),
+            &PostflightOptions {
+                contract_id: Some(contract.contract_id.clone()),
+                strict: false,
+                staged: true,
+                base_commit: None,
+                ci_mode: false,
+            }
+        )
+        .is_err()
+    );
+    let local_staged = validate_local_postflight(
+        repo.path(),
+        &LocalPostflightOptions {
+            contract_id: Some(contract.contract_id.clone()),
+            staged: true,
+            strict: false,
+            test_evidence: Some(true),
+            build_evidence: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        local_staged.verdict,
+        LocalPostflightVerdict::IndeterminateGitUnavailable
+    );
+    assert_eq!(
+        local_staged.staleness_status,
+        LocalStalenessStatus::GitUnavailable
+    );
+    assert_eq!(local_staged.exit_code, 2);
+}
+
+#[test]
+fn test_validate_local_postflight_diff_between_failure_cannot_become_fresh() {
+    let repo = TempDir::new("diff_between_fail");
+    repo.init_repo();
+    let baseline = read_git_head(repo.path()).unwrap();
+    let base_tree = String::from_utf8(
+        Command::new("git")
+            .args(["rev-parse", "HEAD^{tree}"])
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+
+    repo.write("src/lib.rs", "pub fn alpha() -> i32 { 99 }\n");
+    repo.git(&["add", "src/lib.rs"]);
+    repo.git(&["commit", "-qm", "second commit"]);
+
+    let contract = make_contract("ctr_diff_between", &baseline);
+    save_contract(repo.path(), &contract).unwrap();
+
+    // Corrupt baseline's tree object while leaving commit objects intact so `cat-file -e`
+    // succeeds for `baseline` and `rev-parse HEAD` succeeds, forcing `git diff` to fail.
+    let tree_obj = repo
+        .path()
+        .join(".git")
+        .join("objects")
+        .join(&base_tree[..2])
+        .join(&base_tree[2..]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tree_obj, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        let mut perms = fs::metadata(&tree_obj).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        fs::set_permissions(&tree_obj, perms).unwrap();
+    }
+    fs::write(&tree_obj, b"CORRUPTED_TREE_OBJECT").unwrap();
+
+    let rep = validate_local_postflight(
+        repo.path(),
+        &LocalPostflightOptions {
+            contract_id: Some(contract.contract_id.clone()),
+            staged: false,
+            strict: false,
+            test_evidence: Some(true),
+            build_evidence: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        rep.verdict,
+        LocalPostflightVerdict::IndeterminateGitUnavailable
+    );
+    assert_ne!(rep.staleness_status, LocalStalenessStatus::Fresh);
+    assert_eq!(rep.staleness_status, LocalStalenessStatus::GitUnavailable);
+    assert_eq!(rep.exit_code, 2);
+}
+
+#[test]
+fn test_repo_topologies_bare_worktree_nested_broken_gitfile_and_guard_validate_ids() {
+    // 1. Bare repository must fail closed (never classified as absent non-Git repo).
+    let bare = TempDir::new("bare_repo");
+    bare.git(&["init", "--bare", "-q"]);
+    assert!(matches!(
+        try_git_changed(bare.path()),
+        Err(GitStateError::CommandFailed(Some(128), _))
+    ));
+    assert!(analyze_task(bare.path(), "bare check", 800).is_err());
+
+    // 2. Broken regular `.git` file (gitdir: nonexistent) must fail closed.
+    let bad_gitfile = TempDir::new("broken_gitfile");
+    bad_gitfile.write(".git", "gitdir: ./does_not_exist\n");
+    bad_gitfile.write("src/lib.rs", "pub fn x() {}\n");
+    assert!(analyze_task(bad_gitfile.path(), "broken gitfile", 800).is_err());
+
+    // 3. Broken `.git` symlink must fail closed when symlinks are permitted by OS.
+    let bad_symlink = TempDir::new("broken_gitsymlink");
+    bad_symlink.write("src/lib.rs", "pub fn y() {}\n");
+    let link_target = bad_symlink.path().join("missing_git_target");
+    let link_path = bad_symlink.path().join(".git");
+    #[cfg(unix)]
+    let link_created = std::os::unix::fs::symlink(&link_target, &link_path).is_ok();
+    #[cfg(windows)]
+    let link_created = std::os::windows::fs::symlink_dir(&link_target, &link_path).is_ok();
+    if link_created {
+        assert!(analyze_task(bad_symlink.path(), "broken symlink", 800).is_err());
+    } else {
+        eprintln!("SKIP broken-.git-symlink assertion: OS denied symlink creation privilege");
+    }
+
+    // 4. Nested subdirectory + linked worktree + guard::validate missing/invalid task IDs.
+    let main_repo = TempDir::new("topology_main");
+    main_repo.init_repo();
+    main_repo.write("sub/nested/mod.rs", "pub fn nested() {}\n");
+    main_repo.git(&["add", "."]);
+    main_repo.git(&["commit", "-qm", "add nested"]);
+    let wt_parent = TempDir::new("topology_wt");
+    let wt_path = wt_parent.path().join("linked");
+    let wt_str = wt_path.to_str().unwrap();
+    main_repo.git(&["worktree", "add", "-q", "-b", "wt-branch", wt_str]);
+    fs::write(wt_path.join("src/lib.rs"), "pub fn alpha() -> i32 { 7 }\n").unwrap();
+    assert_eq!(try_git_changed(&wt_path).unwrap(), vec!["src/lib.rs"]);
+
+    // Corrupt linked worktree index -> fails closed.
+    let wt_index = main_repo
+        .path()
+        .join(".git")
+        .join("worktrees")
+        .join("linked")
+        .join("index");
+    fs::write(&wt_index, b"CORRUPT_WT_INDEX").unwrap();
+    assert!(try_git_changed(&wt_path).is_err());
+    assert!(analyze_task(&wt_path, "wt check", 800).is_err());
+
+    // Corrupt main repo index -> nested subdir and guard::validate missing/invalid IDs fail closed.
+    main_repo.corrupt_index();
+    let nested = main_repo.path().join("sub").join("nested");
+    assert!(try_git_changed(&nested).is_err());
+    assert!(analyze_task(&nested, "nested check", 800).is_err());
+    assert!(validate(main_repo.path(), "task_nonexistent_missing_id").is_err());
+    assert!(validate(main_repo.path(), "not_a_task_invalid_id").is_err());
+
+    // Non-Git directory preserves compatibility for missing/invalid task IDs.
+    let ng = TempDir::new("nongit_ids");
+    ng.write("src/lib.rs", "pub fn z() {}\n");
+    assert!(validate(ng.path(), "task_nonexistent_missing_id").is_ok());
+    assert!(validate(ng.path(), "not_a_task_invalid_id").is_ok());
 }

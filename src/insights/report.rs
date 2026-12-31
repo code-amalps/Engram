@@ -23,14 +23,17 @@ use crate::insights::privacy::redact_diagnostic;
 use crate::insights::schema::SessionStatus;
 use crate::insights::store::{
     CURRENT_INSIGHTS_SCHEMA_VERSION, ENGRAM_MCP_CALL_SQL_PREDICATE, InsightsStoreError,
-    PurgeFilesReport, StoredSessionSummary, insights_db_path, purge_insights_files,
-    query_completed_effective_overhead_ms, query_session_effective_overhead_ms,
+    PurgeFilesReport, RawCostBreakdownRecordRef, RawOverheadSpanRow, RawTokenMeasurementRecord,
+    StoredSessionSummary, compute_effective_overhead_ms, insights_db_path, purge_insights_files,
+    query_completed_effective_overhead_ms, query_session_effective_overhead_ms, sql_prepare,
+    sql_query_row, sql_unchecked_tx, validate_cost_breakdown_row_parts_with_pricing,
+    validate_token_usage_row_parts,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value as YamlValue;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -330,21 +333,22 @@ pub(crate) fn open_readonly(root: &Path) -> Result<Option<Connection>, InsightsS
         &db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let check: String = conn.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    let check: String = sql_query_row(&conn, "PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if check != "ok" {
         return Err(InsightsStoreError::CorruptedDatabase(redact_diagnostic(
             &check,
         )));
     }
-    let has_mig: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_schema_migrations'",
-            [],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|c| c > 0)?;
+    let has_mig: bool = sql_query_row(
+        &conn,
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'insights_schema_migrations'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|c| c > 0)?;
     if has_mig {
-        let max_ver: u32 = conn.query_row(
+        let max_ver: u32 = sql_query_row(
+            &conn,
             "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
             [],
             |r| r.get(0),
@@ -419,16 +423,43 @@ fn add_opt_u64(
     Ok(())
 }
 
-const COST_RECORD_SELECT_COLS: &str = "c.cost_id, c.session_id, c.measurement_id, c.currency,
+const JOINED_COST_RECORD_SELECT_COLS: &str =
+    "c.cost_id, c.session_id, c.measurement_id, c.currency,
                 c.input_cost_micros, c.cache_read_cost_micros, c.cache_write_cost_micros,
                 c.output_cost_micros, c.estimated_total_cost_micros,
                 c.estimated_unavailable_reason, c.cost_evidence, c.is_estimate,
                 c.invoice_verified, c.input_usage_evidence_level,
                 c.provider_reported_cost_micros, c.provider_billed_cost_micros,
                 c.pricing_snapshot_json, c.usage_sha256, c.pricing_sha256,
-                c.invoice_evidence_json, c.measured_at";
+                c.invoice_evidence_json, c.measured_at,
+                m.session_id, m.evidence_level, m.provider, m.model_id, m.response_id,
+                m.tokenizer_id, m.tokenizer_version, m.tokenizer_is_exact,
+                m.uncached_input_tokens, m.cache_read_input_tokens,
+                m.cache_write_input_tokens, m.output_tokens,
+                m.provider_reported_total_input_tokens, m.derived_total_input_tokens,
+                m.provider_reported_total_tokens, m.measured_at, m.usage_sha256";
 
-struct RawCostRow {
+struct JoinedTokenRow {
+    session_id: String,
+    evidence_level: Option<String>,
+    provider: Option<String>,
+    model_id: Option<String>,
+    response_id: Option<String>,
+    tokenizer_id: Option<String>,
+    tokenizer_version: Option<String>,
+    tokenizer_is_exact: Option<i64>,
+    uncached_input_tokens: Option<i64>,
+    cache_read_input_tokens: Option<i64>,
+    cache_write_input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
+    provider_reported_total_input_tokens: Option<i64>,
+    derived_total_input_tokens: Option<i64>,
+    provider_reported_total_tokens: Option<i64>,
+    measured_at: Option<String>,
+    usage_sha256: Option<String>,
+}
+
+struct JoinedCostRow {
     cost_id: String,
     session_id: String,
     measurement_id: Option<String>,
@@ -450,10 +481,33 @@ struct RawCostRow {
     pricing_sha256: String,
     invoice_evidence_json: Option<String>,
     measured_at: String,
+    joined_measurement: Option<JoinedTokenRow>,
 }
 
-fn read_raw_cost_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawCostRow> {
-    Ok(RawCostRow {
+fn read_joined_cost_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<JoinedCostRow> {
+    let joined_measurement = match r.get::<_, Option<String>>(21)? {
+        Some(m_ses) => Some(JoinedTokenRow {
+            session_id: m_ses,
+            evidence_level: r.get(22)?,
+            provider: r.get(23)?,
+            model_id: r.get(24)?,
+            response_id: r.get(25)?,
+            tokenizer_id: r.get(26)?,
+            tokenizer_version: r.get(27)?,
+            tokenizer_is_exact: r.get(28)?,
+            uncached_input_tokens: r.get(29)?,
+            cache_read_input_tokens: r.get(30)?,
+            cache_write_input_tokens: r.get(31)?,
+            output_tokens: r.get(32)?,
+            provider_reported_total_input_tokens: r.get(33)?,
+            derived_total_input_tokens: r.get(34)?,
+            provider_reported_total_tokens: r.get(35)?,
+            measured_at: r.get(36)?,
+            usage_sha256: r.get(37)?,
+        }),
+        None => None,
+    };
+    Ok(JoinedCostRow {
         cost_id: r.get(0)?,
         session_id: r.get(1)?,
         measurement_id: r.get(2)?,
@@ -475,14 +529,14 @@ fn read_raw_cost_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RawCostRow> {
         pricing_sha256: r.get(18)?,
         invoice_evidence_json: r.get(19)?,
         measured_at: r.get(20)?,
+        joined_measurement,
     })
 }
 
-/// Shared strict validator & safe projector for BOTH linked and orphan cost rows,
-/// called identically by summary, session detail, compare, and export paths.
-fn validate_and_project_cost_row(
-    conn: &Connection,
-    row: RawCostRow,
+/// Shared zero-N+1 strict validator & safe projector for BOTH linked and orphan cost rows,
+/// using the `LEFT JOIN insights_token_measurements` columns fetched in the same query.
+fn validate_and_project_joined_cost_row(
+    row: JoinedCostRow,
     seen_invoice_bindings: &mut BTreeSet<(String, String, String)>,
 ) -> Result<CostRecordSummary, InsightsStoreError> {
     let cost_id = row.cost_id;
@@ -560,25 +614,50 @@ fn validate_and_project_cost_row(
 
     match row.measurement_id {
         Some(ref mid) => {
-            let linked_ses: Option<(String, String)> = conn
-                .query_row(
-                    "SELECT session_id, usage_sha256 FROM insights_token_measurements WHERE measurement_id = ?1",
-                    params![mid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            match linked_ses {
-                Some((m_ses, m_sha)) if m_ses == session_id && m_sha == row.usage_sha256 => {}
+            let joined = match row.joined_measurement {
+                Some(j)
+                    if j.session_id == session_id
+                        && j.usage_sha256.as_deref() == Some(row.usage_sha256.as_str()) =>
+                {
+                    j
+                }
                 _ => {
                     return Err(InsightsStoreError::CorruptedDatabase(format!(
                         "Cost record '{cost_id}' measurement_id '{mid}' does not match session '{session_id}' or usage_sha256"
                     )));
                 }
-            }
-            let usage =
-                crate::insights::store::InsightsStore::open_readonly_load_usage_for_compare(
-                    conn, mid,
-                )?;
+            };
+            let raw_tok = RawTokenMeasurementRecord {
+                evidence_level: joined.evidence_level.ok_or_else(|| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Joined measurement '{mid}' missing evidence_level"
+                    ))
+                })?,
+                provider: joined.provider,
+                model_id: joined.model_id,
+                response_id: joined.response_id,
+                tokenizer_id: joined.tokenizer_id,
+                tokenizer_version: joined.tokenizer_version,
+                tokenizer_is_exact: joined.tokenizer_is_exact,
+                uncached_input_tokens: joined.uncached_input_tokens,
+                cache_read_input_tokens: joined.cache_read_input_tokens,
+                cache_write_input_tokens: joined.cache_write_input_tokens,
+                output_tokens: joined.output_tokens,
+                provider_reported_total_input_tokens: joined.provider_reported_total_input_tokens,
+                derived_total_input_tokens: joined.derived_total_input_tokens,
+                provider_reported_total_tokens: joined.provider_reported_total_tokens,
+                measured_at: joined.measured_at.ok_or_else(|| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Joined measurement '{mid}' missing measured_at"
+                    ))
+                })?,
+                usage_sha256: joined.usage_sha256.ok_or_else(|| {
+                    InsightsStoreError::CorruptedDatabase(format!(
+                        "Joined measurement '{mid}' missing usage_sha256"
+                    ))
+                })?,
+            };
+            let usage = validate_token_usage_row_parts(mid, raw_tok)?;
             if input_ev != usage.evidence_level {
                 return Err(InsightsStoreError::CorruptedDatabase(format!(
                     "Cost record '{cost_id}' input_usage_evidence_level ({}) does not match measurement '{mid}' ({})",
@@ -586,8 +665,27 @@ fn validate_and_project_cost_row(
                     usage.evidence_level.as_str()
                 )));
             }
-            let _ = crate::insights::store::InsightsStore::open_readonly_load_cost_for_compare(
-                conn, &cost_id, &usage,
+            let raw_cost = RawCostBreakdownRecordRef {
+                currency: &row.currency,
+                usage_sha256: &row.usage_sha256,
+                pricing_sha256: &row.pricing_sha256,
+                invoice_evidence_json: row.invoice_evidence_json.as_deref(),
+                provider_reported_cost_micros: row.provider_reported_cost_micros,
+                provider_billed_cost_micros: row.provider_billed_cost_micros,
+                input_cost_micros: row.input_cost_micros,
+                cache_read_cost_micros: row.cache_read_cost_micros,
+                cache_write_cost_micros: row.cache_write_cost_micros,
+                output_cost_micros: row.output_cost_micros,
+                estimated_total_cost_micros: row.estimated_total_cost_micros,
+                estimated_unavailable_reason: row.estimated_unavailable_reason.as_deref(),
+                cost_evidence: &row.cost_evidence,
+                is_estimate: row.is_estimate,
+                invoice_verified: row.invoice_verified,
+                input_usage_evidence_level: &row.input_usage_evidence_level,
+                measured_at: &row.measured_at,
+            };
+            let _ = validate_cost_breakdown_row_parts_with_pricing(
+                &cost_id, &raw_cost, &usage, &pricing,
             )?;
         }
         None => {
@@ -776,13 +874,13 @@ pub fn insights_status(root: &Path) -> InsightsStatusReport {
     let mut database_diagnostic: Option<String> = None;
     let db_schema_version = if db_exists {
         match open_readonly(root) {
-            Ok(Some(conn)) => conn
-                .query_row(
-                    "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
-                    [],
-                    |r| r.get::<_, u32>(0),
-                )
-                .ok(),
+            Ok(Some(conn)) => sql_query_row(
+                &conn,
+                "SELECT COALESCE(MAX(version), 0) FROM insights_schema_migrations",
+                [],
+                |r| r.get::<_, u32>(0),
+            )
+            .ok(),
             Ok(None) => None,
             Err(e) => {
                 database_diagnostic = Some(redact_diagnostic(&e.to_string()));
@@ -812,122 +910,189 @@ pub fn insights_status(root: &Path) -> InsightsStatusReport {
     }
 }
 
-fn build_operation_summary(
-    conn: &Connection,
-    span_kind: &str,
-    since: Option<&str>,
-) -> Result<Option<OperationSummary>, InsightsStoreError> {
-    let kind_predicate = if span_kind == "mcp_call" {
-        "sp.span_kind = 'mcp_call' AND sp.origin = 'engram_mcp'".to_string()
-    } else {
-        "sp.span_kind = ?1".to_string()
-    };
-    let since_dt = match since {
-        Some(s_ts) => Some(
-            DateTime::parse_from_rfc3339(s_ts)
-                .map_err(|e| {
-                    InsightsStoreError::Validation(format!(
-                        "Invalid RFC-3339 --since timestamp: {e}"
-                    ))
-                })?
-                .with_timezone(&Utc),
-        ),
-        None => None,
-    };
-    let sql = format!(
-        "SELECT sp.status, sp.duration_ms, sp.metadata_json, s.started_at, s.session_id
-         FROM insights_spans sp
-         JOIN insights_sessions s ON s.session_id = sp.session_id
-         WHERE s.status = 'completed' AND {kind_predicate}"
-    );
-    let mut rows_data: Vec<(String, Option<f64>, Option<String>)> = Vec::new();
-    let mut stmt = conn.prepare(&sql)?;
-    let bind_vals: Vec<rusqlite::types::Value> = if span_kind == "mcp_call" {
-        Vec::new()
-    } else {
-        vec![rusqlite::types::Value::Text(span_kind.to_string())]
-    };
-    let raw_iter = stmt.query_map(rusqlite::params_from_iter(bind_vals), |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, Option<f64>>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, String>(4)?,
-        ))
-    })?;
-    for row in raw_iter {
-        let (st, dur, meta_opt, started_at, sid) = row?;
-        if let Some(sdt) = since_dt {
-            let st_dt = DateTime::parse_from_rfc3339(&started_at)
-                .map_err(|e| {
-                    InsightsStoreError::CorruptedDatabase(format!(
-                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
-                    ))
-                })?
-                .with_timezone(&Utc);
-            if st_dt < sdt {
-                continue;
-            }
+#[derive(Default)]
+struct OpAccum {
+    count: u64,
+    error_count: u64,
+    cache_hits: u64,
+    blocked_count: u64,
+    durations: Vec<f64>,
+}
+
+impl OpAccum {
+    fn record(
+        &mut self,
+        kind: &str,
+        status: &str,
+        duration_ms: Option<f64>,
+        meta_opt: Option<&str>,
+    ) {
+        self.count += 1;
+        if status == "error" {
+            self.error_count += 1;
         }
-        rows_data.push((st, dur, meta_opt));
-    }
-    if rows_data.is_empty() {
-        return Ok(None);
-    }
-    let count = rows_data.len() as u64;
-    let mut error_count = 0u64;
-    let mut cache_hits = 0u64;
-    let mut blocked_count = 0u64;
-    let mut durations: Vec<f64> = Vec::new();
-    for (st, dur, meta_opt) in rows_data {
-        if st == "error" {
-            error_count += 1;
-        }
-        if let Some(d) = dur
+        if let Some(d) = duration_ms
             && d.is_finite()
             && d >= 0.0
         {
-            durations.push(d);
+            self.durations.push(d);
         }
-        if let Some(meta_s) = meta_opt
-            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&meta_s)
+        if matches!(kind, "context_build" | "guard_validate")
+            && let Some(meta_s) = meta_opt
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(meta_s)
         {
-            if v.get("cache_hit").and_then(|b| b.as_bool()) == Some(true) {
-                cache_hits += 1;
+            if kind == "context_build" && v.get("cache_hit").and_then(|b| b.as_bool()) == Some(true)
+            {
+                self.cache_hits += 1;
             }
-            if v.get("blocked").and_then(|b| b.as_bool()) == Some(true) {
-                blocked_count += 1;
+            if kind == "guard_validate" && v.get("blocked").and_then(|b| b.as_bool()) == Some(true)
+            {
+                self.blocked_count += 1;
             }
         }
     }
-    durations.sort_by(|a, b| a.total_cmp(b));
-    let total_duration_ms = if durations.is_empty() {
-        None
-    } else {
-        Some(durations.iter().sum())
-    };
-    let mean_duration_ms = total_duration_ms.map(|t| t / durations.len() as f64);
-    Ok(Some(OperationSummary {
-        span_kind: span_kind.to_string(),
-        count,
-        error_count,
-        cache_hit_count: if span_kind == "context_build" {
-            Some(cache_hits)
-        } else {
+
+    fn finish(mut self, span_kind: &str) -> Option<OperationSummary> {
+        if self.count == 0 {
+            return None;
+        }
+        self.durations.sort_by(|a, b| a.total_cmp(b));
+        let total_duration_ms = if self.durations.is_empty() {
             None
-        },
-        blocked_count: if span_kind == "guard_validate" {
-            Some(blocked_count)
         } else {
-            None
-        },
-        evidence_level: EvidenceLevel::RuntimeMeasured,
-        total_duration_ms,
-        mean_duration_ms,
-        p50_duration_ms: percentile_sorted(&durations, 0.50),
-        p95_duration_ms: percentile_sorted(&durations, 0.95),
-    }))
+            Some(self.durations.iter().sum())
+        };
+        let mean_duration_ms = total_duration_ms.map(|t| t / self.durations.len() as f64);
+        Some(OperationSummary {
+            span_kind: span_kind.to_string(),
+            count: self.count,
+            error_count: self.error_count,
+            cache_hit_count: if span_kind == "context_build" {
+                Some(self.cache_hits)
+            } else {
+                None
+            },
+            blocked_count: if span_kind == "guard_validate" {
+                Some(self.blocked_count)
+            } else {
+                None
+            },
+            evidence_level: EvidenceLevel::RuntimeMeasured,
+            total_duration_ms,
+            mean_duration_ms,
+            p50_duration_ms: percentile_sorted(&self.durations, 0.50),
+            p95_duration_ms: percentile_sorted(&self.durations, 0.95),
+        })
+    }
+}
+
+struct CompletedOperationSummaries {
+    engram_mcp_calls: Option<OperationSummary>,
+    context_build_ops: Option<OperationSummary>,
+    indexing_ops: Option<OperationSummary>,
+    guard_validate_ops: Option<OperationSummary>,
+}
+
+fn build_all_completed_operation_summaries(
+    conn: &Connection,
+    since_dt: Option<DateTime<Utc>>,
+) -> Result<CompletedOperationSummaries, InsightsStoreError> {
+    let mut mcp = OpAccum::default();
+    let mut ctx = OpAccum::default();
+    let mut idx = OpAccum::default();
+    let mut guard = OpAccum::default();
+    let mut session_since_cache: HashMap<String, bool> = HashMap::new();
+
+    match since_dt {
+        Some(sdt) => {
+            let mut stmt = sql_prepare(
+                conn,
+                "SELECT sp.span_kind, sp.status, sp.duration_ms, sp.metadata_json, s.started_at, s.session_id
+                 FROM insights_spans sp
+                 JOIN insights_sessions s ON s.session_id = sp.session_id
+                 WHERE s.status = 'completed'
+                   AND ((sp.span_kind = 'mcp_call' AND sp.origin = 'engram_mcp')
+                        OR sp.span_kind IN ('context_build', 'index', 'guard_validate'))",
+            )?;
+            let iter = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })?;
+            for row in iter {
+                let (kind, st, dur, meta_opt, started_at, sid) = row?;
+                let pass = if let Some(&cached) = session_since_cache.get(&sid) {
+                    cached
+                } else {
+                    let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                        .map_err(|e| {
+                            InsightsStoreError::CorruptedDatabase(format!(
+                                "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                            ))
+                        })?
+                        .with_timezone(&Utc);
+                    let p = st_dt >= sdt;
+                    session_since_cache.insert(sid, p);
+                    p
+                };
+                if !pass {
+                    continue;
+                }
+                match kind.as_str() {
+                    "mcp_call" => mcp.record("mcp_call", &st, dur, meta_opt.as_deref()),
+                    "context_build" => ctx.record("context_build", &st, dur, meta_opt.as_deref()),
+                    "index" => idx.record("index", &st, dur, meta_opt.as_deref()),
+                    "guard_validate" => {
+                        guard.record("guard_validate", &st, dur, meta_opt.as_deref())
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None => {
+            let mut stmt = sql_prepare(
+                conn,
+                "SELECT sp.span_kind, sp.status, sp.duration_ms, sp.metadata_json
+                 FROM insights_spans sp
+                 JOIN insights_sessions s ON s.session_id = sp.session_id
+                 WHERE s.status = 'completed'
+                   AND ((sp.span_kind = 'mcp_call' AND sp.origin = 'engram_mcp')
+                        OR sp.span_kind IN ('context_build', 'index', 'guard_validate'))",
+            )?;
+            let iter = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<f64>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for row in iter {
+                let (kind, st, dur, meta_opt) = row?;
+                match kind.as_str() {
+                    "mcp_call" => mcp.record("mcp_call", &st, dur, meta_opt.as_deref()),
+                    "context_build" => ctx.record("context_build", &st, dur, meta_opt.as_deref()),
+                    "index" => idx.record("index", &st, dur, meta_opt.as_deref()),
+                    "guard_validate" => {
+                        guard.record("guard_validate", &st, dur, meta_opt.as_deref())
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(CompletedOperationSummaries {
+        engram_mcp_calls: mcp.finish("mcp_call"),
+        context_build_ops: ctx.finish("context_build"),
+        indexing_ops: idx.finish("index"),
+        guard_validate_ops: guard.finish("guard_validate"),
+    })
 }
 
 pub(crate) fn validate_optional_rfc3339(
@@ -995,8 +1160,8 @@ pub fn build_stats_summary(
         None => None,
     };
     let mut sessions = SessionCounts::default();
-    let mut session_rows: Vec<(String, i64)> = Vec::new();
-    let mut stmt = conn.prepare(
+    let mut stmt = sql_prepare(
+        &conn,
         "SELECT status, dropped_events_count, started_at, session_id FROM insights_sessions",
     )?;
     let iter = stmt.query_map([], |r| {
@@ -1008,7 +1173,7 @@ pub fn build_stats_summary(
         ))
     })?;
     for row in iter {
-        let (st, dropped, started_at, sid) = row?;
+        let (st, dropped_i64, started_at, sid) = row?;
         if let Some(sdt) = since_dt {
             let st_dt = DateTime::parse_from_rfc3339(&started_at)
                 .map_err(|e| {
@@ -1021,9 +1186,6 @@ pub fn build_stats_summary(
                 continue;
             }
         }
-        session_rows.push((st, dropped));
-    }
-    for (st, dropped_i64) in session_rows {
         sessions.total += 1;
         sessions.dropped_events_total = sessions
             .dropped_events_total
@@ -1052,29 +1214,110 @@ pub fn build_stats_summary(
     // Arbitrary-depth, cycle-safe, delimiter-free overhead walk across completed sessions only.
     let overhead_ms = query_completed_effective_overhead_ms(&conn, since_norm.as_deref())?;
 
-    let engram_mcp_calls = build_operation_summary(&conn, "mcp_call", since_norm.as_deref())?;
-    let context_build_ops = build_operation_summary(&conn, "context_build", since_norm.as_deref())?;
-    let indexing_ops = build_operation_summary(&conn, "index", since_norm.as_deref())?;
-    let guard_validate_ops =
-        build_operation_summary(&conn, "guard_validate", since_norm.as_deref())?;
+    let CompletedOperationSummaries {
+        engram_mcp_calls,
+        context_build_ops,
+        indexing_ops,
+        guard_validate_ops,
+    } = build_all_completed_operation_summaries(&conn, since_dt)?;
 
-    // Token measurements grouped strictly by evidence_level (completed sessions only).
+    // Token measurements grouped strictly by evidence_level (completed sessions only; streamed).
     let mut groups: BTreeMap<String, TokenEvidenceGroup> = BTreeMap::new();
-    type RawTokenAggRow = (
-        String,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-        Option<i64>,
-    );
-    let mut tok_rows: Vec<RawTokenAggRow> = Vec::new();
+    let mut has_provider_verified_tokens = false;
+    let mut accumulate_token_row = |ev_str: String,
+                                    uncached: Option<i64>,
+                                    cr: Option<i64>,
+                                    cw: Option<i64>,
+                                    out: Option<i64>,
+                                    prov_in: Option<i64>,
+                                    der_in: Option<i64>,
+                                    prov_tot: Option<i64>,
+                                    ctx_ret: Option<i64>,
+                                    ctx_exc: Option<i64>|
+     -> Result<(), InsightsStoreError> {
+        let ev = parse_ev(&ev_str)?;
+        if ev == EvidenceLevel::ProviderVerified {
+            has_provider_verified_tokens = true;
+        }
+        let g = groups.entry(ev_str).or_insert(TokenEvidenceGroup {
+            evidence_level: ev,
+            measurement_count: 0,
+            uncached_input_tokens: None,
+            cache_read_input_tokens: None,
+            cache_write_input_tokens: None,
+            output_tokens: None,
+            provider_reported_total_input_tokens: None,
+            derived_total_input_tokens: None,
+            provider_reported_total_tokens: None,
+            context_retrieved_tokens: None,
+            context_excluded_tokens: None,
+        });
+        g.measurement_count += 1;
+        add_opt_u64(
+            &mut g.uncached_input_tokens,
+            uncached
+                .map(|v| u64_from_i64(v, "uncached_input_tokens"))
+                .transpose()?,
+            "uncached_input_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.cache_read_input_tokens,
+            cr.map(|v| u64_from_i64(v, "cache_read_input_tokens"))
+                .transpose()?,
+            "cache_read_input_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.cache_write_input_tokens,
+            cw.map(|v| u64_from_i64(v, "cache_write_input_tokens"))
+                .transpose()?,
+            "cache_write_input_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.output_tokens,
+            out.map(|v| u64_from_i64(v, "output_tokens")).transpose()?,
+            "output_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.provider_reported_total_input_tokens,
+            prov_in
+                .map(|v| u64_from_i64(v, "provider_reported_total_input_tokens"))
+                .transpose()?,
+            "provider_reported_total_input_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.derived_total_input_tokens,
+            der_in
+                .map(|v| u64_from_i64(v, "derived_total_input_tokens"))
+                .transpose()?,
+            "derived_total_input_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.provider_reported_total_tokens,
+            prov_tot
+                .map(|v| u64_from_i64(v, "provider_reported_total_tokens"))
+                .transpose()?,
+            "provider_reported_total_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.context_retrieved_tokens,
+            ctx_ret
+                .map(|v| u64_from_i64(v, "context_retrieved_tokens"))
+                .transpose()?,
+            "context_retrieved_tokens",
+        )?;
+        add_opt_u64(
+            &mut g.context_excluded_tokens,
+            ctx_exc
+                .map(|v| u64_from_i64(v, "context_excluded_tokens"))
+                .transpose()?,
+            "context_excluded_tokens",
+        )?;
+        Ok(())
+    };
     if let Some(sdt) = since_dt {
-        let mut stmt = conn.prepare(
+        let mut session_since_cache: HashMap<String, bool> = HashMap::new();
+        let mut stmt = sql_prepare(
+            &conn,
             "SELECT t.evidence_level, t.uncached_input_tokens, t.cache_read_input_tokens,
                     t.cache_write_input_tokens, t.output_tokens,
                     t.provider_reported_total_input_tokens, t.derived_total_input_tokens,
@@ -1104,19 +1347,29 @@ pub fn build_stats_summary(
         })?;
         for row in iter {
             let (raw, started_at, sid) = row?;
-            let st_dt = DateTime::parse_from_rfc3339(&started_at)
-                .map_err(|e| {
-                    InsightsStoreError::CorruptedDatabase(format!(
-                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
-                    ))
-                })?
-                .with_timezone(&Utc);
-            if st_dt >= sdt {
-                tok_rows.push(raw);
+            let pass = if let Some(&cached) = session_since_cache.get(&sid) {
+                cached
+            } else {
+                let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                let p = st_dt >= sdt;
+                session_since_cache.insert(sid, p);
+                p
+            };
+            if pass {
+                accumulate_token_row(
+                    raw.0, raw.1, raw.2, raw.3, raw.4, raw.5, raw.6, raw.7, raw.8, raw.9,
+                )?;
             }
         }
     } else {
-        let mut stmt = conn.prepare(
+        let mut stmt = sql_prepare(
+            &conn,
             "SELECT t.evidence_level, t.uncached_input_tokens, t.cache_read_input_tokens,
                     t.cache_write_input_tokens, t.output_tokens,
                     t.provider_reported_total_input_tokens, t.derived_total_input_tokens,
@@ -1128,157 +1381,32 @@ pub fn build_stats_summary(
         )?;
         let iter = stmt.query_map([], |r| {
             Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+                r.get::<_, Option<i64>>(7)?,
+                r.get::<_, Option<i64>>(8)?,
+                r.get::<_, Option<i64>>(9)?,
             ))
         })?;
         for row in iter {
-            tok_rows.push(row?);
+            let raw = row?;
+            accumulate_token_row(
+                raw.0, raw.1, raw.2, raw.3, raw.4, raw.5, raw.6, raw.7, raw.8, raw.9,
+            )?;
         }
-    }
-    let mut has_provider_verified_tokens = false;
-    for row in tok_rows {
-        let ev = parse_ev(&row.0)?;
-        if ev == EvidenceLevel::ProviderVerified {
-            has_provider_verified_tokens = true;
-        }
-        let g = groups.entry(row.0.clone()).or_insert(TokenEvidenceGroup {
-            evidence_level: ev,
-            measurement_count: 0,
-            uncached_input_tokens: None,
-            cache_read_input_tokens: None,
-            cache_write_input_tokens: None,
-            output_tokens: None,
-            provider_reported_total_input_tokens: None,
-            derived_total_input_tokens: None,
-            provider_reported_total_tokens: None,
-            context_retrieved_tokens: None,
-            context_excluded_tokens: None,
-        });
-        g.measurement_count += 1;
-        add_opt_u64(
-            &mut g.uncached_input_tokens,
-            row.1
-                .map(|v| u64_from_i64(v, "uncached_input_tokens"))
-                .transpose()?,
-            "uncached_input_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.cache_read_input_tokens,
-            row.2
-                .map(|v| u64_from_i64(v, "cache_read_input_tokens"))
-                .transpose()?,
-            "cache_read_input_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.cache_write_input_tokens,
-            row.3
-                .map(|v| u64_from_i64(v, "cache_write_input_tokens"))
-                .transpose()?,
-            "cache_write_input_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.output_tokens,
-            row.4
-                .map(|v| u64_from_i64(v, "output_tokens"))
-                .transpose()?,
-            "output_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.provider_reported_total_input_tokens,
-            row.5
-                .map(|v| u64_from_i64(v, "provider_reported_total_input_tokens"))
-                .transpose()?,
-            "provider_reported_total_input_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.derived_total_input_tokens,
-            row.6
-                .map(|v| u64_from_i64(v, "derived_total_input_tokens"))
-                .transpose()?,
-            "derived_total_input_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.provider_reported_total_tokens,
-            row.7
-                .map(|v| u64_from_i64(v, "provider_reported_total_tokens"))
-                .transpose()?,
-            "provider_reported_total_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.context_retrieved_tokens,
-            row.8
-                .map(|v| u64_from_i64(v, "context_retrieved_tokens"))
-                .transpose()?,
-            "context_retrieved_tokens",
-        )?;
-        add_opt_u64(
-            &mut g.context_excluded_tokens,
-            row.9
-                .map(|v| u64_from_i64(v, "context_excluded_tokens"))
-                .transpose()?,
-            "context_excluded_tokens",
-        )?;
     }
 
-    // Cost records grouped by currency (completed sessions only; full bidirectional provenance
-    // and structural invoice validation for both linked and orphan rows; estimates strictly
-    // separated from externally asserted invoices).
+    // Cost records grouped by currency (completed sessions only; single joined pass eliminating N+1 queries).
     let mut costs_by_currency: BTreeMap<String, CurrencyCostSummary> = BTreeMap::new();
-    let cost_sql_base = format!(
-        "SELECT {COST_RECORD_SELECT_COLS}
-         FROM insights_cost_records c
-         JOIN insights_sessions s ON s.session_id = c.session_id
-         WHERE s.status = 'completed'"
-    );
-    let cost_sql_with_ts = format!(
-        "SELECT {COST_RECORD_SELECT_COLS}, s.started_at AS __s_started_at, s.session_id AS __s_session_id
-         FROM insights_cost_records c
-         JOIN insights_sessions s ON s.session_id = c.session_id
-         WHERE s.status = 'completed'"
-    );
-    let mut cost_rows: Vec<RawCostRow> = Vec::new();
-    if let Some(sdt) = since_dt {
-        let mut stmt = conn.prepare(&cost_sql_with_ts)?;
-        let iter = stmt.query_map([], |r| {
-            Ok((
-                read_raw_cost_row(r)?,
-                r.get::<_, String>("__s_started_at")?,
-                r.get::<_, String>("__s_session_id")?,
-            ))
-        })?;
-        for row in iter {
-            let (raw, started_at, sid) = row?;
-            let st_dt = DateTime::parse_from_rfc3339(&started_at)
-                .map_err(|e| {
-                    InsightsStoreError::CorruptedDatabase(format!(
-                        "Invalid RFC-3339 started_at on session '{sid}': {e}"
-                    ))
-                })?
-                .with_timezone(&Utc);
-            if st_dt >= sdt {
-                cost_rows.push(raw);
-            }
-        }
-    } else {
-        let mut stmt = conn.prepare(&cost_sql_base)?;
-        let iter = stmt.query_map([], read_raw_cost_row)?;
-        for row in iter {
-            cost_rows.push(row?);
-        }
-    }
     let mut seen_invoice_bindings: BTreeSet<(String, String, String)> = BTreeSet::new();
     let mut has_invoice_verified = false;
-    for raw_row in cost_rows {
-        let cost = validate_and_project_cost_row(&conn, raw_row, &mut seen_invoice_bindings)?;
+    let mut accumulate_cost = |raw_row: JoinedCostRow| -> Result<(), InsightsStoreError> {
+        let cost = validate_and_project_joined_cost_row(raw_row, &mut seen_invoice_bindings)?;
         let entry = costs_by_currency
             .entry(cost.currency.clone())
             .or_insert(CurrencyCostSummary {
@@ -1314,10 +1442,65 @@ pub fn build_stats_summary(
                 "provider_billed_cost_micros",
             )?;
         }
+        Ok(())
+    };
+    if let Some(sdt) = since_dt {
+        let cost_sql_with_ts = format!(
+            "SELECT {JOINED_COST_RECORD_SELECT_COLS}, s.started_at, s.session_id
+             FROM insights_cost_records c
+             JOIN insights_sessions s ON s.session_id = c.session_id
+             LEFT JOIN insights_token_measurements m ON m.measurement_id = c.measurement_id
+             WHERE s.status = 'completed'"
+        );
+        let mut session_since_cache: HashMap<String, bool> = HashMap::new();
+        let mut stmt = sql_prepare(&conn, &cost_sql_with_ts)?;
+        let iter = stmt.query_map([], |r| {
+            Ok((
+                read_joined_cost_row(r)?,
+                r.get::<_, String>(38)?,
+                r.get::<_, String>(39)?,
+            ))
+        })?;
+        for row in iter {
+            let (raw, started_at, sid) = row?;
+            let pass = if let Some(&cached) = session_since_cache.get(&sid) {
+                cached
+            } else {
+                let st_dt = DateTime::parse_from_rfc3339(&started_at)
+                    .map_err(|e| {
+                        InsightsStoreError::CorruptedDatabase(format!(
+                            "Invalid RFC-3339 started_at on session '{sid}': {e}"
+                        ))
+                    })?
+                    .with_timezone(&Utc);
+                let p = st_dt >= sdt;
+                session_since_cache.insert(sid, p);
+                p
+            };
+            if pass {
+                accumulate_cost(raw)?;
+            }
+        }
+    } else {
+        let cost_sql_base = format!(
+            "SELECT {JOINED_COST_RECORD_SELECT_COLS}
+             FROM insights_cost_records c
+             JOIN insights_sessions s ON s.session_id = c.session_id
+             LEFT JOIN insights_token_measurements m ON m.measurement_id = c.measurement_id
+             WHERE s.status = 'completed'"
+        );
+        let mut stmt = sql_prepare(&conn, &cost_sql_base)?;
+        let iter = stmt.query_map([], read_joined_cost_row)?;
+        for row in iter {
+            accumulate_cost(row?)?;
+        }
     }
 
     let pair_count: u64 = if let Some(sdt) = since_dt {
-        let mut stmt = conn.prepare("SELECT pair_id, created_at FROM insights_comparison_pairs")?;
+        let mut stmt = sql_prepare(
+            &conn,
+            "SELECT pair_id, created_at FROM insights_comparison_pairs",
+        )?;
         let mut cnt = 0u64;
         for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (pid, created_at) = row?;
@@ -1334,9 +1517,12 @@ pub fn build_stats_summary(
         }
         cnt
     } else {
-        conn.query_row("SELECT COUNT(*) FROM insights_comparison_pairs", [], |r| {
-            r.get::<_, i64>(0)
-        })
+        sql_query_row(
+            &conn,
+            "SELECT COUNT(*) FROM insights_comparison_pairs",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
         .map(|c| c.max(0) as u64)?
     };
 
@@ -1406,38 +1592,47 @@ pub fn build_stats_summary(
     })
 }
 
+const READ_SQL_BATCH_SIZE: usize = 500;
+
+fn sql_placeholders(count: usize) -> String {
+    (1..=count)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 fn load_session_row_from_conn(
     conn: &Connection,
     session_id: &str,
 ) -> Result<Option<StoredSessionSummary>, InsightsStoreError> {
-    let row = conn
-        .query_row(
-            "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
-                    status, incomplete_reason, started_at, ended_at,
-                    e2e_duration_ms, dropped_events_count
-             FROM insights_sessions WHERE session_id = ?1",
-            params![session_id],
-            |r| {
-                Ok((
-                    StoredSessionSummary {
-                        session_id: r.get(0)?,
-                        repo_id: r.get(1)?,
-                        revision: r.get(2)?,
-                        runtime_id: r.get(3)?,
-                        arm: r.get(4)?,
-                        pair_id: r.get(5)?,
-                        status: r.get(6)?,
-                        incomplete_reason: r.get(7)?,
-                        started_at: r.get(8)?,
-                        ended_at: r.get(9)?,
-                        e2e_duration_ms: r.get(10)?,
-                        dropped_events_count: 0,
-                    },
-                    r.get::<_, i64>(11)?,
-                ))
-            },
-        )
-        .optional()?;
+    let row = sql_query_row(
+        conn,
+        "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
+                status, incomplete_reason, started_at, ended_at,
+                e2e_duration_ms, dropped_events_count
+         FROM insights_sessions WHERE session_id = ?1",
+        params![session_id],
+        |r| {
+            Ok((
+                StoredSessionSummary {
+                    session_id: r.get(0)?,
+                    repo_id: r.get(1)?,
+                    revision: r.get(2)?,
+                    runtime_id: r.get(3)?,
+                    arm: r.get(4)?,
+                    pair_id: r.get(5)?,
+                    status: r.get(6)?,
+                    incomplete_reason: r.get(7)?,
+                    started_at: r.get(8)?,
+                    ended_at: r.get(9)?,
+                    e2e_duration_ms: r.get(10)?,
+                    dropped_events_count: 0,
+                },
+                r.get::<_, i64>(11)?,
+            ))
+        },
+    )
+    .optional()?;
     match row {
         Some((mut s, d)) => {
             s.dropped_events_count = u64_from_i64(d, "dropped_events_count")?;
@@ -1445,6 +1640,134 @@ fn load_session_row_from_conn(
         }
         None => Ok(None),
     }
+}
+
+fn load_session_rows_chunked(
+    conn: &Connection,
+    ordered_ids: &[String],
+) -> Result<Vec<StoredSessionSummary>, InsightsStoreError> {
+    let mut by_id: HashMap<String, StoredSessionSummary> =
+        HashMap::with_capacity(ordered_ids.len());
+    for chunk in ordered_ids.chunks(READ_SQL_BATCH_SIZE) {
+        let ph = sql_placeholders(chunk.len());
+        let sql = format!(
+            "SELECT session_id, repo_id, revision, runtime_id, arm, pair_id,
+                    status, incomplete_reason, started_at, ended_at,
+                    e2e_duration_ms, dropped_events_count
+             FROM insights_sessions WHERE session_id IN ({ph})"
+        );
+        let binds: Vec<rusqlite::types::Value> = chunk
+            .iter()
+            .map(|id| rusqlite::types::Value::Text(id.clone()))
+            .collect();
+        let mut stmt = sql_prepare(conn, &sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(binds), |r| {
+            Ok((
+                StoredSessionSummary {
+                    session_id: r.get(0)?,
+                    repo_id: r.get(1)?,
+                    revision: r.get(2)?,
+                    runtime_id: r.get(3)?,
+                    arm: r.get(4)?,
+                    pair_id: r.get(5)?,
+                    status: r.get(6)?,
+                    incomplete_reason: r.get(7)?,
+                    started_at: r.get(8)?,
+                    ended_at: r.get(9)?,
+                    e2e_duration_ms: r.get(10)?,
+                    dropped_events_count: 0,
+                },
+                r.get::<_, i64>(11)?,
+            ))
+        })?;
+        for item in rows {
+            let (mut s, d) = item?;
+            s.dropped_events_count = u64_from_i64(d, "dropped_events_count")?;
+            by_id.insert(s.session_id.clone(), s);
+        }
+    }
+    let mut ordered = Vec::with_capacity(ordered_ids.len());
+    for sid in ordered_ids {
+        if let Some(row) = by_id.remove(sid) {
+            ordered.push(row);
+        }
+    }
+    Ok(ordered)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_token_measurement_summary(
+    measurement_id: String,
+    span_id: Option<String>,
+    evidence_level: String,
+    provider: Option<String>,
+    model_id: Option<String>,
+    response_id: Option<String>,
+    tokenizer_id: Option<String>,
+    tokenizer_version: Option<String>,
+    tok_exact_raw: Option<i64>,
+    uncached: Option<i64>,
+    cache_read: Option<i64>,
+    cache_write: Option<i64>,
+    output: Option<i64>,
+    prov_total_in: Option<i64>,
+    derived_total_in: Option<i64>,
+    prov_total: Option<i64>,
+    ctx_retrieved: Option<i64>,
+    ctx_excluded: Option<i64>,
+    usage_sha256: String,
+    measured_at: String,
+) -> Result<TokenMeasurementSummary, InsightsStoreError> {
+    let exact = match tok_exact_raw {
+        None => None,
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(other) => {
+            return Err(InsightsStoreError::CorruptedDatabase(format!(
+                "Invalid tokenizer_is_exact ({other})"
+            )));
+        }
+    };
+    Ok(TokenMeasurementSummary {
+        measurement_id,
+        span_id,
+        evidence_level,
+        provider,
+        model_id,
+        response_id,
+        tokenizer_id,
+        tokenizer_version,
+        tokenizer_is_exact: exact,
+        uncached_input_tokens: uncached
+            .map(|v| u64_from_i64(v, "uncached_input_tokens"))
+            .transpose()?,
+        cache_read_input_tokens: cache_read
+            .map(|v| u64_from_i64(v, "cache_read_input_tokens"))
+            .transpose()?,
+        cache_write_input_tokens: cache_write
+            .map(|v| u64_from_i64(v, "cache_write_input_tokens"))
+            .transpose()?,
+        output_tokens: output
+            .map(|v| u64_from_i64(v, "output_tokens"))
+            .transpose()?,
+        provider_reported_total_input_tokens: prov_total_in
+            .map(|v| u64_from_i64(v, "provider_reported_total_input_tokens"))
+            .transpose()?,
+        derived_total_input_tokens: derived_total_in
+            .map(|v| u64_from_i64(v, "derived_total_input_tokens"))
+            .transpose()?,
+        provider_reported_total_tokens: prov_total
+            .map(|v| u64_from_i64(v, "provider_reported_total_tokens"))
+            .transpose()?,
+        context_retrieved_tokens: ctx_retrieved
+            .map(|v| u64_from_i64(v, "context_retrieved_tokens"))
+            .transpose()?,
+        context_excluded_tokens: ctx_excluded
+            .map(|v| u64_from_i64(v, "context_excluded_tokens"))
+            .transpose()?,
+        usage_sha256,
+        measured_at,
+    })
 }
 
 fn build_session_detail_from_conn(
@@ -1456,24 +1779,24 @@ fn build_session_detail_from_conn(
     let sid = session.session_id.clone();
     let overhead_ms = query_session_effective_overhead_ms(conn, &sid)?;
 
-    let spans_total: u64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM insights_spans WHERE session_id = ?1",
-            params![sid],
-            |r| r.get::<_, i64>(0),
-        )
-        .map(|c| c.max(0) as u64)?;
+    let spans_total: u64 = sql_query_row(
+        conn,
+        "SELECT COUNT(*) FROM insights_spans WHERE session_id = ?1",
+        params![sid],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|c| c.max(0) as u64)?;
     let mcp_sql = format!(
         "SELECT COUNT(*) FROM insights_spans WHERE session_id = ?1 AND {ENGRAM_MCP_CALL_SQL_PREDICATE}"
     );
-    let mcp_call_count: u64 = conn
-        .query_row(&mcp_sql, params![sid], |r| r.get::<_, i64>(0))
+    let mcp_call_count: u64 = sql_query_row(conn, &mcp_sql, params![sid], |r| r.get::<_, i64>(0))
         .map(|c| c.max(0) as u64)?;
     if span_limit == 0 {
         return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
     }
     let lim = span_limit.min(10_000) as i64;
-    let mut span_stmt = conn.prepare(
+    let mut span_stmt = sql_prepare(
+        conn,
         "SELECT span_id, parent_span_id, span_kind, tool_name, origin, status,
                 error_code, started_at, ended_at, duration_ms, is_engram_overhead,
                 payload_bytes, evidence_level, source_kind
@@ -1523,7 +1846,8 @@ fn build_session_detail_from_conn(
         })
         .collect::<Result<Vec<_>, InsightsStoreError>>()?;
 
-    let mut tok_stmt = conn.prepare(
+    let mut tok_stmt = sql_prepare(
+        conn,
         "SELECT measurement_id, span_id, evidence_level, provider, model_id, response_id,
                 tokenizer_id, tokenizer_version, tokenizer_is_exact,
                 uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
@@ -1563,80 +1887,26 @@ fn build_session_detail_from_conn(
     let token_measurements: Vec<TokenMeasurementSummary> = tok_raw
         .into_iter()
         .map(|t| {
-            let exact = match t.8 {
-                None => None,
-                Some(0) => Some(false),
-                Some(1) => Some(true),
-                Some(other) => {
-                    return Err(InsightsStoreError::CorruptedDatabase(format!(
-                        "Invalid tokenizer_is_exact ({other})"
-                    )));
-                }
-            };
-            Ok(TokenMeasurementSummary {
-                measurement_id: t.0,
-                span_id: t.1,
-                evidence_level: t.2,
-                provider: t.3,
-                model_id: t.4,
-                response_id: t.5,
-                tokenizer_id: t.6,
-                tokenizer_version: t.7,
-                tokenizer_is_exact: exact,
-                uncached_input_tokens: t
-                    .9
-                    .map(|v| u64_from_i64(v, "uncached_input_tokens"))
-                    .transpose()?,
-                cache_read_input_tokens: t
-                    .10
-                    .map(|v| u64_from_i64(v, "cache_read_input_tokens"))
-                    .transpose()?,
-                cache_write_input_tokens: t
-                    .11
-                    .map(|v| u64_from_i64(v, "cache_write_input_tokens"))
-                    .transpose()?,
-                output_tokens: t.12.map(|v| u64_from_i64(v, "output_tokens")).transpose()?,
-                provider_reported_total_input_tokens: t
-                    .13
-                    .map(|v| u64_from_i64(v, "provider_reported_total_input_tokens"))
-                    .transpose()?,
-                derived_total_input_tokens: t
-                    .14
-                    .map(|v| u64_from_i64(v, "derived_total_input_tokens"))
-                    .transpose()?,
-                provider_reported_total_tokens: t
-                    .15
-                    .map(|v| u64_from_i64(v, "provider_reported_total_tokens"))
-                    .transpose()?,
-                context_retrieved_tokens: t
-                    .16
-                    .map(|v| u64_from_i64(v, "context_retrieved_tokens"))
-                    .transpose()?,
-                context_excluded_tokens: t
-                    .17
-                    .map(|v| u64_from_i64(v, "context_excluded_tokens"))
-                    .transpose()?,
-                usage_sha256: t.18,
-                measured_at: t.19,
-            })
+            parse_token_measurement_summary(
+                t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11, t.12, t.13, t.14,
+                t.15, t.16, t.17, t.18, t.19,
+            )
         })
         .collect::<Result<Vec<_>, InsightsStoreError>>()?;
 
     let cost_sql = format!(
-        "SELECT {COST_RECORD_SELECT_COLS}
+        "SELECT {JOINED_COST_RECORD_SELECT_COLS}
          FROM insights_cost_records c
+         LEFT JOIN insights_token_measurements m ON m.measurement_id = c.measurement_id
          WHERE c.session_id = ?1
          ORDER BY c.measured_at ASC, c.cost_id ASC"
     );
-    let mut cost_stmt = conn.prepare(&cost_sql)?;
-    let cost_raw = cost_stmt
-        .query_map(params![sid], read_raw_cost_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut cost_records: Vec<CostRecordSummary> = Vec::with_capacity(cost_raw.len());
-    for raw_row in cost_raw {
-        cost_records.push(validate_and_project_cost_row(
-            conn,
-            raw_row,
+    let mut cost_stmt = sql_prepare(conn, &cost_sql)?;
+    let cost_iter = cost_stmt.query_map(params![sid], read_joined_cost_row)?;
+    let mut cost_records: Vec<CostRecordSummary> = Vec::new();
+    for raw_row in cost_iter {
+        cost_records.push(validate_and_project_joined_cost_row(
+            raw_row?,
             seen_invoice_bindings,
         )?);
     }
@@ -1653,6 +1923,281 @@ fn build_session_detail_from_conn(
         token_measurements,
         cost_records,
     })
+}
+
+fn build_session_details_batched(
+    conn: &Connection,
+    sessions: Vec<StoredSessionSummary>,
+    span_limit: usize,
+    include_spans: bool,
+    seen_invoice_bindings: &mut BTreeSet<(String, String, String)>,
+) -> Result<Vec<SessionDetailReport>, InsightsStoreError> {
+    if span_limit == 0 {
+        return Err(InsightsStoreError::Validation("limit must be >= 1".into()));
+    }
+    if sessions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lim = span_limit.min(10_000);
+    let mut out = Vec::with_capacity(sessions.len());
+    let mut iter = sessions.into_iter().peekable();
+    while iter.peek().is_some() {
+        let mut chunk_sessions = Vec::with_capacity(READ_SQL_BATCH_SIZE);
+        for _ in 0..READ_SQL_BATCH_SIZE {
+            match iter.next() {
+                Some(s) => chunk_sessions.push(s),
+                None => break,
+            }
+        }
+        let ph = sql_placeholders(chunk_sessions.len());
+        let binds: Vec<rusqlite::types::Value> = chunk_sessions
+            .iter()
+            .map(|s| rusqlite::types::Value::Text(s.session_id.clone()))
+            .collect();
+
+        let mut spans_total_map: HashMap<String, u64> =
+            HashMap::with_capacity(chunk_sessions.len());
+        let mut mcp_calls_map: HashMap<String, u64> = HashMap::with_capacity(chunk_sessions.len());
+        let mut overhead_rows_map: HashMap<String, Vec<RawOverheadSpanRow>> =
+            HashMap::with_capacity(chunk_sessions.len());
+        let mut spans_map: HashMap<String, Vec<SpanSummary>> = HashMap::new();
+
+        if include_spans {
+            let span_sql = format!(
+                "SELECT session_id, span_id, parent_span_id, span_kind, tool_name, origin, status,
+                        error_code, started_at, ended_at, duration_ms, is_engram_overhead,
+                        payload_bytes, evidence_level, source_kind
+                 FROM insights_spans
+                 WHERE session_id IN ({ph})
+                 ORDER BY session_id ASC, started_at ASC, span_id ASC"
+            );
+            let mut span_stmt = sql_prepare(conn, &span_sql)?;
+            let span_rows =
+                span_stmt.query_map(rusqlite::params_from_iter(binds.clone()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, String>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<f64>>(10)?,
+                        r.get::<_, i64>(11)? != 0,
+                        r.get::<_, Option<i64>>(12)?,
+                        r.get::<_, String>(13)?,
+                        r.get::<_, String>(14)?,
+                    ))
+                })?;
+            for item in span_rows {
+                let (
+                    sid,
+                    span_id,
+                    parent_span_id,
+                    span_kind,
+                    tool_name,
+                    origin,
+                    status,
+                    error_code,
+                    started_at,
+                    ended_at,
+                    duration_ms,
+                    is_engram_overhead,
+                    payload_bytes,
+                    evidence_level,
+                    source_kind,
+                ) = item?;
+                *spans_total_map.entry(sid.clone()).or_insert(0) += 1;
+                if span_kind == "mcp_call" && origin == "engram_mcp" {
+                    *mcp_calls_map.entry(sid.clone()).or_insert(0) += 1;
+                }
+                overhead_rows_map
+                    .entry(sid.clone())
+                    .or_default()
+                    .push(RawOverheadSpanRow {
+                        span_id: span_id.clone(),
+                        parent_span_id: parent_span_id.clone(),
+                        is_engram_overhead,
+                        duration_ms,
+                    });
+                let vec = spans_map.entry(sid).or_default();
+                if vec.len() < lim {
+                    vec.push(SpanSummary {
+                        span_id,
+                        parent_span_id,
+                        span_kind,
+                        tool_name,
+                        origin,
+                        status,
+                        error_code: error_code.map(|c| redact_diagnostic(&c)),
+                        started_at,
+                        ended_at,
+                        duration_ms,
+                        is_engram_overhead,
+                        payload_bytes: payload_bytes
+                            .map(|n| u64_from_i64(n, "payload_bytes"))
+                            .transpose()?,
+                        evidence_level,
+                        source_kind,
+                    });
+                }
+            }
+        } else {
+            let span_sql = format!(
+                "SELECT session_id, span_id, parent_span_id, span_kind, origin,
+                        is_engram_overhead, duration_ms
+                 FROM insights_spans
+                 WHERE session_id IN ({ph})"
+            );
+            let mut span_stmt = sql_prepare(conn, &span_sql)?;
+            let span_rows =
+                span_stmt.query_map(rusqlite::params_from_iter(binds.clone()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, i64>(5)? != 0,
+                        r.get::<_, Option<f64>>(6)?,
+                    ))
+                })?;
+            for item in span_rows {
+                let (
+                    sid,
+                    span_id,
+                    parent_span_id,
+                    span_kind,
+                    origin,
+                    is_engram_overhead,
+                    duration_ms,
+                ) = item?;
+                *spans_total_map.entry(sid.clone()).or_insert(0) += 1;
+                if span_kind == "mcp_call" && origin == "engram_mcp" {
+                    *mcp_calls_map.entry(sid.clone()).or_insert(0) += 1;
+                }
+                overhead_rows_map
+                    .entry(sid)
+                    .or_default()
+                    .push(RawOverheadSpanRow {
+                        span_id,
+                        parent_span_id,
+                        is_engram_overhead,
+                        duration_ms,
+                    });
+            }
+        }
+
+        let mut tokens_map: HashMap<String, Vec<TokenMeasurementSummary>> =
+            HashMap::with_capacity(chunk_sessions.len());
+        let tok_sql = format!(
+            "SELECT session_id, measurement_id, span_id, evidence_level, provider, model_id, response_id,
+                    tokenizer_id, tokenizer_version, tokenizer_is_exact,
+                    uncached_input_tokens, cache_read_input_tokens, cache_write_input_tokens,
+                    output_tokens, provider_reported_total_input_tokens,
+                    derived_total_input_tokens, provider_reported_total_tokens,
+                    context_retrieved_tokens, context_excluded_tokens, usage_sha256, measured_at
+             FROM insights_token_measurements
+             WHERE session_id IN ({ph})
+             ORDER BY session_id ASC, measured_at ASC, measurement_id ASC"
+        );
+        let mut tok_stmt = sql_prepare(conn, &tok_sql)?;
+        let tok_rows = tok_stmt.query_map(rusqlite::params_from_iter(binds.clone()), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<i64>>(9)?,
+                    r.get::<_, Option<i64>>(10)?,
+                    r.get::<_, Option<i64>>(11)?,
+                    r.get::<_, Option<i64>>(12)?,
+                    r.get::<_, Option<i64>>(13)?,
+                    r.get::<_, Option<i64>>(14)?,
+                    r.get::<_, Option<i64>>(15)?,
+                    r.get::<_, Option<i64>>(16)?,
+                    r.get::<_, Option<i64>>(17)?,
+                    r.get::<_, Option<i64>>(18)?,
+                    r.get::<_, String>(19)?,
+                    r.get::<_, String>(20)?,
+                ),
+            ))
+        })?;
+        for item in tok_rows {
+            let (sid, t) = item?;
+            let summary = parse_token_measurement_summary(
+                t.0, t.1, t.2, t.3, t.4, t.5, t.6, t.7, t.8, t.9, t.10, t.11, t.12, t.13, t.14,
+                t.15, t.16, t.17, t.18, t.19,
+            )?;
+            tokens_map.entry(sid).or_default().push(summary);
+        }
+
+        let mut costs_raw_map: HashMap<String, Vec<JoinedCostRow>> =
+            HashMap::with_capacity(chunk_sessions.len());
+        let cost_sql = format!(
+            "SELECT {JOINED_COST_RECORD_SELECT_COLS}
+             FROM insights_cost_records c
+             LEFT JOIN insights_token_measurements m ON m.measurement_id = c.measurement_id
+             WHERE c.session_id IN ({ph})
+             ORDER BY c.session_id ASC, c.measured_at ASC, c.cost_id ASC"
+        );
+        let mut cost_stmt = sql_prepare(conn, &cost_sql)?;
+        let cost_rows =
+            cost_stmt.query_map(rusqlite::params_from_iter(binds), read_joined_cost_row)?;
+        for item in cost_rows {
+            let raw = item?;
+            costs_raw_map
+                .entry(raw.session_id.clone())
+                .or_default()
+                .push(raw);
+        }
+
+        for session in chunk_sessions {
+            let sid = &session.session_id;
+            let overhead_ms = match overhead_rows_map.get(sid) {
+                Some(rows) => compute_effective_overhead_ms(rows, sid)?,
+                None => None,
+            };
+            let spans_total = spans_total_map.get(sid).copied().unwrap_or(0);
+            let mcp_call_count = mcp_calls_map.get(sid).copied().unwrap_or(0);
+            let spans = if include_spans {
+                spans_map.remove(sid).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let spans_truncated = include_spans && (spans.len() as u64) < spans_total;
+            let token_measurements = tokens_map.remove(sid).unwrap_or_default();
+            let raw_costs = costs_raw_map.remove(sid).unwrap_or_default();
+            let mut cost_records = Vec::with_capacity(raw_costs.len());
+            for raw_row in raw_costs {
+                cost_records.push(validate_and_project_joined_cost_row(
+                    raw_row,
+                    seen_invoice_bindings,
+                )?);
+            }
+            out.push(SessionDetailReport {
+                schema_version: STATS_REPORT_SCHEMA_VERSION.to_string(),
+                session,
+                effective_engram_overhead_ms: overhead_ms,
+                spans_total,
+                mcp_call_count,
+                spans_truncated,
+                spans,
+                token_measurements,
+                cost_records,
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) fn query_sessions_bounded(
@@ -1702,9 +2247,9 @@ pub(crate) fn query_sessions_bounded(
     // deferred read snapshot whether `since` is supplied or omitted, so mixed stored
     // RFC-3339 forms (`+00:00`, `Micros Z`, `Nanos Z`, non-UTC offsets) never misorder,
     // skew pagination pages, or race with concurrent writers.
-    let tx = conn.unchecked_transaction()?;
+    let tx = sql_unchecked_tx(conn)?;
     let key_sql = format!("SELECT session_id, started_at FROM insights_sessions{where_sql}");
-    let mut key_stmt = tx.prepare(&key_sql)?;
+    let mut key_stmt = sql_prepare(&tx, &key_sql)?;
     let key_params: Vec<rusqlite::types::Value> = binds
         .into_iter()
         .map(rusqlite::types::Value::Text)
@@ -1732,17 +2277,16 @@ pub(crate) fn query_sessions_bounded(
     }
     parsed_keys.sort_by(|(da, sa), (db, sb)| da.cmp(db).then_with(|| sa.cmp(sb)));
     let total = parsed_keys.len() as u64;
-    let page_keys: Vec<(DateTime<Utc>, String)> =
-        parsed_keys.into_iter().skip(offset).take(lim).collect();
-    if page_keys.is_empty() {
+    let page_ids: Vec<String> = parsed_keys
+        .into_iter()
+        .skip(offset)
+        .take(lim)
+        .map(|(_, sid)| sid)
+        .collect();
+    if page_ids.is_empty() {
         return Ok((total, Vec::new()));
     }
-    let mut sessions = Vec::with_capacity(page_keys.len());
-    for (_, sid) in page_keys {
-        if let Some(row) = load_session_row_from_conn(&tx, &sid)? {
-            sessions.push(row);
-        }
-    }
+    let sessions = load_session_rows_chunked(&tx, &page_ids)?;
     Ok((total, sessions))
 }
 
@@ -1801,8 +2345,9 @@ pub fn session_detail(
         Some(id) => load_session_row_from_conn(&conn, id)?
             .ok_or_else(|| InsightsStoreError::NotFound(format!("Session '{id}'")))?,
         None => {
-            let tx = conn.unchecked_transaction()?;
-            let mut stmt = tx.prepare("SELECT session_id, started_at FROM insights_sessions")?;
+            let tx = sql_unchecked_tx(&conn)?;
+            let mut stmt =
+                sql_prepare(&tx, "SELECT session_id, started_at FROM insights_sessions")?;
             let mut latest: Option<(DateTime<Utc>, String)> = None;
             for item in
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -1919,26 +2464,26 @@ pub fn compare_persisted_sessions(
                 String,
                 Option<String>,
             );
-            let row: Option<StoredPairRow> = conn
-                .query_row(
-                    "SELECT control_session_id, treatment_session_id, task_id, repo_revision,
-                            model_id, config_digest, compatibility_status, incompatibility_reasons_json
-                     FROM insights_comparison_pairs WHERE pair_id = ?1",
-                    params![control_or_pair_id],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                            r.get(7)?,
-                        ))
-                    },
-                )
-                .optional()?;
+            let row: Option<StoredPairRow> = sql_query_row(
+                &conn,
+                "SELECT control_session_id, treatment_session_id, task_id, repo_revision,
+                        model_id, config_digest, compatibility_status, incompatibility_reasons_json
+                 FROM insights_comparison_pairs WHERE pair_id = ?1",
+                params![control_or_pair_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
             let (c, t, task_id, repo_rev, model_id, config_digest, compat_status, reasons_json) =
                 row.ok_or_else(|| {
                     InsightsStoreError::NotFound(format!(
@@ -2616,15 +3161,13 @@ pub fn export_stats_filtered(
                 limit,
             )?;
             let mut seen_invoice_bindings = BTreeSet::new();
-            let mut dets = Vec::with_capacity(rows.len());
-            for row in rows {
-                dets.push(build_session_detail_from_conn(
-                    &conn,
-                    row,
-                    10_000,
-                    &mut seen_invoice_bindings,
-                )?);
-            }
+            let dets = build_session_details_batched(
+                &conn,
+                rows,
+                10_000,
+                fmt == "json",
+                &mut seen_invoice_bindings,
+            )?;
             const MAX_EXPORT_AGENT_EVENTS: usize = 100_000;
             let (opt_agent, opt_trunc) = if fmt == "json" {
                 let selected_ids: BTreeSet<&str> =
@@ -2651,6 +3194,7 @@ pub fn export_stats_filtered(
         }
     };
 
+    let sessions_exported = details.len();
     let bytes = if fmt == "json" {
         let bundle = StatsExportBundle {
             schema_version: STATS_EXPORT_SCHEMA_VERSION.to_string(),
@@ -2660,14 +3204,15 @@ pub fn export_stats_filtered(
             total_matching_sessions: total_matching,
             offset,
             limit: limit.clamp(1, 1000),
-            sessions: details.clone(),
+            sessions: details,
             agent_events,
             agent_events_truncated,
         };
         serde_json::to_vec_pretty(&bundle)
             .map_err(|e| InsightsStoreError::Validation(e.to_string()))?
     } else {
-        let mut csv = String::from(
+        let mut csv = String::with_capacity(sessions_exported.saturating_mul(256).max(512));
+        csv.push_str(
             "schema_version,record_type,session_id,repo_id,runtime_id,status,incomplete_reason,started_at,ended_at,e2e_duration_ms,dropped_events_count,effective_engram_overhead_ms,span_count,mcp_call_count,evidence_level,source_kind,provider,model_id,uncached_input_tokens,cache_read_input_tokens,cache_write_input_tokens,output_tokens,derived_total_input_tokens,provider_reported_total_tokens,currency,estimated_total_cost_micros,estimated_unavailable_reason,cost_evidence,is_estimate,invoice_verified,provider_billed_cost_micros,billing_amount_trust_boundary,pricing_source,usage_sha256,pricing_sha256,measured_at\n",
         );
         for d in &details {
@@ -2843,7 +3388,7 @@ pub fn export_stats_filtered(
         schema_version: STATS_EXPORT_SCHEMA_VERSION.to_string(),
         format: fmt,
         output_path: target.display().to_string(),
-        sessions_exported: details.len(),
+        sessions_exported,
         bytes_written,
     })
 }
@@ -2964,6 +3509,7 @@ pub fn set_insights_enabled(
     let out =
         serde_yaml::to_string(&doc).map_err(|e| InsightsStoreError::Validation(e.to_string()))?;
     atomic_write_bytes(&yaml_path, out.as_bytes(), true)?;
+    InsightsConfig::invalidate_cache(root);
     Ok(insights_status(root))
 }
 

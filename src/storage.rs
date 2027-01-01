@@ -1040,6 +1040,10 @@ mod git_changed_tests {
 
     #[test]
     fn test_is_absent_git_repo_error_respects_git_env_overrides() {
+        const CHILD_FLAG: &str = "ENGRAM_TEST_ENV_OVERRIDE_CHILD";
+        const TEST_NAME: &str =
+            "storage::git_changed_tests::test_is_absent_git_repo_error_respects_git_env_overrides";
+
         let dir = std::env::temp_dir().join(format!(
             "engram_env_override_test_{}_{}",
             std::process::id(),
@@ -1051,14 +1055,46 @@ mod git_changed_tests {
             Some(128),
             "fatal: not a git repository (or any of the parent directories): .git\n".to_string(),
         );
-        assert!(is_absent_git_repo_error(&dir, &fake_err));
 
-        for var in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
-            // SAFETY: Single-threaded test module check; restore immediately after assertion.
-            unsafe { env::set_var(var, dir.join("missing")) };
+        if let Ok(mode) = env::var(CHILD_FLAG) {
             let absent = is_absent_git_repo_error(&dir, &fake_err);
-            unsafe { env::remove_var(var) };
-            assert!(!absent, "{var} override must prevent absent-repo fallback");
+            let _ = fs::remove_dir_all(&dir);
+            if mode == "NONE" {
+                assert!(
+                    absent,
+                    "plain non-Git directory with no Git env overrides must allow absent-repo fallback"
+                );
+            } else {
+                assert!(!absent, "{mode} override must prevent absent-repo fallback");
+            }
+            return;
+        }
+
+        let exe = env::current_exe().unwrap();
+        let override_val = dir.join("missing");
+        for mode in ["NONE", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] {
+            let mut cmd = Command::new(&exe);
+            cmd.args(["--exact", TEST_NAME])
+                .env(CHILD_FLAG, mode)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_COMMON_DIR");
+            if mode != "NONE" {
+                cmd.env(mode, &override_val);
+            }
+            let out = cmd.output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if !out.status.success()
+                || !stdout.contains("1 passed; 0 failed")
+                || !stdout.contains(&format!("test {TEST_NAME} ... ok"))
+            {
+                let _ = fs::remove_dir_all(&dir);
+                panic!(
+                    "child check failed for mode={mode} status={:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                    out.status
+                );
+            }
         }
         let _ = fs::remove_dir_all(&dir);
     }

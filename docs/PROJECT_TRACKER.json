@@ -29,8 +29,8 @@
   "r11_7_candidate_binary_sha256": "C3CFD92082B94C20954EA936AAC40AF1A7C087061F513D380429BB4C08DDF7A7",
   "r11_8_head_commit": "dfb8af363a3051b1fd3975676041df8eb2efe802",
   "r11_9_head_commit": "7d59a6608d886d3a735927727199b046fd50a1f5",
-  "current_phase": "V162_TRACKER_CONSISTENCY_MERGED_POST_MERGE_CI_INFRA_BLOCKED (PR #11 merged at 7f4fc7ae; PR #12 merged at 11e982ed; post-merge CI run 52567987557 attempt 2: 5/6 success, macOS Intel cancelled twice before execution on hosted-runner capacity; v1.6.2 candidate not tagged or published)",
-  "maintenance_verdict": "V162_POST_PR12_CI_INFRA_BLOCKED_ON_MACOS_INTEL",
+  "current_phase": "V162_CANDIDATE_READY_FOR_OWNER_RELEASE_AUTHORIZATION",
+  "maintenance_verdict": "V162_CANDIDATE_READY_FOR_OWNER_RELEASE_AUTHORIZATION",
   "governance_statuses": {
     "implementation_status": "VERIFIED_NO_CHANGES_SINCE_R11_7",
     "historical_benchmark_acceptance": "VIEW_A_NOT_MET_7_OF_12",
@@ -66,9 +66,15 @@
     "cp3_authorization_status": "CONSUMED_SINGLE_SHOT_p9-cp3-20261222-001",
     "master_tracker": "docs/ENGRAM_COMPLETION_MASTER.json",
     "prior_v1_6_0_release_status": "ENGRAM_V1_6_STABLE_RELEASED",
-    "release_status": "V1_6_2_CANDIDATE_MERGED_POST_PR12_CI_MACOS_INTEL_INFRA_BLOCKED_NOT_TAGGED_OR_PUBLISHED"
+    "release_status": "V162_CANDIDATE_READY_FOR_OWNER_RELEASE_AUTHORIZATION",
+    "historical_archives": [
+      "docs/ENGRAM_COMPLETION_MASTER.md",
+      "docs/ENGRAM_COMPLETION_MASTER.json",
+      "docs/roadmap/ENGRAM_V1_6_EXECUTION_ROADMAP_AND_METRICS.md",
+      "docs/governance/KNOWN_LIMITATIONS_REGISTER.md"
+    ]
   },
-  "last_verified_date": "2026-12-30",
+  "last_verified_date": "2027-01-01",
   "work_items": [
     {
       "id": "P0-01",
@@ -1068,10 +1074,123 @@
         "identical_tree_prior_macos_intel_pass": "job 162639503451 on tree f6f85474fb0e31d514f3d928683e3a04196b113e (PR #12 run 52548431185 attempt 3)",
         "cross_platform_verification_note": "Not a complete 6/6 post-merge pass; macOS Intel remained unexecuted on 11e982ed due to hosted-runner acquisition limits."
       },
-      "next_action": "PR #12 is merged. Post-merge macOS Intel verification remains infrastructure-blocked after two hosted-runner acquisition cancellations; preserve the limitation and reassess release readiness separately. Do not claim complete post-merge cross-platform verification."
+      "next_action": "Historical PR #12 record preserved unchanged. Superseded as current main verification by runs 52742312266 (PR #13), 52923790243 (PR #14), and 53122352870 (PR #15), all 6/6 success."
+    },
+    {
+      "id": "PR13-POST-PR12-TRACKER",
+      "phase": "v1.6.2-TrackerSync",
+      "description": "Correct post-PR-#12 tracker and CI status documentation recording historical run 52567987557.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "related_commit": "919e674e274844118ecf737e72d03936336ab314",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/13",
+      "branch": "docs/v1.6.2-post-pr12-tracker-correction",
+      "head_commit": "aa47dadd9d2109e8366530e0b88d54f9a6f69807",
+      "base_commit": "11e982edadd676bde00ee63364465655ffb27b4c",
+      "merged_at": "2026-12-30T11:39:50Z",
+      "commits": [
+        "852d65d2ebc795d05e4916d9ead257a884df980f",
+        "aa47dadd9d2109e8366530e0b88d54f9a6f69807"
+      ],
+      "affected_files": [
+        "docs/KNOWN_LIMITATIONS_REGISTER.md",
+        "docs/PROJECT_TRACKER.json",
+        "docs/PROJECT_TRACKER.md",
+        "docs/ROADMAP.md"
+      ],
+      "test_results": "Post-merge Cross-Platform CI run 52742312266 completed 6/6 success (incl. macOS Intel, superseding PR #12 run 52567987557).",
+      "post_merge_ci_run_52742312266": {
+        "head_sha": "919e674e274844118ecf737e72d03936336ab314",
+        "overall_conclusion": "success",
+        "jobs_passed": "6/6"
+      },
+      "next_action": "None (merged into main; historical PR #12 record retained)."
+    },
+    {
+      "id": "PR14-LIM-EI4",
+      "phase": "LIM-EI4",
+      "description": "Implement bounded 64-entry LRU InsightsConfig caching, dynamic kill-switch pre-check, generation-counter race protection, centralized SQL reader instrumentation, LEFT JOIN cost validation, single-pass summaries, 500-session chunking, and streaming exports.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "related_commit": "a408650f2bf0db23fcf5ba21ec6840dbde484516",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/14",
+      "branch": "feat/p1-lim-ei4-config-cache-db-scaling",
+      "head_commit": "beb3b1b7bd44582aee12949e3a573758a8f49ad0",
+      "base_commit": "919e674e274844118ecf737e72d03936336ab314",
+      "merged_at": "2026-12-31T07:29:34Z",
+      "commits": [
+        "beb3b1b7bd44582aee12949e3a573758a8f49ad0"
+      ],
+      "affected_files": [
+        "src/insights/agent_report.rs",
+        "src/insights/config.rs",
+        "src/insights/report.rs",
+        "src/insights/store.rs",
+        "tests/lim_ei4_benchmark.rs",
+        "tests/lim_ei4_env_killswitch_test.rs",
+        "tests/lim_ei4_test.rs"
+      ],
+      "test_results": "PR #14 checks 7/7 success; fmt=0; clippy -D warnings=0; cargo test --locked 103 suites / 1,004 passed / 0 failed / 1 ignored (bench_lim_ei4_all); release bin 23,966,720 bytes; post-merge CI run 52923790243 6/6 success. Synthetic 10k-record Windows DB SQL ops: summary 6012->9, --since 3132->9, list 105->6, detail 16->10, JSON 13008->16, CSV 13005->13; balanced speedups 2.67x-12.04x, aged hit 2.75x, warm absent 1.74x, PeakWorkingSet64 34.31->28.44 MiB.",
+      "disclosed_limitations": [
+        "Single Windows NTFS synthetic benchmark only; Linux/macOS performance unmeasured.",
+        "Neutral/slower ops: cold present 0.99x, cold absent 0.86x (~65 us overhead), session list 1.00x, session detail 1.02x.",
+        "Same-size mtime-preserving external rewrites >2s after prior write may evade stat-only checks on filesystems without usable ctime.",
+        "Centralized SQL counter covers sql_prepare/sql_query_row/sql_unchecked_tx, not implicit ROLLBACK on drop or write-path DDL/DML."
+      ],
+      "post_merge_ci_run_52923790243": {
+        "head_sha": "a408650f2bf0db23fcf5ba21ec6840dbde484516",
+        "overall_conclusion": "success",
+        "jobs_passed": "6/6"
+      },
+      "next_action": "None (LIM-EI4 closed on main with documented benchmark disclosures)."
+    },
+    {
+      "id": "PR15-GIT-FAIL-CLOSED",
+      "phase": "Git Fail-Closed",
+      "description": "Fix porcelain v1 -z rename/copy old_path parsing, fail closed on Git status and diff errors across guard/postflight/recovery/MCP/incremental-analysis paths, and isolate GIT_* env override unit tests in child processes.",
+      "priority": "P1",
+      "status": "VERIFIED",
+      "related_commit": "af2e927c46ba422bc6abf511847cda44a9796474",
+      "pull_request": "https://github.com/code-amalps/Engram/pull/15",
+      "branch": "fix/git-changed-porcelain-fail-closed",
+      "head_commit": "57bbdadfa397c04ad342e8a28094e12aa39cd6cf",
+      "base_commit": "a408650f2bf0db23fcf5ba21ec6840dbde484516",
+      "merged_at": "2027-01-01T09:56:56Z",
+      "commits": [
+        "425fe1f46df832b35a289d3ae3685717f63ace67",
+        "13c0bdf431f4e975792000dc8d0e7770fbefa08d",
+        "57bbdadfa397c04ad342e8a28094e12aa39cd6cf"
+      ],
+      "affected_files": [
+        "src/flywheel.rs",
+        "src/guard.rs",
+        "src/incremental.rs",
+        "src/mcp.rs",
+        "src/recovery.rs",
+        "src/storage.rs",
+        "tests/git_changed_correctness_test.rs",
+        "tests/post_v161_closure_test.rs"
+      ],
+      "test_results": "PR #15 checks 7/7 success; fmt=0; clippy -D warnings=0; cargo test --locked 104 suites / 1,020 passed / 0 failed / 1 ignored (bench_lim_ei4_all); release bin 23,977,472 bytes; post-merge CI run 53122352870 6/6 success.",
+      "disclosed_limitations": [
+        "src/storage.rs::revision() (752-775) and src/incremental.rs:450-454 raw storage::git(...) calls remain untouched (metadata/provenance only).",
+        "No subprocess timeout added to try_git_changed_with_bin / try_git_diff_name_only_z.",
+        "Copy (C) two-record parsing covered by parser unit tests only (tested git 2.55.0.windows.5 emitted A for staged copies).",
+        "Broken .git symlink assertion skips on Windows without symlink privilege (runs unconditionally on Unix CI)."
+      ],
+      "post_merge_ci_run_53122352870": {
+        "head_sha": "af2e927c46ba422bc6abf511847cda44a9796474",
+        "overall_conclusion": "success",
+        "jobs_passed": "6/6"
+      },
+      "next_action": "Await V162-DOC-SYNC merge and separate owner authorization to tag and publish v1.6.2."
     }
   ],
   "verified_pr11_merge_commit": "7f4fc7ae5eb51d3e12b95f24012fb00e34b0faaa",
   "verified_pr12_merge_commit": "11e982edadd676bde00ee63364465655ffb27b4c",
-  "verified_main_baseline_tree": "f6f85474fb0e31d514f3d928683e3a04196b113e"
+  "verified_pr13_merge_commit": "919e674e274844118ecf737e72d03936336ab314",
+  "verified_pr14_merge_commit": "a408650f2bf0db23fcf5ba21ec6840dbde484516",
+  "verified_pr15_merge_commit": "af2e927c46ba422bc6abf511847cda44a9796474",
+  "verified_main_baseline_commit": "af2e927c46ba422bc6abf511847cda44a9796474",
+  "verified_main_baseline_tree": "94122dc82234542ea47daacb48c00ce3fe3ec89c"
 }

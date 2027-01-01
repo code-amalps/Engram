@@ -8,7 +8,7 @@
 
 **Local engineering memory, AST dependency intelligence, and deterministic change-boundary governance for AI coding agents — with zero cloud dependencies and zero outbound telemetry.** *(Optional local-only Efficiency Insights tracking in `v1.6.2` is disabled by default.)*
 
-> **Release status (`v1.6.2` candidate):** Release candidate prepared on verified `main` ([`d1921521`](https://github.com/code-amalps/Engram/commit/d1921521366e9398595b0cd2e9e6dbeed1529b3c), PRs #6–#10 merged), adding validation hot-path improvements, hardened Windows installer UX, opt-in local Efficiency Insights (Phases 1–5.1), MCP/storage closure tests, and release CycloneDX 1.5 SBOM automation. Official `v1.6.2` binary archives and `SHA256SUMS` are published on [GitHub Releases](https://github.com/code-amalps/Engram/releases) upon tag publication; until `v1.6.2` is published, [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70`) remains the most recent published archive.
+> **Release status (`v1.6.2` candidate):** Release candidate prepared on verified `main` ([`af2e927c`](https://github.com/code-amalps/Engram/commit/af2e927c46ba422bc6abf511847cda44a9796474), PRs #6–#15 merged), adding validation hot-path improvements, hardened Windows installer UX, opt-in local Efficiency Insights (Phases 1–5.1), MCP/storage closure tests, CycloneDX 1.5 SBOM release automation, `InsightsConfig` caching and large-DB SQL read scaling (PR #14 / `LIM-EI4`), and porcelain `-z` rename/copy parsing with fail-closed Git status/diff handling (PR #15). Official `v1.6.2` binary archives and `SHA256SUMS` are published on [GitHub Releases](https://github.com/code-amalps/Engram/releases) upon tag publication; until `v1.6.2` is published, [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`63f84e70`) remains the most recent published archive.
 
 Engram is a standalone Rust CLI and Model Context Protocol (MCP) server over `stdio`. It parses repositories locally with Tree-sitter, maintains a persistent SQLite/WAL symbol and knowledge graph, compiles token-budgeted context, records durable architectural decisions, and validates edits against explicit Change Contracts before commit.
 
@@ -120,7 +120,7 @@ Key subsystems:
 ## 4. Installation & Release Checksums
 
 Releases and prebuilt archives are distributed on **[GitHub Releases](https://github.com/code-amalps/Engram/releases)**:
-- **`v1.6.2` release candidate** (branch `main` at `d1921521366e9398595b0cd2e9e6dbeed1529b3c`): prepared for publication; official release archives, CycloneDX 1.5 JSON SBOM (`engram-v1.6.2-sbom.cdx.json`), and `SHA256SUMS` are generated only when the `v1.6.2` tag workflow runs.
+- **`v1.6.2` release candidate** (branch `main` at `af2e927c46ba422bc6abf511847cda44a9796474`, PRs #6–#15 merged): prepared for publication and awaiting owner release authorization; official release archives, CycloneDX 1.5 JSON SBOM (`engram-v1.6.2-sbom.cdx.json`), and `SHA256SUMS` are generated only when the `v1.6.2` tag workflow runs.
 - **Most recent published release prior to `v1.6.2`:** [`v1.6.1`](https://github.com/code-amalps/Engram/releases/tag/v1.6.1) (`publishedAt: 2026-12-23T15:31:13Z`, release commit `63f84e70fad29c5f0d68a96871416188211f4883`, `dirty: false`, built with `rustc 1.100.1`). Previous stable release: [`v1.6.0`](https://github.com/code-amalps/Engram/releases/tag/v1.6.0) (`8418b1c566db0527daba2d7adc6e9da3bd748a81`).
 
 ### Windows (PowerShell)
@@ -391,7 +391,7 @@ Install an optional local pre-commit guard with `engram guard install --dry-run`
 
 ## 11. Opt-In Local Efficiency Insights
 
-Introduced across PR #9 (`daa82a05`) and PR #10 (`d1921521`) for `v1.6.2`, Efficiency Insights is an **optional, strictly local-first** observability module stored in `.engram/insights.db` (separate from `derived_symbols.db` and `knowledge_graph.db`).
+Introduced across PR #9 (`daa82a05`), PR #10 (`d1921521`), and PR #14 (`a408650f`, bounded 64-entry LRU `InsightsConfig` caching and batched/chunked SQLite readers) for `v1.6.2`, Efficiency Insights is an **optional, strictly local-first** observability module stored in `.engram/insights.db` (separate from `derived_symbols.db` and `knowledge_graph.db`).
 
 - **Default state:** **Disabled by default** (`ENGRAM_INSIGHTS=0` overrides config). Read-only commands (`engram insights status`, `engram stats`, `engram stats export`) **never create** `.engram/insights.db`.
 - **Lifecycle commands:**
@@ -488,8 +488,8 @@ Full tracked register: [`docs/KNOWN_LIMITATIONS_REGISTER.md`](docs/KNOWN_LIMITAT
 
 See [`docs/ROADMAP.md`](docs/ROADMAP.md) for full milestones:
 - **Published (`v1.6.0`–`v1.6.1`):** 7-language AST/KG engine, scoped resolution & ambiguity parity, Python helper-call constants, explicit `init` mutation contract, lean 5-tool MCP surface, 4-platform Sigstore-attested releases, Node 24 SHA-pinned CI.
-- **Prepared for `v1.6.2` (merged on `main` at `d1921521`, pending release tag):** Post-`v1.6.1` validation latency & MCP schema parity (PR #6), hardened Windows installer UX (PR #7), `1.6.2` version bump (PR #8), opt-in local Efficiency Insights Phases 1–5.1 (PR #9), P1 MCP registry & purge-rollback closure (PR #10), and CycloneDX 1.5 JSON SBOM release automation.
-- **Planned / Proposed:** Live Claude Code `stream-json` trace verification, disabled-path config caching & large-DB query scaling, in-process Git status backend, optional live provider-billed benchmark, compact single-call MCP mode, opt-in coverage-assisted indirect-test attribution, large TS cold-analyze profiling, Linux/Windows ARM64 release targets.
+- **Prepared for `v1.6.2` (merged on `main` at `af2e927c`, pending release tag):** Post-`v1.6.1` validation latency & MCP schema parity (PR #6), hardened Windows installer UX (PR #7), `1.6.2` version bump (PR #8), opt-in local Efficiency Insights Phases 1–5.1 (PR #9), P1 MCP registry & purge-rollback closure (PR #10), CycloneDX 1.5 JSON SBOM release automation (PR #11), tracker consistency syncs (PRs #12–#13), `InsightsConfig` caching & large-DB SQL read scaling (PR #14 / `LIM-EI4`), and porcelain `-z` rename/copy parsing with fail-closed Git status/diff handling (PR #15).
+- **Planned / Proposed:** Live Claude Code `stream-json` trace verification, in-process Git status backend, optional live provider-billed benchmark, compact single-call MCP mode, opt-in coverage-assisted indirect-test attribution, large TS cold-analyze profiling, Linux/Windows ARM64 release targets.
 
 ---
 

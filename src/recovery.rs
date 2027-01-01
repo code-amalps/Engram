@@ -785,7 +785,8 @@ pub fn recover_contract(root: &Path, contract_id: &str) -> Result<RecoveryReport
     }
 
     // Detect violations in working tree
-    let changed_files = crate::storage::git_changed(&root);
+    let changed_files = crate::storage::try_git_changed(&root)
+        .map_err(|err| anyhow!("GIT_STATUS_FAILED: {err}"))?;
     let contract_val = contract::validate_contract_diff(&contract, &changed_files);
 
     let mut boundary_violations = Vec::new();

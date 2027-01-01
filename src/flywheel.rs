@@ -15,7 +15,7 @@ use crate::contract::{
 use crate::impact::compute_impact_cone;
 use crate::memory::{MemoryCandidate, query_scoped_memories, record_task_candidate};
 use crate::model::{RuleSeverity, RuleViolation};
-use crate::storage::{db, git_changed, revision, root_path};
+use crate::storage::{db, revision, root_path, try_git_changed, try_git_diff_name_only_z};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PreflightOptions {
@@ -708,27 +708,13 @@ pub fn postflight_check(root: &Path, opts: &PostflightOptions) -> Result<Postfli
 
     // 2. Discover Changed Files
     let changed_files = if let Some(ref base) = opts.base_commit {
-        let out = std::process::Command::new("git")
-            .args(["diff", "--name-only", base, "HEAD"])
-            .current_dir(&root)
-            .output()?;
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect()
+        try_git_diff_name_only_z(&root, &[base.as_str(), "HEAD"])
+            .map_err(|err| anyhow!("GIT_DIFF_FAILED: {err}"))?
     } else if opts.staged {
-        let out = std::process::Command::new("git")
-            .args(["diff", "--name-only", "--cached"])
-            .current_dir(&root)
-            .output()?;
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect()
+        try_git_diff_name_only_z(&root, &["--cached"])
+            .map_err(|err| anyhow!("GIT_DIFF_FAILED: {err}"))?
     } else {
-        git_changed(&root)
+        try_git_changed(&root).map_err(|err| anyhow!("GIT_STATUS_FAILED: {err}"))?
     };
 
     // 3. Elastic Contract Evaluation
@@ -1172,23 +1158,29 @@ pub fn validate_local_postflight(
         _ => ("UNKNOWN".to_string(), false),
     };
 
+    let indeterminate_git = |current_head: String, summary: String| LocalPostflightReport {
+        contract_id: contract.contract_id.clone(),
+        baseline_commit: contract.provenance.baseline_commit.clone(),
+        current_head,
+        verdict: LocalPostflightVerdict::IndeterminateGitUnavailable,
+        scope_status: LocalScopeStatus::Compliant,
+        evidence_status: LocalEvidenceStatus::MissingValidationEvidence,
+        staleness_status: LocalStalenessStatus::GitUnavailable,
+        changed_files: vec![],
+        expected_files: contract.boundary.expected_files.clone(),
+        unexpected_files: vec![],
+        boundary_violations: vec![],
+        constitution_violations: vec![],
+        summary,
+        exit_code: 2,
+    };
+
     if !git_available {
-        return Ok(LocalPostflightReport {
-            contract_id: contract.contract_id.clone(),
-            baseline_commit: contract.provenance.baseline_commit.clone(),
+        return Ok(indeterminate_git(
             current_head,
-            verdict: LocalPostflightVerdict::IndeterminateGitUnavailable,
-            scope_status: LocalScopeStatus::Compliant,
-            evidence_status: LocalEvidenceStatus::MissingValidationEvidence,
-            staleness_status: LocalStalenessStatus::GitUnavailable,
-            changed_files: vec![],
-            expected_files: contract.boundary.expected_files.clone(),
-            unexpected_files: vec![],
-            boundary_violations: vec![],
-            constitution_violations: vec![],
-            summary: "INDETERMINATE: Git repository is unavailable or inaccessible. Cannot establish diff.".to_string(),
-            exit_code: 2,
-        });
+            "INDETERMINATE: Git repository is unavailable or inaccessible. Cannot establish diff."
+                .to_string(),
+        ));
     }
 
     // 3. Staleness Detection: Check if repository baseline has diverged
@@ -1207,24 +1199,23 @@ pub fn validate_local_postflight(
             LocalStalenessStatus::MissingBaselineCommit
         } else if baseline != &current_head {
             // Check if any commits between baseline and current_head modified governed files
-            let diff_between = std::process::Command::new("git")
-                .args(["diff", "--name-only", baseline, &current_head])
-                .current_dir(&root)
-                .output();
-
-            let has_intervening_changes = match diff_between {
-                Ok(out) if out.status.success() => {
-                    let files: Vec<String> = String::from_utf8_lossy(&out.stdout)
-                        .lines()
-                        .map(|l| l.trim().to_string())
-                        .filter(|l| !l.is_empty())
-                        .collect();
-                    files
-                        .iter()
-                        .any(|f| contract.boundary.expected_files.contains(f))
+            let files = match try_git_diff_name_only_z(
+                &root,
+                &[baseline.as_str(), current_head.as_str()],
+            ) {
+                Ok(files) => files,
+                Err(err) => {
+                    return Ok(indeterminate_git(
+                        current_head,
+                        format!(
+                            "INDETERMINATE: Git diff inspection failed ({err}). Cannot determine contract staleness."
+                        ),
+                    ));
                 }
-                _ => false,
             };
+            let has_intervening_changes = files
+                .iter()
+                .any(|f| contract.boundary.expected_files.contains(f));
 
             if has_intervening_changes {
                 LocalStalenessStatus::StaleBaselineDiverged
@@ -1238,17 +1229,29 @@ pub fn validate_local_postflight(
 
     // 4. Discover Changed Files
     let changed_files = if opts.staged {
-        let out = std::process::Command::new("git")
-            .args(["diff", "--name-only", "--cached"])
-            .current_dir(&root)
-            .output()?;
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .collect()
+        match try_git_diff_name_only_z(&root, &["--cached"]) {
+            Ok(files) => files,
+            Err(err) => {
+                return Ok(indeterminate_git(
+                    current_head,
+                    format!(
+                        "INDETERMINATE: Git staged diff inspection failed ({err}). Cannot establish diff."
+                    ),
+                ));
+            }
+        }
     } else {
-        git_changed(&root)
+        match try_git_changed(&root) {
+            Ok(files) => files,
+            Err(err) => {
+                return Ok(indeterminate_git(
+                    current_head,
+                    format!(
+                        "INDETERMINATE: Git status inspection failed ({err}). Cannot establish diff."
+                    ),
+                ));
+            }
+        }
     };
 
     // 5. Elastic Contract Diff Evaluation

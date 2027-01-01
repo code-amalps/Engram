@@ -309,8 +309,14 @@ fn incremental_analyze_internal(
     let total_files = candidate_files.len();
     let current_paths: HashSet<String> = candidate_files.iter().map(|(_, p)| p.clone()).collect();
 
-    // Query Git dirty files (files modified in working tree or staged in index)
-    let git_dirty: HashSet<String> = crate::storage::git_changed(&root).into_iter().collect();
+    // Query Git dirty files (files modified in working tree or staged in index).
+    // On Git inspection failure (including non-Git directories), fail conservatively by
+    // forcing authoritative content hashing so stale cached metadata is never trusted.
+    let (git_dirty, git_status_unavailable): (HashSet<String>, bool) =
+        match crate::storage::try_git_changed(&root) {
+            Ok(files) => (files.into_iter().collect(), false),
+            Err(_) => (HashSet::new(), true),
+        };
 
     // Check which files previously existed in database
     let mut previously_analyzed: HashMap<String, (String, String)> = HashMap::new();
@@ -334,7 +340,8 @@ fn incremental_analyze_internal(
     // TIER 1: Syntactic invalidation
     for (abs, rel) in &candidate_files {
         let file_lang = language(abs).expect("language checked");
-        let is_untrusted = options.force_content_hashing || git_dirty.contains(rel);
+        let is_untrusted =
+            options.force_content_hashing || git_status_unavailable || git_dirty.contains(rel);
 
         let (content_hash, bytes, is_fast_path) =
             get_authoritative_content_hash_internal(abs, rel, &conn, is_untrusted)?;

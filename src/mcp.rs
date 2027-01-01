@@ -1673,7 +1673,8 @@ pub fn mcp_call_raw(root: &Path, name: &str, args: &Value) -> Result<Value> {
                 }
                 files
             } else {
-                crate::storage::git_changed(&root)
+                crate::storage::try_git_changed(&root)
+                    .map_err(|err| anyhow!("GIT_STATUS_FAILED: {err}"))?
             };
 
             let violations = evaluate_rules(&root, &changed_files, &conn)?;
